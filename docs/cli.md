@@ -21,11 +21,11 @@ on all of them.
 
 | Command | What it does |
 |---|---|
-| `edmund start [target] [--local]` | Install and start the launchd job, or kick it if it is loaded. `--local` runs one target in the foreground instead, after removing its launchd job. |
-| `edmund stop [target]` | Send SIGTERM through launchd. The job respawns in about thirty seconds because it is KeepAlive; use `kill` to stop it for good. |
-| `edmund restart [target]` | `launchctl kickstart -k`, installing first if needed. |
+| `edmund start [target] [--local]` | Load every launchd job that is not running, all at once, and wait for each to be ready: the daemon's ready file, the ports answering. A service already running is left alone. As it boots, the daemon resumes the sub-agents the last stop or shutdown cut off. `--local` runs one target in the foreground instead, after removing its launchd job. |
+| `edmund stop [target]` | Unload the launchd jobs and wait until the processes are gone. They stay stopped until `edmund start` or the next login; `kill` keeps them off across a login. Stopping the daemon also pauses its running sub-agents, which the next start resumes in the same conversations. |
+| `edmund restart [target]` | Restart every target at once and wait for each to be ready, with the state of each on screen meanwhile. The daemon is first asked whether it would start, and is not restarted if it would not. Sub-agents carry on through a restart. A job started less than 30 s ago is unloaded and loaded instead of kicked, because launchd holds a kick for the rest of its `ThrottleInterval` with the job down. |
 | `edmund status [target]` | launchd state, pid, uptime, who holds the port, URLs, config mtime, log size. |
-| `edmund kill [target]` | Remove the launchd job and terminate any stray local process. |
+| `edmund kill [target]` | Remove the launchd job and terminate any stray local process: stopped, and not started again by a login. |
 
 These five act on what was typed or not at all. `--help` prints the command's
 usage. A flag the command does not have, or a service named without its

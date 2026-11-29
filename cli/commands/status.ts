@@ -64,18 +64,21 @@ function getLanAddresses(): string[] {
   return addrs;
 }
 
-function svcBadge(st: ctl.SvcState, local: number[]): string {
+function svcBadge(st: ctl.SvcState, local: number[], installed: boolean): string {
   if (st.running) return badge("● running", "ok");
-  if (st.loaded) return badge("○ loaded, not running", "warn");
+  if (st.loaded) return badge("○ loaded, not running (launchd is holding its next start)", "warn");
   if (local.length > 0) return badge("⚠ local only (not launchd)", "warn");
-  return badge("○ stopped", "muted");
+  return badge(
+    installed ? "○ stopped (edmund start, or the next login, starts it)" : "○ not installed",
+    "muted",
+  );
 }
 
 function showSvc(svc: Svc): void {
   const st = ctl.svcState(svc);
   const local = ctl.localPids(svc).filter((p) => p !== process.pid);
   section(prettyName(svc));
-  kv("state", svcBadge(st, local));
+  kv("state", svcBadge(st, local, ctl.installed(svc)));
   kv("label", color.dim(st.label));
 
   // Uptime from the launchd-managed pid, or from first local pid

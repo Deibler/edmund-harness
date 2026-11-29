@@ -145,6 +145,25 @@ export async function keySelfStatus(p: { apiKey: string; fetch?: FetchLike }): P
   return toStatus(body.data);
 }
 
+/** The key as the management API sees it, which reflects a PATCH at once.
+ *  GET /key does not: measured 2026-11-25, a raised limit took 15-33 s to
+ *  show there, and OpenRouter refused calls on the key (403 "Key limit
+ *  exceeded") for that same window. */
+export async function keyStatusByHash(p: {
+  provisioningKey: string;
+  hash: string;
+  fetch?: FetchLike;
+}): Promise<KeyStatus> {
+  const body = await call<{ data?: RawKeyData }>(
+    "keyStatusByHash",
+    p.fetch ?? fetch,
+    `${BASE}/keys/${encodeURIComponent(p.hash)}`,
+    { method: "GET", headers: headers(p.provisioningKey) },
+    10_000,
+  );
+  return toStatus(body.data);
+}
+
 /** Account-wide credit — what actually pays for every wallet. */
 export async function accountCredits(p: {
   apiKey: string;

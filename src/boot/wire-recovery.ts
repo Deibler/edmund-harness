@@ -1,5 +1,6 @@
 import { existsSync, unlinkSync } from "node:fs";
 import { reapStuckAgents } from "../agents/reaper.ts";
+import { resumeInterruptedAgents, settleStoppedByHand } from "../agents/resume.ts";
 import type { AgentStore } from "../agents/store.ts";
 import type { OperatorAlert } from "../alerts/operator-alert.ts";
 import { reapStuckBgJobs } from "../background/reaper.ts";
@@ -156,13 +157,41 @@ export function wireRecovery(args: {
   // for the person to write again before it goes out.
   const outboxDrainInterval = startOutboxDrainer({ state, config, echoes, chatDb, contacts });
 
+  // A runner starts from the env an MCP child of that parent would have:
+  // the daemon's own lacks the agent model, plugins and host-access policy.
+  const agentLaunchEnv = (parentKey: string, parentSandbox: string) =>
+    toolEnv(config, parentKey, parentSandbox);
+
+  // Sub-agents a shutdown or `edmund stop` cut off are started again, in the
+  // conversations they were in (agents/resume.ts). Once, before the reaper's
+  // first sweep could fail them for silence. A failure here costs the
+  // resumes, never the boot.
+  try {
+    const outcome = resumeInterruptedAgents({
+      store: agentStore,
+      crons,
+      dataDir: config.paths.data_dir,
+      launchEnv: agentLaunchEnv,
+    });
+    if (outcome.resumed.length > 0 || outcome.gaveUp.length > 0) {
+      console.log(
+        `[agents] cut off by the last stop: resumed=${outcome.resumed.length} not_resumed=${outcome.gaveUp.length} still_running=${outcome.alive} ids=${JSON.stringify(outcome.resumed.map((a) => a.id))}`,
+      );
+    }
+  } catch (err) {
+    console.error("[agents] could not resume the runs the last stop cut off", err);
+  }
+
   const reaperInterval = setInterval(() => {
     try {
-      // A follow-on stage the reaper spawns starts from the env an MCP
-      // child of that parent would have: the daemon's own lacks the agent
-      // model, plugins and host-access policy.
+      settleStoppedByHand({
+        store: agentStore,
+        crons,
+        dataDir: config.paths.data_dir,
+        launchEnv: agentLaunchEnv,
+      });
       reapStuckAgents(agentStore, crons, config.paths.data_dir, {
-        launchEnv: (parentKey, parentSandbox) => toolEnv(config, parentKey, parentSandbox),
+        launchEnv: agentLaunchEnv,
       });
     } catch (err) {
       console.error("[reaper] agents error", err);

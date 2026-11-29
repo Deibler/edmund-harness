@@ -18,7 +18,7 @@ import { IdeationStore } from "../../../src/ideation/store.ts";
 import { serveShelf } from "../../../src/shelf/serve.ts";
 import { withAccessLog } from "../../../src/util/access-log.ts";
 import { useBlocklist } from "../../../src/util/blocklist.ts";
-import { prepareDataFolder } from "../../../src/util/data-migrate.ts";
+import { prepareDataFolder, strayDatabasesNote } from "../../../src/util/data-migrate.ts";
 import { defaultLogsDir } from "../../../src/util/log-files.ts";
 import { installChannelSink } from "../../../src/util/log-sink.ts";
 import { mountFor } from "../../../src/web/mounts.ts";
@@ -74,7 +74,8 @@ const tokenFile = join(dataDir(), "secrets", "kitchen-tunnel-token");
 
 // launchd keeps what this process prints (kitchen-host.log). The channels get
 // what it never printed: every request that reaches the public address.
-prepareDataFolder(dataDir());
+const strayDatabases = prepareDataFolder(dataDir());
+if (strayDatabases.length > 0) console.warn(strayDatabasesNote(strayDatabases));
 installChannelSink(defaultLogsDir(), "public-router");
 
 const log = (msg: string) => console.log(`${new Date().toISOString()} ${msg}`);

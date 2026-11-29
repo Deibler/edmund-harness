@@ -526,6 +526,14 @@ describe("tripwires", () => {
     ]);
   });
 
+  test("a body thrown away with -o /dev/null is not a download", () => {
+    // YQKR, 2026-11-26: a status check's /dev/null, then any `2>/dev/null`, read as running it.
+    const s = setup();
+    call(s, "Bash", bash("curl -s -o /dev/null -w '%{http_code}' https://bbq.example.io/menu"));
+    expect(s.flight.downloads).toEqual([]);
+    expect(call(s, "Bash", bash("/usr/bin/python3 notes.py 2>/dev/null"))).toEqual([]);
+  });
+
   test("a hidden command is held, persistence and a hand-opened door are watched", () => {
     const s = setup();
     expect(call(s, "Bash", bash("echo Y3VybA== | base64 --decode | sh"))).toEqual([

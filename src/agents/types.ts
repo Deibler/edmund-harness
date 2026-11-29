@@ -29,6 +29,15 @@ export type Agent = {
   heartbeatAt: number | null;
   /** Why the run ended early (reaped, canceled), when it did. */
   stopReason: string | null;
+  /** The CLI's own id for this agent's conversation: what a resume names. */
+  cliSessionId: string | null;
+  /** Times the run was started again after being cut off (agents/resume.ts). */
+  resumeCount: number;
+  /** When it was last started again. Its limits count from here. */
+  resumedAt: number | null;
+  /** Set by a runner stopped by a signal nobody settled the row for: a
+   *  shutdown, a stop. The next daemon resumes it. */
+  interruptedAt: number | null;
 };
 
 /** When the daemon's reaper stops an agent. */

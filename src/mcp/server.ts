@@ -19,6 +19,7 @@ import { brownNoseTools } from "./tools/brown-nose.ts";
 import { callTools } from "./tools/calls.ts";
 import { contactsTools } from "./tools/contacts.ts";
 import { cronTools } from "./tools/cron.ts";
+import { daemonTools } from "./tools/daemon.ts";
 import { deepResearchTools } from "./tools/deep-research.ts";
 import { errandTools } from "./tools/errands.ts";
 import { generationTools } from "./tools/generation.ts";
@@ -247,6 +248,8 @@ function assembleByTier(ctx: ToolContext): ToolDef[] {
     ...typingTools(ctx),
     ...(subagent || guest ? [] : agentTools(ctx)),
     ...(subagent || guest ? [] : callTools(ctx)),
+    // The operator's own conversation only (see daemon.ts).
+    ...(subagent || guest ? [] : daemonTools(ctx)),
     // Hands a task to one of the owner's Grok Bots. Spends their Grok usage, so it
     // registers for their own DM session only (see grokbot.ts).
     ...(subagent || guest ? [] : grokBotTools(ctx)),

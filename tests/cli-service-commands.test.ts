@@ -15,7 +15,8 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "../cli/args.ts";
-import { resolveTargets, serviceCommandRefusal } from "../cli/services/target.ts";
+import { Board, withKitchenHost } from "../cli/services/lifecycle.ts";
+import { isEverything, resolveTargets, serviceCommandRefusal } from "../cli/services/target.ts";
 
 const typed = (cmd: string, ...argv: string[]) => serviceCommandRefusal(cmd, parse(argv));
 
@@ -71,5 +72,114 @@ describe("a service command", () => {
     expect(acted).toBeGreaterThan(guard);
     expect(dispatch).toBeGreaterThan(acted);
     expect(main.slice(acted, dispatch)).toContain("return;");
+  });
+});
+
+/**
+ * What the three commands did until 2026-11-29, each measured that day:
+ * `stop` signalled a job launchd restarts in 25 ms, a fresh `start` waited 20 s
+ * a service on a start launchd was holding and then said it had started, and
+ * `restart` went through the services one at a time in silence. The launchd
+ * side is held in tests/service-lifecycle.test.ts; this is the CLI's.
+ */
+describe("stop, start and restart", () => {
+  const cli = (file: string) => readFileSync(join(import.meta.dir, "../cli", file), "utf8");
+  const code = (file: string) =>
+    cli(file)
+      .split("\n")
+      .filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l))
+      .join("\n");
+
+  test("ask service.sh, which knows what launchd does, and never launchctl themselves", () => {
+    for (const file of [
+      "commands/stop.ts",
+      "commands/start.ts",
+      "commands/restart.ts",
+      "services/lifecycle.ts",
+      "services/launchctl.ts",
+    ]) {
+      expect(code(file)).not.toMatch(/kickstart|bootout|bootstrap|"kill", "SIGTERM"/);
+    }
+    for (const file of ["commands/stop.ts", "commands/restart.ts", "commands/start.ts"]) {
+      expect(code(file)).toContain("runLifecycle(");
+    }
+  });
+
+  test("run the operation in a session of its own, writing to a file", () => {
+    // A restart unloads the job and loads it again. Whatever ends the command
+    // in between must not end the script, and a pipe that closes with the
+    // command would: the next line the script printed would kill it.
+    const src = code("services/launchctl.ts");
+    const op = src.slice(src.indexOf("export function serviceOp("));
+    const body = op.slice(0, op.indexOf("\nexport function"));
+    expect(body).toContain("detached: true");
+    expect(body).toContain('stdio: ["ignore", fd, fd]');
+    expect(body).not.toContain('"pipe"');
+    expect(body).toContain("child.unref()");
+  });
+
+  test("act on every unit at once", () => {
+    const src = code("services/lifecycle.ts");
+    const run = src.slice(src.indexOf("export async function runLifecycle("));
+    expect(run).toContain("await Promise.all(");
+    expect(src).not.toMatch(/for \(const \w+ of units\) \{?\s*await/);
+  });
+
+  test("wait for the thing itself: the process gone, the ready file, the port", () => {
+    const src = code("services/lifecycle.ts");
+    expect(src).toContain("waitForDaemon(");
+    expect(src).toContain("findPortPids(port)");
+    expect(src).toContain("!pidAlive(before.pid)");
+    // No fixed pause stands in for a check.
+    expect(code("commands/restart.ts")).not.toContain("setTimeout");
+    expect(code("commands/stop.ts")).not.toContain("setTimeout");
+  });
+
+  test("stopping the daemon pauses its sub-agents; restarting it does not", () => {
+    const src = code("services/lifecycle.ts");
+    const stop = src.slice(
+      src.indexOf("async function stopUnit("),
+      src.indexOf("async function radarOmegaInBackground("),
+    );
+    // Both ways the daemon can be found: under launchd, and already unloaded
+    // with its agents still working.
+    expect(stop.match(/afterDaemonStopped\(/g)?.length).toBe(2);
+    const up = src.slice(src.indexOf("async function bringUp("));
+    expect(up).not.toContain("pauseAgents");
+    expect(up).not.toContain("afterDaemonStopped");
+  });
+
+  test("the kitchen host joins a command aimed at everything, never one aimed at a service", () => {
+    expect(withKitchenHost(["harness"], false)).toEqual(["harness"]);
+    expect(isEverything(parse([]))).toBe(true);
+    expect(isEverything(parse(["--dashboard"]))).toBe(false);
+  });
+
+  test("off a terminal, one line when a unit moves on and one when it is done", () => {
+    const written: string[] = [];
+    const write = process.stdout.write;
+    process.stdout.write = ((chunk: string) => {
+      written.push(String(chunk));
+      return true;
+    }) as typeof process.stdout.write;
+    try {
+      const board = new Board(["harness", "dashboard"], false);
+      board.doing("harness", "stopping");
+      board.doing("harness", "stopping"); // the same step again says nothing
+      board.doing("dashboard", "stopping");
+      board.done("dashboard", "ok", "stopped in 0.3 s");
+      board.done("harness", "fail", "not stopped. Edmund is on a call");
+      board.close();
+    } finally {
+      process.stdout.write = write;
+    }
+    const lines = written.join("").trim().split("\n");
+    expect(lines).toHaveLength(4);
+    expect(lines[0]).toContain("iMessage daemon: stopping");
+    expect(lines[2]).toContain("dashboard");
+    expect(lines[2]).toContain("stopped in 0.3 s");
+    expect(lines[3]).toContain("not stopped. Edmund is on a call");
+    // Nothing that moves the cursor reaches a log or a pipe.
+    expect(written.join("")).not.toContain("\x1b[2K");
   });
 });

@@ -116,8 +116,17 @@ reason; a call costs about 3 ms. When nothing answers, the call runs and the
 stream carries `system` / `informational` with `tag: "hook_no_verdict"`,
 which the worker reports and the watch counts.
 
-Four things that are easy to get wrong:
+Five things that are easy to get wrong:
 
+- **A worker's hooks are fixed when it starts, and a sub-agent outlives a
+  restart of the daemon.** So the watch answers where the last one did, with
+  the same key (`listenWhereLast`, `announceWatch`). Until 2026-11-29 it took
+  a new port and minted a new key at every start, and an agent that rode
+  through a restart called an address nothing answered on: every call it
+  made from there to its end ran unwatched. The port comes back at once
+  after the old daemon is killed with a call still open on it (3 of 3). What
+  is left is the second or so the daemon is down, and the watch's memory of
+  what that agent had read before, which is not kept across a restart.
 - **A worker started without the hooks is a worker nothing is watching.**
   Settings for anything that runs tools come from `workerSettings`
   (`src/model/direct-env.ts`); a test fails for a spawn site that builds
@@ -279,6 +288,214 @@ own files in a folder named for it. Logs are not in `data/` at all; they are
 in `logs/` at the top of the checkout. A service refuses to start on a data
 folder still in the old flat layout (`edmund data migrate`): opening
 `db/state.db` beside an unmoved `state.db` would be two copies of the state.
+
+Opening a database by a path that is not there creates it. `sqlite3
+data/state.db`, typed from memory of the old layout five hours after the
+databases moved, left an empty `state.db` at the top, and at the next restart
+that guard refused the daemon, the dashboard and the kitchen host alike
+(2026-11-26: the daemon was down 9.5 minutes, 14 refused starts, and its
+message named a command that could not have helped). An empty file whose real
+database is in `db/` is now moved to `.trash/` with a `[boot]` line; one with
+anything in it is still refused. Open a database to look at it with `sqlite3
+-readonly` or `mode=ro`: a wrong path then fails instead of making a file.
+
+## Restart the daemon through the tool, never around it
+`restart_daemon` (the operator's own conversation only) and `edmund restart`
+both go through `src/util/daemon-restart.ts`. Until 2026-11-26 the assistant
+restarted itself with `launchctl kickstart -k` from a script of its own,
+because nothing supported waiting for a quiet moment. That morning the next
+start was refused, launchd retried every 30 s, and nobody was told: the
+reminder to check on it had been scheduled inside the daemon that never came
+back.
+
+What a restart does now, in order:
+
+- **The start is tried without starting.** `EDMUND_PREFLIGHT=1 bun
+  src/main.ts` loads every module the daemon loads and runs the checks that
+  refuse a start, then returns: 0.25 s against the live checkout. A file that
+  does not parse, an import that does not resolve and a refused data folder
+  all fail here, and then nothing is restarted. **Whatever `main()` does above
+  that return must not write anything**; a test holds the order.
+- **It waits for quiet**: no turn in any conversation and no call, for 15 s,
+  checked again after the preflight. The request is a file
+  (`data/state/restart.json`) and outlives the restart.
+- **Something outside the daemon watches it come back.**
+  `scripts/restart-supervisor.ts` runs detached, kickstarts the job and waits
+  for `data/run/daemon-ready.json` to name a new process. If the daemon does
+  not come back (180 s, or sooner once launchd has had to start it twice
+  more), it writes why into the request and texts the operator by SMS, the
+  one channel that needs neither the daemon nor Messages. Its own account is
+  in `logs/services/restart.log`.
+- **Whoever asked is told either way.** The daemon that comes back finds the
+  request and wakes that conversation with how long it was down.
+
+A daemon cannot report its own failure to start. Anything that must be known
+about a restart has to be watched from outside it.
+
+`[edmund-harness] ready boot_ms=…` is the length of every boot, and the loop
+monitor now starts before the rest of the boot. It used to start after recall
+was wired, so the 37 s below never appeared in any log.
+
+## launchd holds a job's next start, and a signal does not stop one
+Measured 2026-11-29 with a throwaway job, after `edmund stop` was found to
+stop nothing and `edmund restart` to hang. Every one of these was built into
+`scripts/launchd/service.sh` or the CLI as an assumption:
+
+- **A job is not started twice within its `ThrottleInterval`** (30 s here).
+  `launchctl kickstart -k` on a job younger than that stops it at once, then
+  blocks until the interval is up, with the job down: 29.2 s for a job 2 s
+  old. A plain `kickstart` of a job waiting out its interval blocks the same
+  way. On an older job `kickstart -k` takes 0.12 s.
+- **`bootstrap` starts a RunAtLoad job at once**, whatever ran under the label
+  a moment before. Unload-then-load is the restart that never waits, and
+  `bootstrap` followed by `kickstart -k` (what every install did) kills the
+  start it just made and waits 30 s for the next.
+- **A SIGTERM to a KeepAlive job stops it for 25 ms.** Stopping means
+  `bootout`, which returns in 15 ms with the job still there: wait for
+  `launchctl print` to stop finding it. The job gets SIGTERM, and SIGKILL 5 s
+  later (`exit timeout = 5` in `launchctl print`).
+- **Unloading a job does not touch its detached children.** Sub-agent runners
+  and background jobs outlive a stopped daemon unless something stops them.
+
+So `service.sh restart` restarts a job in place when it is older than its
+interval and unloads and loads it otherwise; `stop` unloads and waits; nothing
+kicks a job it has just loaded. The window between an unload and a load
+ignores INT, HUP and TERM, and the CLI runs the script in a session of its
+own writing to a file, because a job left unloaded stays down until someone
+loads it (2026-10-29). `tests/service-lifecycle.test.ts` runs the script
+against a launchd that behaves as measured.
+
+`edmund stop|start|restart` (`cli/services/lifecycle.ts`) act on every
+service at once and wait for the thing itself: the process gone, the daemon's
+ready file, the port answering. Do not put a fixed sleep or a
+launchctl call of the CLI's own back in.
+
+## A sub-agent that is cut off is resumed, not failed
+An agent's runner is detached, so a restart of the daemon alone does not
+touch it. A reboot does, and so does `edmund stop`, which pauses running
+agents so that stopped means stopped. Until 2026-11-29 a runner stopped by a
+shutdown's SIGTERM settled its own run as failed, and a run killed outright
+stayed `running` until the reaper failed it for silence: on 2026-11-28 a
+reboot cut off a team of six, 24 to 25 minutes in, and all six were begun
+again from nothing.
+
+Now the runner records the CLI's id for the agent's conversation
+(`cli_session_id`), a signal that arrives with the row still active marks the
+run cut off (`interrupted_at`) and settles nothing, and the next daemon, as
+it boots, starts a runner for every active row whose runner is gone
+(`src/agents/resume.ts`): `claude --resume <id>`, with a prompt saying it was
+cut off and that nothing it had running survived. Checked against the real
+CLI: an agent killed with SIGKILL mid-command resumed, said its command had
+been interrupted, ran it again and finished with what it had decided before
+the kill.
+
+Three things that are easy to get wrong:
+
+- **A run is cut off only when nobody settled its row first.** The reaper and
+  cancel settle, then signal; the runner tells the two apart by the row, not
+  by the signal. Anything new that stops a runner on purpose settles first.
+- **A resumed run's limits count from `resumed_at`.** By `spawned_at` it would
+  be past the 90-minute limit, or "never started", the moment it came back.
+- **Bounded.** Twice a run, and not when it was last heard from over a day
+  ago; past either it is settled failed and its parent told. A runner
+  stopped by hand while the daemon stays up is settled as stopped after two
+  minutes (`settleStoppedByHand`): a shutdown takes the daemon with it inside
+  that, a `kill` does not.
+
+## A scheduled turn that is cut off is launched again, a bounded number of times
+A job is marked fired before its turn runs, so a daemon that dies mid-turn
+does not fire it again at every start. On its own that lost the fire: a
+reminder or a sub-agent's result that was being handled when the daemon went
+down was never handled (1 of 2,099 fires over the 25 days to 2026-11-29).
+
+The cron store now keeps every fire on record from the moment the scheduler
+hands it on until it ends (`fires_in_flight`, `claimFire` / `endFire`), and
+the next start launches again whatever is still there
+(`src/scheduler/replay.ts`), before the scheduler can fire anything new.
+
+Four things that are easy to get wrong:
+
+- **A turn the daemon's own stop ended is not a failed fire.** A killed
+  worker reads as "claude exited without result", which is on the list of
+  failures retried five minutes later. Without the `stopping` check in
+  `fire.ts` a stop launches the same turn twice: at the next start and by
+  retry. For the same reason the scheduler is told of the stop first, before
+  anything is torn down: a fire that ends after that stays on record.
+- **The model is told only what is true.** A fire whose turn had begun gets
+  `CUT_OFF_NOTE`: its turn is in the conversation's record up to where it
+  stopped, and it must not send any of it again. A fire that was only queued
+  is launched as if for the first time.
+- **A turn that ran to its end is not run again** (`fireRan`). Only delivery
+  was left, and a second turn would say it twice.
+- **Bounded, because the turn may be why the daemon died.** Twice a fire
+  (`MAX_FIRE_REPLAYS`). A nudge and a recovery check are not launched again
+  at all: what made them makes them again when they are still wanted.
+
+## A process the daemon talks to over a socket must survive the daemon hanging up
+On 25 of 186 boots in the 30 days to 2026-11-29 the daemon waited 8 s for
+Messages.app and then launched it again (10 of the 116 boots that followed a
+clean stop). Messages had not failed to reconnect. It was dead. The injected
+bridge wrote an answer to a socket the daemon had just closed, the write
+raised SIGPIPE, and the signal's default action ended the app; the next
+daemon waited the whole adopt window for a process that no longer existed.
+Three measurements: on 24 of the 25 slow boots the whole wait was 8.2 to
+8.6 s, and a relaunch that takes half a second is one that had nothing to
+quit first; the system log showed the app gone 22 ms after `shutting down`;
+and with the bridge loaded into a stand-in process, a host that hung up
+with a request in flight killed it 39 times in 40, and never in 60 with
+nothing in flight.
+
+Fixed in imcore-bridge (`SO_NOSIGPIPE` on the dialled socket), which also
+dials the moment a host binds instead of on a timer of up to 5 s, and does
+not wait to adopt a Messages that is not running. Its `test/native.test.ts`
+runs the real connection code in a stand-in process.
+
+Anything else of ours that writes to the daemon over a socket has the same
+shape: `EdmundCallAudio` dies of SIGPIPE at every daemon stop
+(`launchd: exited due to SIGPIPE`). That one is harmless only because the
+daemon starts it afresh at every boot.
+
+## Recall's disk work stays off the main thread
+The recall index is one SQLite file whose rows are mostly text: 3.0 GB for
+456,558 rows on 2026-11-26, of which the vectors are 0.7 GB. Three things read
+far more of it than they needed, synchronously, and every one of them held the
+daemon's only thread:
+
+- **The boot check of the FTS shadow** counted the FTS table and checked
+  every map entry, and both walk the text: 19.1 s and 18.9 s, 37 s of every
+  start before the daemon answered anyone. It now counts the FTS `docsize`
+  table and checks 256 map entries spread over the map (a small index is still
+  checked whole). What misfiles a map is a rebuild interleaved with writes,
+  which shifts nearly every entry.
+  Three days later the cheaper check was 3.65 s of a 5.3 s boot (517,564
+  rows, read from a cold disk), so since 2026-11-29 it runs in a child
+  process once the store is open (`repairShadowOffThread`) and only a rebuild
+  runs on the daemon's thread. Nothing waits for the answer: the rebuild
+  derives the shadow from `rows` whatever was written meanwhile.
+- **The search cache** loads every row's vector: 23.6 s in one block when a
+  search found it cold, 26.5 s in slices (each slice up to 0.9 s). The first
+  message after a start searched at once and finished the load in one block:
+  29 starts in three days each stopped the thread for 20 to 32 s. And a
+  session's own `semantic_search` loads its own copy: 7 of 8 calls in three
+  days took over 5 s, 24 s on average. The daemon now keeps the cache as a
+  file (`data/recall/vectors.snapshot`, 731 MB, written in 1.9 s), and loading
+  it takes 2.1 s cold and 0.7 s warm. **Nothing trusts the file**: each row is
+  held against the index by ref and rowid, read from the primary key's index
+  alone in 0.05 s, both blocks are checksummed, and a file that is missing,
+  damaged, older than a week or mostly unlike the index is the same as no
+  file. Deleting it costs one slow load. A message that arrives during a load
+  waits for it, up to 8 s, then goes without recall (`recall=WARMING` in the
+  inbound line) rather than hold the thread.
+- **The indexer's walk** of every sandbox, one `stat` for each of 112,000
+  files, was 1.2 to 2.1 s a minute, twice that every tenth minute, and 5 to
+  6 s after a start. It runs in a child process each tick
+  (`src/memory/artifact-walk.ts`, 0.55 s there, 2 ms here), and the same pass
+  gives the coverage bar its count.
+
+`[recall] search cache ready rows=… from=snapshot|index … ms=…` says how each
+boot's load went. The shape to look for next time: a query that was cheap
+when it was written, on a table that has since grown, with a comment still
+quoting the old cost (this one said 200 ms).
 
 ## stdout is sacred in MCP servers
 `src/mcp/server.ts` speaks JSON-RPC over stdout. A stray `console.log` corrupts

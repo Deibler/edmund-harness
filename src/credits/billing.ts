@@ -4,7 +4,12 @@ import { loadPortalSecret, portalUrl } from "../portal/token.ts";
 import * as or from "../tools/openrouter-http.ts";
 import { log } from "../util/log.ts";
 import { generationDetail } from "./analytics.ts";
-import type { FetchLike, KeyStatus } from "./openrouter-keys.ts";
+import {
+  type FetchLike,
+  type KeyStatus,
+  keySelfStatus,
+  keyStatusByHash,
+} from "./openrouter-keys.ts";
 import { CreditsUnavailable, ensureWalletKey, refreshWalletStatus } from "./provision.ts";
 import { resolveBillingSession } from "./resolve.ts";
 import { type CreditEventKind, CreditStore, type Wallet } from "./store.ts";
@@ -106,10 +111,86 @@ function accountOutMessage(remainingUsd: number | null): string {
   ].join("\n");
 }
 
-/** A 402 from OpenRouter, whichever call raised it. */
+function keyLimitMessage(topUpUrl: string, remainingUsd: number): string {
+  return [
+    `${REFUSED_PREFIX} — OpenRouter refused this on the user's own key limit with ${usd(remainingUsd)} showing left, so this generation costs more than that, or credit they just added is still being applied.`,
+    `If they paid in the last few minutes, retry once after a minute. Otherwise tell them in one or two lines that this one needs more than ${usd(remainingUsd)}, and offer a cheaper option or this link:`,
+    topUpUrl,
+  ].join("\n");
+}
+
+/** OpenRouter's "Key limit exceeded" — a 403, about the person's own key. */
+function isKeyLimit(err: unknown): boolean {
+  return /key limit exceeded/i.test(err instanceof Error ? err.message : String(err));
+}
+
+/** Money refused by OpenRouter, whichever call raised it: a 402 is the
+ *  account that funds every key, a key-limit 403 is the person's own key. */
 export function isPaymentRequired(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
-  return /\b402\b/.test(msg) || /insufficient credits/i.test(msg) || /payment.required/i.test(msg);
+  return (
+    /\b402\b/.test(msg) ||
+    /insufficient credits/i.test(msg) ||
+    /payment.required/i.test(msg) ||
+    isKeyLimit(err)
+  );
+}
+
+/** How long a raised limit may take to reach OpenRouter's edge (measured
+ *  15-33 s on 2026-11-25), and how often to look. */
+const RAISE_WAIT_MS = 60_000;
+const RAISE_POLL_MS = 3_000;
+
+/**
+ * Right after a top-up, the management API already shows the new limit
+ * while the key's own view, and OpenRouter's enforcement with it, still
+ * has the old one. Poll the key's own view until it catches up. Returns
+ * the status to pre-flight on, or null when nothing could be read (the
+ * caller keeps what it had).
+ */
+async function settleRaise(p: {
+  config: Config;
+  wallet: Wallet;
+  sessionKey: string;
+  fetch?: FetchLike;
+  sleep: (ms: number) => Promise<void>;
+}): Promise<KeyStatus | null> {
+  const prov = p.config.keys.openrouter_provisioning;
+  if (!prov || !p.wallet.keyHash || !p.wallet.apiKey) return null;
+  let fresh: KeyStatus;
+  let seen: KeyStatus;
+  try {
+    fresh = await keyStatusByHash({
+      provisioningKey: prov,
+      hash: p.wallet.keyHash,
+      fetch: p.fetch,
+    });
+    seen = await keySelfStatus({ apiKey: p.wallet.apiKey, fetch: p.fetch });
+  } catch {
+    return null;
+  }
+  const behind = (s: KeyStatus) => (s.limitUsd ?? 0) < (fresh.limitUsd ?? 0) - 0.001;
+  if (!behind(seen)) return seen;
+  log.info("credits", "waiting for a raised limit to reach OpenRouter", {
+    session: p.sessionKey,
+    seen: seen.limitUsd,
+    limit: fresh.limitUsd,
+  });
+  const deadline = Date.now() + RAISE_WAIT_MS;
+  while (Date.now() < deadline) {
+    await p.sleep(RAISE_POLL_MS);
+    try {
+      seen = await keySelfStatus({ apiKey: p.wallet.apiKey, fetch: p.fetch });
+    } catch {
+      continue;
+    }
+    if (!behind(seen)) return seen;
+  }
+  log.warn("credits", "raised limit still not applied; generating anyway", {
+    session: p.sessionKey,
+    limit: fresh.limitUsd,
+  });
+  return fresh;
 }
 
 function usd(n: number): string {
@@ -168,6 +249,8 @@ export async function beginCharge(p: {
   /** Injectable for tests; when omitted, opened on state.db and closed here. */
   store?: CreditStore;
   parentOf?: (agentId: string) => string | null;
+  /** Injectable for tests (the wait for a raise to reach OpenRouter). */
+  sleep?: (ms: number) => Promise<void>;
 }): Promise<Charge> {
   const { config, dataDir, sessionKey } = p.ctx;
   if (!config.credits.enabled) return houseCharge(config);
@@ -241,16 +324,31 @@ export async function beginCharge(p: {
   // have paid (Stripe). If either provider is unreadable we still generate
   // — OpenRouter enforces the limit regardless — with an unknown balance.
   let before: KeyStatus | null = null;
+  let raisedNow = false;
   try {
     const v = await syncWallet({ config, store, sessionKey: target.sessionKey, fetch: p.fetch });
     before = v.status;
     wallet = v.wallet;
+    raisedNow = v.raised;
   } catch (err) {
     log.warn("credits", "balance unreadable before generation", {
       session: target.sessionKey,
       err: String(err).slice(0, 200),
     });
     before = await refreshWalletStatus({ store, wallet, fetch: p.fetch });
+  }
+
+  // Someone who just paid must not be refused on a stale read, nor sent to
+  // OpenRouter before it applies their raise (it would refuse the call).
+  if (raisedNow || (before?.remainingUsd ?? 1) <= EMPTY_USD) {
+    const caughtUp = await settleRaise({
+      config,
+      wallet,
+      sessionKey: target.sessionKey,
+      fetch: p.fetch,
+      sleep: p.sleep ?? Bun.sleep,
+    });
+    if (caughtUp) before = caughtUp;
   }
 
   if (wallet.disabled || before?.disabled) {
@@ -302,6 +400,10 @@ export async function beginCharge(p: {
             detail: "402 from OpenRouter mid-generation",
           });
           return exhaustedMessage(topUpUrl, left);
+        }
+        if (isKeyLimit(err)) {
+          note("refused-exhausted", { remainingUsd: left, detail: "key limit from OpenRouter" });
+          return keyLimitMessage(topUpUrl, left);
         }
         // The key still has room, so the 402 came from the account that
         // funds it. That is the operator's problem, and a top-up link

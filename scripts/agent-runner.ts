@@ -19,12 +19,19 @@
  *      wake the parent. SIGTERM (reaper, cancel) writes what the agent had so
  *      far as a partial result instead.
  *
+ * A run can be cut off without being ended: the machine shuts down, or
+ * `edmund stop` pauses it. Nobody settled the row then, so this runner leaves
+ * it active and marked, and the next daemon starts a runner for it again
+ * (src/agents/resume.ts) with AGENT_RESUMED=1 and, when the CLI had named its
+ * conversation, AGENT_RESUME_SESSION: the same conversation is continued
+ * rather than the task begun again.
+ *
  * The parent Edmund process polls agents.db via list_agents / check_agent
  * / read_agent_result to see progress and surface results to the user.
  */
 
-import { spawn } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { type ChildProcess, spawn } from "node:child_process";
+import { appendFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { configuredAgentModel, notifyParent } from "../src/agents/spawn.ts";
 import { AgentStore } from "../src/agents/store.ts";
@@ -96,10 +103,14 @@ const systemPrompt = [
   "- If the task is impossible or needs clarification, say so in your final text. Don't loop on dead ends.",
 ].join("\n");
 
-const logStream = Bun.file(logPath).writer();
+// Appended, never reopened empty: a resumed run adds to the log of the run
+// that was cut off.
 const appendLog = (line: string): void => {
-  logStream.write(`${new Date().toISOString()} ${line}\n`);
-  logStream.flush();
+  try {
+    appendFileSync(logPath, `${new Date().toISOString()} ${line}\n`);
+  } catch {
+    // A log line that cannot be written does not stop the agent.
+  }
 };
 
 appendLog(`[agent-runner] id=${id} pid=${process.pid} starting`);
@@ -159,21 +170,29 @@ const args =
         systemPrompt,
       ];
 
-const proc = spawn(backend === "codex" ? codexExecutable() : "claude", args, {
-  stdio: ["pipe", "pipe", "pipe"],
-  env: {
-    ...directClaudeEnv(),
-    EDMUND_SESSION_KEY: `agent:${id}`,
-    EDMUND_SANDBOX_PATH: resolve(sandbox),
-  },
-  cwd: resolve(sandbox),
-});
+// Started again after being cut off (see the header).
+const resumed = process.env.AGENT_RESUMED === "1";
+const resumeSession =
+  resumed && backend !== "codex" ? process.env.AGENT_RESUME_SESSION?.trim() || null : null;
 
-proc.stdin.write(task);
-proc.stdin.end();
+/** What a resumed conversation is told. Its task is still in its system prompt. */
+const RESUME_PROMPT = [
+  "You were stopped part-way through this task when the machine or the assistant's service was restarted, and you have now been started again.",
+  "Nothing you had running survived: a command that was in flight did not finish, and any background process you started is gone.",
+  "Your conversation so far is above and your files are on disk. Check what is already done, then carry on from where you stopped and finish the task.",
+  "Your final text is still the deliverable.",
+].join(" ");
+/** What a task begun again is told, when its conversation could not be continued. */
+const BEGUN_AGAIN_NOTE =
+  "(An earlier run of this task was cut off by a restart before it finished. Your workspace may already hold work from it: look before redoing anything.)";
+
+/** What the CLI prints when the model it was given does not exist or is not
+ *  available to this account. Ten agents failed this way. */
+const MODEL_UNAVAILABLE = /There's an issue with the selected model/;
 
 let lastAssistantText = "";
-let stdoutBuf = "";
+/** Whether the CLI process now running has said anything as the assistant. */
+let sawAssistant = false;
 let reportedCostUsd: number | null = null;
 const runnerStartedAt = Date.now();
 // Liveness for the reaper: any CLI output counts. One write per interval.
@@ -192,73 +211,138 @@ const heartbeat = (): void => {
 // Set when SIGTERM arrives, so the CLI's exit that follows is not reported
 // as an ordinary finish.
 let stopping = false;
-proc.stdout.on("data", (chunk: Buffer) => {
-  heartbeat();
-  stdoutBuf += chunk.toString("utf8");
-  const lines = stdoutBuf.split("\n");
-  stdoutBuf = lines.pop() ?? "";
-  for (const line of lines) {
-    if (!line.trim()) continue;
-    appendLog(`[stream] ${line.slice(0, 500)}`);
-    try {
-      const evt = JSON.parse(line) as StreamEvent;
-      if (evt.type === "assistant" && evt.message?.content) {
-        for (const part of evt.message.content) {
-          if (part.type === "text" && typeof part.text === "string") {
-            lastAssistantText = part.text;
-          }
-        }
-      } else if (evt.type === "result") {
-        if (typeof evt.result === "string") lastAssistantText = evt.result;
-        if (typeof evt.total_cost_usd === "number") reportedCostUsd = evt.total_cost_usd;
-      } else {
-        const codexEvent = parseCodexJsonLine(line);
-        if (
-          codexEvent?.type === "item.completed" &&
-          codexEvent.item?.type === "agent_message" &&
-          typeof codexEvent.item.text === "string"
-        ) {
-          lastAssistantText = codexEvent.item.text;
+let proc: ChildProcess | null = null;
+
+/** Run the CLI once on a prompt, and resolve with its exit code. */
+function runCli(cliArgs: string[], prompt: string): Promise<number | null> {
+  return new Promise((done) => {
+    sawAssistant = false;
+    let stdoutBuf = "";
+    const child = spawn(backend === "codex" ? codexExecutable() : "claude", cliArgs, {
+      stdio: ["pipe", "pipe", "pipe"],
+      env: {
+        ...directClaudeEnv(),
+        EDMUND_SESSION_KEY: `agent:${id}`,
+        EDMUND_SANDBOX_PATH: resolve(sandbox),
+      },
+      cwd: resolve(sandbox),
+    });
+    proc = child;
+    child.stdin?.write(prompt);
+    child.stdin?.end();
+    child.stdout?.on("data", (chunk: Buffer) => {
+      heartbeat();
+      stdoutBuf += chunk.toString("utf8");
+      const lines = stdoutBuf.split("\n");
+      stdoutBuf = lines.pop() ?? "";
+      for (const line of lines) readLine(line);
+    });
+    child.stderr?.on("data", (c: Buffer) => {
+      heartbeat();
+      appendLog(`[stderr] ${c.toString("utf8").trim()}`);
+    });
+    child.on("error", (err) => {
+      appendLog(`[agent-runner] the CLI could not be started: ${err.message}`);
+      done(127);
+    });
+    child.on("exit", (code) => done(code));
+  });
+}
+
+function readLine(line: string): void {
+  if (!line.trim()) return;
+  appendLog(`[stream] ${line.slice(0, 500)}`);
+  try {
+    const evt = JSON.parse(line) as StreamEvent;
+    if (evt.type === "system" && evt.subtype === "init" && typeof evt.session_id === "string") {
+      // What a resume of this run will name.
+      try {
+        store.setCliSession(id, evt.session_id);
+      } catch (err) {
+        appendLog(`[agent-runner] could not record the session id: ${String(err).slice(0, 200)}`);
+      }
+    } else if (evt.type === "assistant" && evt.message?.content) {
+      sawAssistant = true;
+      for (const part of evt.message.content) {
+        if (part.type === "text" && typeof part.text === "string") {
+          lastAssistantText = part.text;
         }
       }
-    } catch {
-      // non-JSON line; already logged
+    } else if (evt.type === "result") {
+      if (typeof evt.result === "string") lastAssistantText = evt.result;
+      if (typeof evt.total_cost_usd === "number") reportedCostUsd = evt.total_cost_usd;
+    } else {
+      const codexEvent = parseCodexJsonLine(line);
+      if (
+        codexEvent?.type === "item.completed" &&
+        codexEvent.item?.type === "agent_message" &&
+        typeof codexEvent.item.text === "string"
+      ) {
+        lastAssistantText = codexEvent.item.text;
+      }
     }
+  } catch {
+    // non-JSON line; already logged
   }
-});
-
-proc.stderr.on("data", (c: Buffer) => {
-  heartbeat();
-  appendLog(`[stderr] ${c.toString("utf8").trim()}`);
-});
+}
 
 // The reaper and the cancel tools SIGTERM this runner's process group. Bun's
 // default was to die on the spot, so no result file was written and whatever
 // the agent had found was lost. Keep it, say why it stopped, and stop the
-// CLI. Whoever sent the signal settled the row first and tells the parent;
-// a signal from anywhere else (a shutdown) settles it here.
+// CLI. Whoever sent the signal settled the row first and tells the parent.
+//
+// A signal that arrives with the row still active came from somewhere else:
+// the machine shutting down, or `edmund stop` pausing the agents. Until
+// 2026-11-29 that settled the run as failed. The run was cut off, not ended,
+// so the row is left active and marked, and the next daemon resumes it.
 process.on("SIGTERM", () => {
   if (stopping) return;
   stopping = true;
   const row = store.get(id);
-  const why = row?.stopReason ?? "stopped by a signal before it finished";
-  writeFileSync(resultPath, stoppedResult(why));
-  appendLog(`[agent-runner] SIGTERM: ${why}; wrote partial result`);
-  try {
-    proc.kill("SIGTERM");
-  } catch {}
-  if (store.finishIfActive(id, "failed", null, why)) {
-    const settled = store.get(id);
-    if (settled) {
-      notifyParent({ store, crons: new CronStore(dataDir), dataDir, agent: settled, note: why });
-    }
+  const active = row?.status === "pending" || row?.status === "running";
+  if (active) {
+    store.markInterrupted(id);
+    appendLog("[agent-runner] SIGTERM with the run still active: cut off, to be resumed");
+  } else {
+    const why = row?.stopReason ?? "stopped by a signal before it finished";
+    writeFileSync(resultPath, stoppedResult(why));
+    appendLog(`[agent-runner] SIGTERM: ${why}; wrote partial result`);
   }
-  logStream.end();
+  try {
+    proc?.kill("SIGTERM");
+  } catch {}
   process.exit(143);
 });
 
-proc.on("exit", (code) => {
-  if (stopping) return;
+const freshArgs = args;
+let exitCode: number | null;
+if (resumeSession) {
+  appendLog(`[agent-runner] resuming conversation ${resumeSession}`);
+  log.info("agent", "resuming a run that was cut off", { id, session: resumeSession });
+  exitCode = await runCli(["--resume", resumeSession, ...freshArgs], RESUME_PROMPT);
+  if (exitCode !== 0 && !sawAssistant && !stopping) {
+    // The conversation is not there to continue (its transcript was removed,
+    // or was never written). The workspace is, so the task is begun again.
+    appendLog("[agent-runner] the conversation could not be resumed; beginning the task again");
+    exitCode = await runCli(freshArgs, `${task}\n\n${BEGUN_AGAIN_NOTE}`);
+  }
+} else {
+  if (resumed) log.info("agent", "beginning again a run that was cut off", { id });
+  exitCode = await runCli(freshArgs, resumed ? `${task}\n\n${BEGUN_AGAIN_NOTE}` : task);
+}
+// A shutdown signals the CLI and this runner together, and the CLI's exit can
+// be seen before the runner's own signal is. Settling at once would record a
+// run that was cut off as one that failed. The handler above exits when the
+// signal lands; whoever pauses the agents marks the row before signalling.
+await new Promise((r) => setTimeout(r, 300));
+if (!stopping && store.get(id)?.interruptedAt != null) {
+  stopping = true;
+  appendLog("[agent-runner] the CLI exited on a run marked cut off: left to be resumed");
+  process.exit(143);
+}
+if (!stopping) settle(exitCode);
+
+function settle(code: number | null): void {
   const raw = lastAssistantText.trim();
   const modelUnavailable = MODEL_UNAVAILABLE.test(raw);
   const text = modelUnavailable
@@ -320,19 +404,14 @@ proc.on("exit", (code) => {
     }
   }
 
-  logStream.end();
   process.exit(stoppedBy ? 143 : (code ?? 1));
-});
+}
 
 /** The result file of an agent stopped before it finished. */
 function stoppedResult(why: string): string {
   const partial = lastAssistantText.trim();
   return `${partial ? `${partial}\n\n` : ""}(The agent was ${why}. ${partial ? "What is above is its last output, and may be partial." : "It produced no text before it stopped."})`;
 }
-
-/** What the CLI prints when the model it was given does not exist or is not
- *  available to this account. Ten agents failed this way. */
-const MODEL_UNAVAILABLE = /There's an issue with the selected model/;
 
 function modelEffort(value: string | undefined): ModelEffort {
   return value === "low" ||
@@ -351,6 +430,8 @@ function positiveInt(value: string | undefined): number | undefined {
 
 type StreamEvent = {
   type: "assistant" | "user" | "system" | "result" | string;
+  subtype?: string;
+  session_id?: string;
   message?: { content?: Array<{ type: string; text?: string }> };
   result?: string;
   total_cost_usd?: number;

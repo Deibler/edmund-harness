@@ -310,7 +310,8 @@ function downloadsIn(command: string): string[] {
     if (clone) out.push(clone[2] ?? (clone[1]!.split("/").pop() ?? "").replace(/\.git$/, ""));
     if (/^(?:sudo\s+)?(?:curl|wget|aria2c)\b/.test(segment)) out.push(...redirectTargets(segment));
   }
-  return [...new Set(out.filter(Boolean))];
+  // `-o /dev/null` throws the body away; nothing was brought in.
+  return [...new Set(out.filter((f) => f && !f.startsWith("/dev/")))];
 }
 
 const RUNNERS = new RegExp(

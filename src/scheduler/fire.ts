@@ -8,7 +8,7 @@ import { deliverReply } from "../channels/deliver.ts";
 import { injectIntoRunningTurnAndConfirm } from "../claude/runner.ts";
 import type { Config } from "../config/config.ts";
 import { inboundRetryAlreadyAnswered } from "../cron/retry-marker.ts";
-import type { CronStore } from "../cron/store.ts";
+import { type CronStore, fireIdOf } from "../cron/store.ts";
 import type { CronJob } from "../cron/types.ts";
 import { type RecentThread, wakeThreadBlock } from "../cron/wake-thread.ts";
 import { fireBrownNose } from "../ghost/fire.ts";
@@ -39,6 +39,19 @@ const RETRY_DELAY_MS = 5 * 60 * 1000;
  *  Doubling from five minutes to a two-hour ceiling covers about 8.5 hours. */
 const AUTH_MAX_RETRIES = 8;
 const AUTH_RETRY_CEILING_MS = 2 * 60 * 60 * 1000;
+
+/**
+ * What a wake-up carries when its turn had begun and a restart cut it off.
+ * The turn is in the conversation's own record up to where it stopped, so
+ * the model can see what it had already done. Without this it is handed the
+ * same event twice and has no reason not to act on it twice.
+ */
+export const CUT_OFF_NOTE = [
+  "[You were already part-way through handling this when the assistant's service restarted, and your turn was cut off.",
+  "Anything you had already sent or done still stands. Nothing you had running survived.",
+  "Look at what you did before the cut-off and at what the thread shows you sent. Do not send or do any of it again.",
+  "Finish what is left. If nothing is left, end the turn with an empty reply.]",
+].join(" ");
 
 /** How many retries a failure gets and how long to wait before this one. */
 export function retryPlan(attempt: number, error: string): { max: number; delayMs: number } {
@@ -80,6 +93,12 @@ export async function fireJob(
     showToRunningTurn?: (sessionKey: string, text: string) => Promise<boolean>;
     /** chat.db, so a recurring job can see how its last sends landed. */
     chatDb?: ChatDb;
+    /** This fire's turn had begun before a restart cut it off (scheduler/replay.ts). */
+    cutOff?: boolean;
+    /** True once the daemon has begun to stop. */
+    stopping?: () => boolean;
+    /** The model run. A test's stand-in; the real one otherwise. */
+    run?: typeof runModel;
   } = {},
 ): Promise<void> {
   const showToRunningTurn = opts.showToRunningTurn ?? injectIntoRunningTurnAndConfirm;
@@ -190,7 +209,7 @@ export async function fireJob(
           session.chatGuid,
           () => locks.touch(job.sessionKey),
           recentThread,
-          opts.chatDb,
+          opts,
         ),
       );
     } finally {
@@ -213,12 +232,15 @@ export function wakeEnvelope(
   header: string,
   reception: string | null,
   thread: string | null,
+  /** CUT_OFF_NOTE, for a wake-up being handled a second time. */
+  cutOffNote: string | null = null,
 ): string {
   const call = voiceBindingFor(job.sessionKey)?.envelopeBlock() ?? null;
   return [
     header,
     "",
     job.systemEvent,
+    ...(cutOffNote ? ["", cutOffNote] : []),
     ...(call ? ["", call] : []),
     ...(reception ? ["", reception] : []),
     ...(thread ? ["", thread] : []),
@@ -235,8 +257,15 @@ async function runAndDeliver(
   chatGuid: string,
   onHeartbeat: (() => void) | undefined,
   recentThread: RecentThread,
-  chatDb?: ChatDb,
+  opts: {
+    chatDb?: ChatDb;
+    cutOff?: boolean;
+    stopping?: () => boolean;
+    run?: typeof runModel;
+  } = {},
 ): Promise<void> {
+  const { chatDb } = opts;
+  const fireId = fireIdOf(job);
   const now = Date.now();
   const latenessMs = now - job.nextFireMs;
   const latenessNote = latenessMs > 90_000 ? ` · ${Math.round(latenessMs / 60_000)}m late` : "";
@@ -259,6 +288,7 @@ async function runAndDeliver(
     scheduledEventHeader(job.nextFireMs, now, latenessNote),
     reception,
     thread,
+    opts.cutOff ? CUT_OFF_NOTE : null,
   );
 
   log.info("cron", `fire ${kind}`, {
@@ -270,7 +300,10 @@ async function runAndDeliver(
   const started = Date.now();
 
   const sandboxPath = ensureSandbox(job.sessionKey, null);
-  const result = await runModel(
+  // From here the model has the event. A restart that cuts the turn off
+  // hands it over again with CUT_OFF_NOTE (scheduler/replay.ts).
+  crons.fireBegan(fireId);
+  const result = await (opts.run ?? runModel)(
     {
       sessionKey: job.sessionKey,
       envelope,
@@ -303,6 +336,17 @@ async function runAndDeliver(
       crons.recordFireWindow(job.id, job.sessionKey, started, Date.now());
     } catch {}
   }
+  if (!result.ok && opts.stopping?.()) {
+    // The daemon stopping ended the turn. That is not the job failing: no
+    // alert and no retry in five minutes. The fire is still on record as in
+    // flight, and the next start launches it again.
+    log.info("cron", `fire cut off by the daemon stopping ${kind}`, {
+      job: job.id,
+      session: job.sessionKey,
+      dur: humanMs(Date.now() - started),
+    });
+    return;
+  }
   if (!result.ok) {
     log.error("cron", `fire failed ${kind}`, {
       job: job.id,
@@ -321,6 +365,9 @@ async function runAndDeliver(
     }
     return;
   }
+  // The turn ran to its end. What is left is delivery and bookkeeping, and a
+  // restart from here on must not run the turn a second time.
+  crons.fireRan(fireId);
   state.setClaudeSessionId(job.sessionKey, result.claudeSessionId);
   reanchorCodexIfNeeded(result, compactConfigFor("codex", config), state, job.sessionKey);
 
@@ -422,7 +469,7 @@ export function resultNote(systemEvent: string): string {
   ].join("\n");
 }
 
-function classifyEvent(systemEvent: string): string {
+export function classifyEvent(systemEvent: string): string {
   if (systemEvent.startsWith("Self-poke:")) return "poke";
   if (systemEvent.startsWith("[Retry")) return "retry";
   if (systemEvent.startsWith("A sub-agent you spawned")) return "agent-done";

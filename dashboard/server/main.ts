@@ -28,7 +28,7 @@ import { StateStore } from "../../src/sessions/store.ts";
 import { SpendLedger } from "../../src/spend/ledger.ts";
 import { withAccessLog } from "../../src/util/access-log.ts";
 import { useBlocklist } from "../../src/util/blocklist.ts";
-import { prepareDataFolder } from "../../src/util/data-migrate.ts";
+import { prepareDataFolder, strayDatabasesNote } from "../../src/util/data-migrate.ts";
 import { installLogSink } from "../../src/util/log-sink.ts";
 import { isArtifactPath, readRouterAddress, relayToRouter } from "../../src/web/public-hosts.ts";
 import { loadOrCreateSecret } from "./auth.ts";
@@ -80,7 +80,7 @@ async function main() {
 
   // Dashboard has its own log sink so daemon.log stays clean. Prefix makes
   // dashboard-originated lines easy to grep out later if needed.
-  prepareDataFolder(resolve(config.paths.data_dir));
+  const strayDatabases = prepareDataFolder(resolve(config.paths.data_dir));
   // Addresses the security watch blocked are refused by the access log,
   // before a route sees them (src/util/blocklist.ts).
   useBlocklist(resolve(config.paths.data_dir, "watch", "blocked.json"));
@@ -90,6 +90,7 @@ async function main() {
     retentionDays: config.logs.retention_days,
   });
   console.log(`[dashboard] starting on ${config.dashboard.bind}:${config.dashboard.port}`);
+  if (strayDatabases.length > 0) console.warn(strayDatabasesNote(strayDatabases));
 
   const secret = loadOrCreateSecret(config.paths.data_dir);
   const state = new StateStore(config.paths.data_dir);

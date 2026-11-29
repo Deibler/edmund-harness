@@ -13,9 +13,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { postCompactHookSettings, workerSettings } from "../src/model/direct-env.ts";
 import {
+  announceWatch,
+  lastWatchAddress,
+  listenWhereLast,
   mergeSettings,
   readWatchAddress,
   watchHookSettings,
+  withdrawWatch,
 } from "../src/security/watch/address.ts";
 import {
   canaryEntries,
@@ -470,6 +474,69 @@ describe("putting a worker under watch", () => {
         (workerSettings(dataDir, "agent:1", { postCompact: false }) as { hooks: object }).hooks,
       ).sort(),
     ).toEqual(["PostToolUse", "PreToolUse"]);
+  });
+
+  test("the next watch answers where the last one did, with its key, so a worker that outlived the restart is still let in", () => {
+    // A worker's hooks are fixed when it starts. A sub-agent that rode
+    // through a restart called a port nothing answered on, and every tool
+    // call it made from there to its end ran unwatched.
+    const first = announceWatch(dataDir, 4455);
+    expect(readWatchAddress(dataDir)).toEqual(first);
+
+    // Stopped: nothing started now is pointed at it, and it is not forgotten.
+    withdrawWatch(dataDir);
+    expect(readWatchAddress(dataDir)).toBeNull();
+    expect(lastWatchAddress(dataDir)).toEqual(first);
+    expect(Object.keys((workerSettings(dataDir, "s") as { hooks: object }).hooks)).toEqual([
+      "SessionStart",
+    ]);
+
+    expect(announceWatch(dataDir, 4455)).toEqual(first);
+    expect(readWatchAddress(dataDir)).toEqual(first);
+
+    // A daemon that died never took its address down. The next one keeps it too.
+    expect(announceWatch(dataDir, 4455)).toEqual(first);
+  });
+
+  test("on any other port the watch mints a new key", () => {
+    // Whoever holds the old port now is being shown the old key by every
+    // worker still calling it.
+    const first = announceWatch(dataDir, 4455);
+    withdrawWatch(dataDir);
+    const second = announceWatch(dataDir, 4456);
+    expect(second.port).toBe(4456);
+    expect(second.key).not.toBe(first.key);
+    expect(second.key.length).toBeGreaterThanOrEqual(32);
+  });
+
+  test("the watch asks for the last port first, and takes any port only when that one is taken", () => {
+    const asked: number[] = [];
+    const free = (port: number) => {
+      asked.push(port);
+      return port || 50123;
+    };
+    expect(listenWhereLast({ port: 4455, key: "k" }, free)).toBe(4455);
+    expect(asked).toEqual([4455]);
+
+    asked.length = 0;
+    const taken = (port: number) => {
+      asked.push(port);
+      if (port === 4455) throw new Error("Failed to start server. Is port 4455 in use?");
+      return 50123;
+    };
+    expect(listenWhereLast({ port: 4455, key: "k" }, taken)).toBe(50123);
+    expect(asked).toEqual([4455, 0]);
+
+    asked.length = 0;
+    expect(listenWhereLast(null, free)).toBe(50123);
+    expect(asked).toEqual([0]);
+  });
+
+  test("the listener is started where the last watch answered, never on a port of its own choosing", () => {
+    const code = readFileSync(join(import.meta.dir, "..", "src/watch/server.ts"), "utf8");
+    expect(code).toContain("listenWhereLast(lastWatchAddress(dataDir), listen)");
+    expect(code).not.toMatch(/port:\s*0\b/);
+    expect(code).not.toMatch(/listen\(0\)/);
   });
 
   test("every place that starts a worker with tools builds its settings from workerSettings", () => {

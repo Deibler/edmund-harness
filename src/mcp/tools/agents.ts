@@ -205,7 +205,11 @@ export function agentTools(ctx: ToolContext): ToolDef[] {
             `age: ${age}`,
             agent.finishedAt
               ? `finished: ${humanAge(Date.now() - agent.finishedAt)} ago${agent.stopReason ? ` (${agent.stopReason})` : ""}`
-              : `running (pid ${agent.pid ?? "?"}), last output ${humanAge(Date.now() - (agent.heartbeatAt ?? agent.spawnedAt))} ago`,
+              : `running (pid ${agent.pid ?? "?"}), last output ${humanAge(Date.now() - (agent.heartbeatAt ?? agent.resumedAt ?? agent.spawnedAt))} ago${
+                  agent.resumedAt
+                    ? `. A restart cut this run off; it was started again ${humanAge(Date.now() - agent.resumedAt)} ago in the same conversation and is carrying on. Do not start it over`
+                    : ""
+                }`,
             ``,
             `--- log tail ---`,
             tail,

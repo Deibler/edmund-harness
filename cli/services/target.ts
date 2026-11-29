@@ -22,6 +22,11 @@ export function resolveTargets(p: Parsed): Svc[] {
   return out;
 }
 
+/** No service was named: the command is aimed at everything. */
+export function isEverything(p: Parsed): boolean {
+  return !hasFlag(p, "harness") && !hasFlag(p, "dashboard") && !hasFlag(p, "fishing");
+}
+
 export function prettyName(svc: Svc): string {
   if (svc === "harness") return "iMessage daemon";
   if (svc === "fishing") return "fishing data API";
@@ -32,9 +37,12 @@ const TARGET_FLAGS = ["harness", "dashboard", "fishing"];
 
 /** The commands that start and stop services, and the flags each takes besides the targets. */
 const SERVICE_COMMANDS: Record<string, { does: string; flags: string[] }> = {
-  start: { does: "start them under launchd (--local: in the foreground)", flags: ["local"] },
-  stop: { does: "stop them", flags: [] },
-  restart: { does: "bounce them", flags: [] },
+  start: {
+    does: "start the ones that are not running, and wait until each is ready (--local: in the foreground)",
+    flags: ["local"],
+  },
+  stop: { does: "stop them, and leave them stopped until the next start or login", flags: [] },
+  restart: { does: "restart them, and wait until each is ready", flags: [] },
   status: { does: "show launchd and local state", flags: [] },
   kill: { does: "uninstall the launchd jobs and kill local strays", flags: [] },
 };

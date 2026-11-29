@@ -12,9 +12,16 @@
  * The daemon writes down where it listens at every start; whatever starts a
  * worker reads it here. A worker started while no watch is running gets no
  * hook and behaves as it always did.
+ *
+ * A worker's hooks are fixed when it starts, and a sub-agent outlives a
+ * restart of the daemon. So the watch answers where the last one did, with
+ * the same key, whenever it can have that port again. It used to take a new
+ * port and mint a new key at every start, and a sub-agent that rode through
+ * a restart then called an address nothing answered on: every tool call it
+ * made from there to its end ran unwatched.
  */
 import { randomBytes } from "node:crypto";
-import { chmodSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { atomicWriteFileSync } from "../../util/atomic-write.ts";
 
@@ -22,30 +29,75 @@ export type WatchAddress = { port: number; key: string };
 
 const addressFile = (dataDir: string) => join(dataDir, "run", "watch.json");
 
-/** The watch says where it is and mints the key a hook must present. */
-export function announceWatch(dataDir: string, port: number): WatchAddress {
-  const address = { port, key: randomBytes(24).toString("hex") };
-  atomicWriteFileSync(addressFile(dataDir), `${JSON.stringify(address)}\n`);
+function write(dataDir: string, record: WatchAddress & { down?: true }): void {
+  atomicWriteFileSync(addressFile(dataDir), `${JSON.stringify(record)}\n`);
   try {
     chmodSync(addressFile(dataDir), 0o600);
   } catch {}
+}
+
+function read(dataDir: string): (WatchAddress & { down?: unknown }) | null {
+  try {
+    const raw = JSON.parse(readFileSync(addressFile(dataDir), "utf8")) as Partial<WatchAddress> & {
+      down?: unknown;
+    };
+    if (typeof raw.port !== "number" || typeof raw.key !== "string" || !raw.key) return null;
+    return { port: raw.port, key: raw.key, down: raw.down };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The watch says where it is. On the port the last watch had, it keeps that
+ * watch's key, so a worker started under the last one is still let in. On
+ * any other port it mints a new one: whoever holds the old port now has been
+ * shown the old key by every worker still calling it.
+ */
+export function announceWatch(dataDir: string, port: number): WatchAddress {
+  const last = lastWatchAddress(dataDir);
+  const key = last && last.port === port ? last.key : randomBytes(24).toString("hex");
+  const address = { port, key };
+  write(dataDir, address);
   return address;
 }
 
-/** Take the address down, so that nothing started after this waits on a watch that is gone. */
+/**
+ * Take the address down, so that nothing started after this waits on a watch
+ * that is gone. The address itself is kept, marked down, for the next watch
+ * to answer on.
+ */
 export function withdrawWatch(dataDir: string): void {
-  rmSync(addressFile(dataDir), { force: true });
+  const last = lastWatchAddress(dataDir);
+  if (last) write(dataDir, { ...last, down: true });
 }
 
 /** Where the watch is now; null when none is running or none has run. */
 export function readWatchAddress(dataDir: string): WatchAddress | null {
-  try {
-    const raw = JSON.parse(readFileSync(addressFile(dataDir), "utf8")) as Partial<WatchAddress>;
-    if (typeof raw.port !== "number" || typeof raw.key !== "string" || !raw.key) return null;
-    return { port: raw.port, key: raw.key };
-  } catch {
-    return null;
+  const record = read(dataDir);
+  return record && !record.down ? { port: record.port, key: record.key } : null;
+}
+
+/** Where the last watch answered, running or not: where the next one should. */
+export function lastWatchAddress(dataDir: string): WatchAddress | null {
+  const record = read(dataDir);
+  return record ? { port: record.port, key: record.key } : null;
+}
+
+/**
+ * Listen where the last watch did, or on any free port when that one cannot
+ * be had. `listen` throws when its port is taken.
+ */
+export function listenWhereLast<T>(last: WatchAddress | null, listen: (port: number) => T): T {
+  if (last) {
+    try {
+      return listen(last.port);
+    } catch {
+      // Something else has it. Workers still calling it cannot be reached
+      // either way; a free port serves everything started from here on.
+    }
   }
+  return listen(0);
 }
 
 /**

@@ -267,6 +267,106 @@ describe("beginCharge — a person's wallet", () => {
     store.close();
   });
 
+  test("just after a top-up, a stale key read waits for OpenRouter to apply the raise instead of refusing", async () => {
+    const dir = scratch();
+    const store = new CreditStore(dir);
+    store.attachKey(DM, { hash: "hash1", apiKey: MINTED, limitUsd: 0, starterUsd: 0 });
+    // The management API has the new $18; the key's own view lags two reads.
+    let selfReads = 0;
+    const calls: string[] = [];
+    const f = (async (url: string | URL | Request, init?: RequestInit) => {
+      const u = String(url);
+      calls.push(`${init?.method ?? "GET"} ${u}`);
+      if (u.endsWith("/keys/hash1")) {
+        return new Response(
+          JSON.stringify({ data: { hash: "hash1", limit: 18, limit_remaining: 18, usage: 0 } }),
+        );
+      }
+      if (u.endsWith("/key")) {
+        selfReads++;
+        const caught = selfReads > 3;
+        return new Response(
+          JSON.stringify({
+            data: {
+              hash: "hash1",
+              limit: caught ? 18 : 0,
+              limit_remaining: caught ? 18 : 0,
+              usage: 0,
+            },
+          }),
+        );
+      }
+      return new Response("not found", { status: 404 });
+    }) as typeof fetch;
+    const waits: number[] = [];
+    const c = await beginCharge({
+      ctx: { config: makeConfig(dir), dataDir: dir, sessionKey: DM },
+      kind: "image",
+      fetch: f,
+      store,
+      sleep: async (ms) => {
+        waits.push(ms);
+      },
+    });
+    expect(c.mode).toBe("wallet");
+    expect(c.remainingBeforeUsd).toBe(18);
+    expect(waits.length).toBe(2);
+    expect(store.eventsFor(DM)).toHaveLength(0);
+    store.close();
+  });
+
+  test("a key that is really empty is refused without waiting", async () => {
+    const dir = scratch();
+    const store = new CreditStore(dir);
+    store.attachKey(DM, { hash: "hash1", apiKey: MINTED, limitUsd: 10, starterUsd: 0 });
+    const f = (async (url: string | URL | Request) => {
+      const body = { data: { hash: "hash1", limit: 10, limit_remaining: 0, usage: 10 } };
+      return String(url).match(/\/keys?(\/hash1)?$/)
+        ? new Response(JSON.stringify(body))
+        : new Response("not found", { status: 404 });
+    }) as typeof fetch;
+    const waits: number[] = [];
+    let err: unknown;
+    try {
+      await beginCharge({
+        ctx: { config: makeConfig(dir), dataDir: dir, sessionKey: DM },
+        kind: "image",
+        fetch: f,
+        store,
+        sleep: async (ms) => {
+          waits.push(ms);
+        },
+      });
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(CreditsRefused);
+    expect((err as Error).message).toContain("used up");
+    expect(waits).toEqual([]);
+    store.close();
+  });
+
+  test("a key-limit 403 with balance left is about this generation's cost, not the account", async () => {
+    const dir = scratch();
+    const store = new CreditStore(dir);
+    store.attachKey(DM, { hash: "hash1", apiKey: MINTED, limitUsd: 10, starterUsd: 0 });
+    const or = fakeOpenRouter({ remaining: 0.08, after: { remaining: 0.08 } });
+    const c = await beginCharge({
+      ctx: { config: makeConfig(dir), dataDir: dir, sessionKey: DM },
+      kind: "image",
+      fetch: or.fetch,
+      store,
+    });
+    const why = await c.explainFailure(
+      new Error('generateImage 403: {"error":{"message":"Key limit exceeded (total limit)."}}'),
+    );
+    expect(why).toContain("own key limit");
+    expect(why).toContain("$0.08");
+    expect(why).toContain("#credits");
+    expect(why).not.toContain("ACCOUNT level");
+    store.close();
+  });
+
   test("a video the balance cannot cover is refused before any render, with the estimate", async () => {
     const dir = scratch();
     const store = new CreditStore(dir);
@@ -360,9 +460,14 @@ describe("beginCharge — a person's wallet", () => {
 });
 
 describe("isPaymentRequired", () => {
-  test("recognises OpenRouter's 402 shapes and nothing else", () => {
+  test("recognises OpenRouter's 402 and key-limit shapes and nothing else", () => {
     expect(isPaymentRequired(new Error('generateImage 402: {"error":{"code":402}}'))).toBe(true);
     expect(isPaymentRequired(new Error("Insufficient credits. Add more"))).toBe(true);
+    expect(
+      isPaymentRequired(
+        new Error('generateImage 403: {"error":{"message":"Key limit exceeded (total limit)."}}'),
+      ),
+    ).toBe(true);
     expect(isPaymentRequired(new Error("generateVideo submit 500: boom"))).toBe(false);
     expect(isPaymentRequired(new Error("timed out after 4020ms"))).toBe(false);
   });

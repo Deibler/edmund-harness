@@ -41,9 +41,9 @@ const HELP = `${color.bold("edmund")} — iMessage harness + dashboard controlle
 ${color.bold("Usage:")}  edmund <command> [flags]
 
 ${color.bold("Services")}
-  ${color.cyan("start")}        start harness and/or dashboard (launchd by default)
-  ${color.cyan("stop")}         stop them (launchd keep-alive will relaunch)
-  ${color.cyan("restart")}      bounce them
+  ${color.cyan("start")}        start what is not running, and wait until each service is ready
+  ${color.cyan("stop")}         stop them; they stay stopped until start (or the next login)
+  ${color.cyan("restart")}      restart them, and wait until each service is ready
   ${color.cyan("status")}       show launchd + local state for both services
   ${color.cyan("kill")}         uninstall both launchd jobs and kill local strays
 

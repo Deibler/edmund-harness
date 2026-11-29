@@ -135,6 +135,11 @@ export const DATA_LAYOUT: DataEntry[] = [
   ),
   state("run/*.kick", "cli/", "A request for the daemon to do something now; consumed at once."),
   state(
+    "run/daemon-ready.json",
+    "src/util/daemon-restart.ts",
+    "Which daemon process finished its boot, and when. Whoever restarted it waits for this to name a new one.",
+  ),
+  state(
     "run/portal-tunnel-url",
     "scripts/launchd/run-portal-tunnel.sh",
     "The portal's public address.",
@@ -239,6 +244,11 @@ export const DATA_LAYOUT: DataEntry[] = [
   ),
   state("state/cli-version.json", "src/claude/cli-canary.ts", "The model CLI version last seen."),
   state("state/web-mounts.json", "src/web/mounts.ts", "Pages mounted on the public router."),
+  state(
+    "state/restart.json",
+    "src/util/daemon-restart.ts",
+    "A restart that was asked for, kept until the daemon that comes back has told the asker how it went.",
+  ),
   folder(
     "state/pending",
     "src/channels/session-queue.ts",
@@ -269,6 +279,11 @@ export const DATA_LAYOUT: DataEntry[] = [
   folder("models", "config: [tools] local_stt_model", "Speech model files named in the config."),
   folder("plugins", "config: [claude] plugin_dirs", "Model CLI plugins."),
   folder("printer", "integrations/printer/", "Print jobs, camera frames and the printer's state."),
+  folder(
+    "recall",
+    "src/memory/vector-snapshot.ts",
+    "The search cache as the daemon last held it, so a start reads one file instead of walking the index. Rebuilt from the index whenever it is missing or stale.",
+  ),
   folder("shelf", "src/shelf/", "What was handed to people at a permanent link."),
   folder(
     "watch",

@@ -21,6 +21,7 @@ import {
   finishMigration,
   planMigration,
   prepareDataFolder,
+  sweepEmptyStrays,
   unmigratedDatabases,
 } from "../src/util/data-migrate.ts";
 
@@ -244,6 +245,61 @@ describe("starting on a folder that was not migrated", () => {
     expect(() => prepareDataFolder(data)).toThrow("edmund data migrate --apply");
     applyMigration(planMigration(data, logs), () => null);
     expect(() => prepareDataFolder(data)).not.toThrow();
+  });
+
+  // 2026-11-26: `data/state.db`, empty, made the night before by a command
+  // that opened the old path, and no service started at its next restart.
+  test("an empty file at a database's old path is moved aside and the service starts", () => {
+    put("db/state.db", "the real one");
+    put("db/cron.db", "the real one");
+    put("state.db", "");
+    expect(prepareDataFolder(data)).toEqual(["state.db"]);
+    expect(existsSync(join(data, "state.db"))).toBe(false);
+    const days = readdirSync(join(data, ".trash"));
+    expect(days).toHaveLength(1);
+    expect(days[0]).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(readdirSync(join(data, ".trash", days[0]!))).toEqual(["state.db"]);
+    expect(readFileSync(join(data, "db/state.db"), "utf8")).toBe("the real one");
+    // Nothing left to move the second time, and a second stray the same day
+    // does not replace the first.
+    expect(prepareDataFolder(data)).toEqual([]);
+    put("state.db", "");
+    expect(sweepEmptyStrays(data, days[0]!)).toEqual(["state.db"]);
+    expect(readdirSync(join(data, ".trash", days[0]!)).sort()).toEqual(["state.db", "state.db.1"]);
+  });
+
+  test("a file with anything in it beside the real one is refused, and not sent to the migration", () => {
+    put("db/state.db", "the real one");
+    put("state.db", "somebody wrote here");
+    let message = "";
+    try {
+      prepareDataFolder(data);
+    } catch (err) {
+      message = (err as Error).message;
+    }
+    expect(message).toContain("state.db at the top and in db/ as well");
+    // The migration refuses a target that exists, so it is not the remedy.
+    expect(message).not.toContain("edmund data migrate");
+    expect(planMigration(data, logs).conflicts).toHaveLength(1);
+    expect(readFileSync(join(data, "state.db"), "utf8")).toBe("somebody wrote here");
+    expect(existsSync(join(data, ".trash"))).toBe(false);
+  });
+
+  test("an empty file with a write-ahead log beside it is not taken for empty", () => {
+    put("db/state.db", "the real one");
+    put("state.db", "");
+    put("state.db-wal", "pages not yet in the file");
+    expect(sweepEmptyStrays(data)).toEqual([]);
+    expect(() => prepareDataFolder(data)).toThrow("in db/ as well");
+    expect(existsSync(join(data, "state.db"))).toBe(true);
+    expect(existsSync(join(data, "state.db-wal"))).toBe(true);
+  });
+
+  test("an empty file with no database in db/ is still the old layout", () => {
+    put("state.db", "");
+    expect(sweepEmptyStrays(data)).toEqual([]);
+    expect(() => prepareDataFolder(data)).toThrow("edmund data migrate --apply");
+    expect(existsSync(join(data, "state.db"))).toBe(true);
   });
 
   test("the audit says what is in the old layout and where it belongs", () => {

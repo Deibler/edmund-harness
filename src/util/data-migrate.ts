@@ -19,6 +19,7 @@
 import { existsSync, mkdirSync, readdirSync, renameSync, rmdirSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { GROUP_FOLDERS, movedTo } from "./data-layout.ts";
+import { utcDay } from "./log-files.ts";
 
 type Move = { from: string; to: string; database: boolean; log: boolean };
 
@@ -164,32 +165,118 @@ export function applyMigration(
   return result;
 }
 
-/** Make the folders the layout names, and remove an old `logs` folder that is now empty. */
+const bytesAt = (path: string): number => {
+  try {
+    return statSync(path).size;
+  } catch {
+    return 0;
+  }
+};
+
+/** The names `sweepEmptyStrays` would move: empty, no write-ahead log beside
+ *  them, and the database they are named for already in `db/`. */
+function emptyStrays(dataDir: string): string[] {
+  return unmigratedDatabases(dataDir).filter((name) => {
+    const stray = join(dataDir, name);
+    if (!existsSync(join(dataDir, movedTo(name) as string))) return false;
+    if (bytesAt(stray) > 0 || bytesAt(`${stray}-wal`) > 0) return false;
+    try {
+      return statSync(stray).isFile();
+    } catch {
+      return false;
+    }
+  });
+}
+
+/**
+ * Move aside an empty file at the top that has the name of a database already
+ * in `db/`, and say which were moved.
+ *
+ * Opening a database by a path that is not there creates it: `sqlite3
+ * data/state.db` from memory of the old layout leaves a file of no bytes. On
+ * 2026-11-26 one of those, made the night before, kept the daemon, the
+ * dashboard and the kitchen host from starting at their next restart. It
+ * holds nothing, so it is not a second copy of the state; a file with
+ * anything in it, or with a write-ahead log beside it, is left for the
+ * refusal below.
+ */
+export function sweepEmptyStrays(dataDir: string, today: string = utcDay()): string[] {
+  const swept: string[] = [];
+  for (const name of emptyStrays(dataDir)) {
+    const stray = join(dataDir, name);
+    try {
+      const trashDir = join(dataDir, ".trash", today);
+      mkdirSync(trashDir, { recursive: true, mode: 0o700 });
+      let target = join(trashDir, name);
+      for (let n = 1; existsSync(target); n++) target = join(trashDir, `${name}.${n}`);
+      renameSync(stray, target);
+      swept.push(name);
+    } catch {
+      // Another service starting at the same moment moved it first, or it
+      // cannot be moved: what is still there is refused below.
+    }
+  }
+  return swept;
+}
+
+/** The line a service logs when it moved such files aside at its start. */
+export function strayDatabasesNote(swept: string[]): string {
+  return `[boot] moved aside an empty ${swept.join(", ")} at the top of the data folder (now in .trash/): something opened a database by its old path. The databases are in db/.`;
+}
+
 /**
  * Refuse to start on a data folder that still has its databases at the top.
  * Opening them where they now belong would find nothing there and start from
  * empty state beside the real one.
  */
 function assertMigrated(dataDir: string): void {
-  const left = unmigratedDatabases(dataDir);
-  if (left.length === 0) return;
-  throw new Error(
-    `${dataDir} is in the old layout (${left.slice(0, 3).join(", ")}${left.length > 3 ? ", …" : ""} at the top). Stop every harness service and run: edmund data migrate --apply`,
+  const problem = refusal(unmigratedDatabases(dataDir), dataDir);
+  if (problem) throw new Error(problem);
+}
+
+/**
+ * Why a service would refuse this data folder at its start, or null. Moves
+ * nothing: what a start would sweep aside first is not counted. For asking
+ * before a restart whether the next start can succeed.
+ */
+export function dataFolderProblem(dataDir: string): string | null {
+  const swept = new Set(emptyStrays(dataDir));
+  return refusal(
+    unmigratedDatabases(dataDir).filter((name) => !swept.has(name)),
+    dataDir,
   );
+}
+
+function refusal(left: string[], dataDir: string): string | null {
+  if (left.length === 0) return null;
+  const named = (names: string[]) =>
+    `${names.slice(0, 3).join(", ")}${names.length > 3 ? ", …" : ""}`;
+  // Both there: the migration would not choose between them, so it is not the
+  // remedy, and saying it is sends the reader to a command that moves nothing.
+  const twice = left.filter((name) => existsSync(join(dataDir, movedTo(name) as string)));
+  if (twice.length > 0) {
+    return `${dataDir} has ${named(twice)} at the top and in db/ as well: something wrote to the old path after the folder was migrated. The services use the one in db/. Stop whatever wrote the other, look at it, and move it out of the data folder.`;
+  }
+  return `${dataDir} is in the old layout (${named(left)} at the top). Stop every harness service and run: edmund data migrate --apply`;
 }
 
 /**
  * What a service does with the data folder before it opens anything in it:
- * refuse one in the old layout, and make the group folders, so that no writer
- * has to wonder whether its folder exists.
+ * move aside an empty file left at a database's old path, refuse a folder in
+ * the old layout, and make the group folders, so that no writer has to wonder
+ * whether its folder exists. Returns the names it moved aside, for the caller
+ * to log.
  */
-export function prepareDataFolder(dataDir: string): void {
+export function prepareDataFolder(dataDir: string): string[] {
+  const swept = sweepEmptyStrays(dataDir);
   assertMigrated(dataDir);
   for (const group of GROUP_FOLDERS) {
     mkdirSync(join(dataDir, group), { recursive: true, mode: 0o700 });
   }
+  return swept;
 }
 
+/** Make the folders the layout names, and remove an old `logs` folder that is now empty. */
 export function finishMigration(dataDir: string, logsDir: string): void {
   for (const group of GROUP_FOLDERS)
     mkdirSync(join(dataDir, group), { recursive: true, mode: 0o700 });

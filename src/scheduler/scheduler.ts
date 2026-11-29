@@ -1,10 +1,16 @@
-import type { CronStore } from "../cron/store.ts";
+import { type CronStore, fireIdOf } from "../cron/store.ts";
 import type { CronJob } from "../cron/types.ts";
 import { humanMs, log } from "../util/log.ts";
 
+/** What a fire is told about how it comes to be running. */
+export type FireContext = {
+  /** Its turn had already begun once, and a restart cut it off (scheduler/replay.ts). */
+  cutOff: boolean;
+};
+
 export type SchedulerOptions = {
-  store: Pick<CronStore, "nextDue" | "markFired">;
-  onFire: (job: CronJob) => Promise<void> | void;
+  store: Pick<CronStore, "nextDue" | "claimFire" | "endFire">;
+  onFire: (job: CronJob, context: FireContext) => Promise<void> | void;
   onError?: (err: unknown) => void;
 };
 
@@ -61,10 +67,21 @@ export class Scheduler {
     this.rearm();
   }
 
+  /**
+   * Launch nothing more. A fire still running is left on the store's record
+   * of fires in flight, and so is one that ends from here on: it ends because
+   * the daemon is stopping, not because its work is done, and the next start
+   * launches it again.
+   */
   stop(): void {
     this.stopped = true;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
+  }
+
+  /** Launch again a fire the last daemon left unfinished. */
+  relaunch(job: CronJob, context: FireContext): void {
+    this.launch(job, context);
   }
 
   /** Recompute the next wakeup. Call after creating/canceling a job. */
@@ -120,13 +137,14 @@ export class Scheduler {
         launched.add(job.id);
         // Mark-before-await: if the daemon crashes mid-onFire (long Claude
         // turn, OOM, etc.) we don't want this recurring job to refire on
-        // restart and deliver duplicates. `markFired` advances next_fire_ms
+        // restart and deliver duplicates. `claimFire` advances next_fire_ms
         // (recurring) or sets status=done (one-shot) — either way, after a
-        // crash the job is in a safe terminal/advanced state. Loses
-        // at-least-once for the in-flight job; gains at-most-once across
-        // restarts, which is what the user actually wants.
-        this.store.markFired(job, Date.now());
-        this.launch(job);
+        // crash the job is in a safe terminal/advanced state. In the same
+        // step it records the fire as in flight, which is what lets the
+        // next start launch it again, a bounded number of times, when the
+        // daemon stops before it ends.
+        this.store.claimFire(job, Date.now());
+        this.launch(job, { cutOff: false });
       }
     } finally {
       this.firing = false;
@@ -147,11 +165,20 @@ export class Scheduler {
 
   /** Queue a fire behind its own session's earlier fires, never behind
    *  another session's. */
-  private launch(job: CronJob): void {
+  private launch(job: CronJob, context: FireContext): void {
     const prev = this.chains.get(job.sessionKey) ?? Promise.resolve();
     const run = async (): Promise<void> => {
+      // Queued behind another fire when the daemon began to stop: not
+      // started now, and still on record for the next start.
+      if (this.stopped) return;
       try {
-        await this.onFire(job);
+        await this.onFire(job, context);
+      } catch (err) {
+        this.onError?.(err);
+      }
+      if (this.stopped) return;
+      try {
+        this.store.endFire(fireIdOf(job));
       } catch (err) {
         this.onError?.(err);
       }

@@ -35,7 +35,7 @@
     "start": "bun run src/main.ts",
     "edmund": "bun run cli/main.ts",
     "dev": "bun --watch run src/main.ts",
-    "logs": "tail -F data/daemon.log",
+    "logs": "tail -F logs/daemon.log",
     "typecheck": "tsc --noEmit",
     "test": "bun test ./tests ./integrations",
     "lint": "biome check .",

@@ -30,6 +30,7 @@ import {
   collectProcessTable,
   defaultFootprintReader,
 } from "./boot/resource-governor.ts";
+import { reportRestartAtBoot, startRestartWatch } from "./boot/restart-watch.ts";
 import { crashesSinceLastBoot, describeUptime } from "./boot/runtime-crash.ts";
 import { missingStorage } from "./boot/storage.ts";
 import { Telemetry } from "./boot/telemetry.ts";
@@ -88,6 +89,7 @@ import { sweepAllArchives } from "./persona/archive.ts";
 import { PersonMaintainer } from "./persona/maintainer-observer.ts";
 import { reapSandboxCaches } from "./persona/sandbox-reaper.ts";
 import { fireJob } from "./scheduler/fire.ts";
+import { replayCutOffFires } from "./scheduler/replay.ts";
 import { Scheduler } from "./scheduler/scheduler.ts";
 import { hostAccess } from "./security/policy.ts";
 import { AddressBook } from "./sessions/address-book.ts";
@@ -124,7 +126,8 @@ import { StateStore } from "./sessions/store.ts";
 import { defaultProbe } from "./triggers/evaluate.ts";
 import { DataTriggerStore } from "./triggers/store.ts";
 import { DataTriggerWatcher } from "./triggers/watcher.ts";
-import { prepareDataFolder } from "./util/data-migrate.ts";
+import { PREFLIGHT_OK, markDaemonReady } from "./util/daemon-restart.ts";
+import { dataFolderProblem, prepareDataFolder, strayDatabasesNote } from "./util/data-migrate.ts";
 import { readChannel, runLogJanitor } from "./util/log-files.ts";
 import { withoutProcessLog } from "./util/log-instrument.ts";
 import { installLogSink } from "./util/log-sink.ts";
@@ -133,10 +136,21 @@ import { log } from "./util/log.ts";
 const CURSOR_KEY = "imessage_rowid";
 
 async function main() {
+  const bootStartedMs = Date.now();
   const config = loadConfig();
   {
     const missing = missingStorage(process.cwd());
     if (missing.length > 0) throw new Error(`storage disk not mounted: ${missing.join("; ")}`);
+  }
+  // Asked whether it would start, not to start (util/daemon-restart.ts).
+  // Getting this far means every module loaded; what remains is the checks
+  // that refuse a start. Nothing above or here writes anything, and this
+  // returns before the first thing that does.
+  if (process.env.EDMUND_PREFLIGHT === "1") {
+    const problem = dataFolderProblem(resolve(config.paths.data_dir));
+    if (problem) throw new Error(problem);
+    console.log(PREFLIGHT_OK);
+    return;
   }
   // Private umask and a sweep of what is already on disk: databases, logs,
   // secrets and the persona directory are for this account only.
@@ -151,7 +165,7 @@ async function main() {
   }
   // Before anything opens a database: a folder in the old layout is moved by
   // hand, with the services stopped, never guessed at.
-  prepareDataFolder(resolve(config.paths.data_dir));
+  const strayDatabases = prepareDataFolder(resolve(config.paths.data_dir));
   // Build the integration registry from [integrations] before anything asks
   // for tools or runtimes.
   initRegistryFromConfig(config);
@@ -165,6 +179,18 @@ async function main() {
     retentionDays: config.logs.retention_days,
   });
   console.log(`[edmund-harness] logging to ${logPath}`);
+  if (strayDatabases.length > 0) console.warn(strayDatabasesNote(strayDatabases));
+  // A stopped main thread is a call nobody is on: see boot/loop-lag.ts.
+  // Started here, before the rest of the boot, so that a boot step that
+  // holds the thread is reported like anything else that does. Until
+  // 2026-11-26 it started after recall was wired, and the 37 s every start
+  // spent there never appeared in any log.
+  const loopLag = new LoopLagMonitor({
+    onCall: anyVoiceLive,
+    report: ({ ms, onCall }) =>
+      console.warn(`[loop] main thread stopped ms=${ms}${onCall ? " during_call=true" : ""}`),
+  });
+  loopLag.start();
   // Before the control socket is served and before catch-up replays anything:
   // a worker the last daemon left running would deliver the same turn again.
   await guardTurnWorkers(config.paths.data_dir);
@@ -674,14 +700,6 @@ async function main() {
   const logTidyTimer = setInterval(tidyLogs, 3_600_000);
   logTidyTimer.unref?.();
 
-  // A stopped main thread is a call nobody is on: see boot/loop-lag.ts.
-  const loopLag = new LoopLagMonitor({
-    onCall: anyVoiceLive,
-    report: ({ ms, onCall }) =>
-      console.warn(`[loop] main thread stopped ms=${ms}${onCall ? " during_call=true" : ""}`),
-  });
-  loopLag.start();
-
   const deps: Deps = {
     config,
     state,
@@ -857,9 +875,10 @@ async function main() {
     }
   }
 
+  let shuttingDown = false;
   const scheduler = new Scheduler({
     store: crons,
-    onFire: (job) =>
+    onFire: (job, context) =>
       fireJob(
         job,
         config,
@@ -870,9 +889,12 @@ async function main() {
         crons,
         ghostPrefs,
         (key, guid, sinceMs) => wakeThread(key, guid, deps, sinceMs),
-        { chatDb },
+        { chatDb, cutOff: context.cutOff, stopping: () => shuttingDown },
       ),
   });
+  // Before anything new can fire: whatever is still on record as in flight
+  // was cut off by the last stop.
+  replayCutOffFires({ store: crons, relaunch: (job, context) => scheduler.relaunch(job, context) });
   scheduler.start();
 
   // Safety-net: external processes (the per-turn MCP server subprocess,
@@ -1183,7 +1205,7 @@ async function main() {
   // "still on it" notices across every backlogged thread at boot. The live
   // watcher does not wait for this; only the recovery loops do.
   let recoveryTimers: ReturnType<typeof wireRecovery> | null = null;
-  let shuttingDown = false;
+  let restartWatch: ReturnType<typeof startRestartWatch> | null = null;
   const startRecovery = (): void => {
     if (shuttingDown) return;
     recoveryTimers = wireRecovery({
@@ -1437,9 +1459,38 @@ async function main() {
     turnControllers,
   });
 
+  // The boot is done: messages are watched and the backlog is queued. Said in
+  // a file, because whoever restarted this daemon is waiting to see it, and a
+  // restart that was asked for is answered from here (boot/restart-watch.ts).
+  {
+    const dataDir = resolve(config.paths.data_dir);
+    const wake = (sessionKey: string, systemEvent: string) => {
+      crons.create({ sessionKey, systemEvent, schedule: { kind: "once", atMs: Date.now() } });
+      scheduler.poke();
+    };
+    const ready = markDaemonReady(dataDir, bootStartedMs);
+    console.log(`[edmund-harness] ready boot_ms=${ready.readyAtMs - bootStartedMs}`);
+    const answered = reportRestartAtBoot({ dataDir, bootStartedMs, notify: wake });
+    if (answered) {
+      console.log(
+        `[restart] back from a restart that was asked for id=${answered.id} down_ms=${answered.downMs ?? "unknown"} failed_first=${answered.failedFirst}`,
+      );
+    }
+    restartWatch = startRestartWatch({
+      dataDir,
+      logsDir: resolve(config.paths.logs_dir),
+      isIdle: () => !shuttingDown && activeSessions.size === 0 && !anyVoiceLive(),
+      notify: wake,
+    });
+  }
+
   const shutdown = async () => {
     console.log("[edmund-harness] shutting down");
     shuttingDown = true;
+    // First, so that a scheduled turn this stop cuts off is left on record
+    // as in flight and is launched again at the next start.
+    scheduler.stop();
+    restartWatch?.stop();
     clearInterval(externalPoke);
     clearInterval(outcomeSweep);
     clearInterval(poolStatsTimer);
@@ -1476,7 +1527,6 @@ async function main() {
     // Leaves Messages.app running — the daemon exiting is not a reason to close
     // the operator's messaging client.
     await stopBridge();
-    scheduler.stop();
     personMaintainer.stop();
     ideationObserver?.stop();
     skillCurator.stop();

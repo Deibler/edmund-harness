@@ -11,8 +11,10 @@
 import type { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import { openDb } from "../db/open.ts";
 import { log } from "../util/log.ts";
+import { readVectorSnapshot, writeVectorSnapshot } from "./vector-snapshot.ts";
 
 /** `self-file` is SOUL.md and its archive — Edmund's notes about himself.
  *  Unlike `person-file` it is NOT scoped to a chat: it is relevant in every
@@ -185,10 +187,45 @@ type CacheRow = {
   ts: number;
   vec: Float32Array;
   dim: number;
+  /** The row's rowid in the index. A rewrite gives a row a new one, which is
+   *  how a snapshot's copy of it is told from the current one. */
+  rowid: number;
 };
+
+/**
+ * Where a store keeps its cache between runs (memory/vector-snapshot.ts).
+ * Every store may read the file; only one that says `write` replaces it.
+ */
+export type SnapshotOptions = {
+  path: string;
+  write?: boolean;
+  /** Older than this and the load goes to the index instead. */
+  maxAgeMs?: number;
+};
+
+/** A snapshot is not used past this age: whatever went unnoticed in it is
+ *  gone within the week. */
+const SNAPSHOT_MAX_AGE_MS = 7 * 86_400_000;
+/** Rewrite the snapshot once a load had to fetch or drop this share of it. */
+const SNAPSHOT_STALE_SHARE = 0.05;
+const SNAPSHOT_STALE_ROWS = 5_000;
+/** Refs read from the primary key's index between pauses. */
+const RECONCILE_SLICE = 50_000;
+
+/** Map entries the boot check looks at; fewer than this and it looks at all. */
+const MISFILED_SAMPLE = 256;
+
+const pauseForOthers = () => new Promise<void>((r) => setTimeout(r, 0));
+
+/** Where the FTS shadow and its map disagree with `rows`. */
+export type ShadowDrift = { rows: number; fts: number; mapped: number; misfiled: number };
+
+/** The check reads the index from a cold disk; it has never taken a minute. */
+const SHADOW_CHECK_TIMEOUT_MS = 5 * 60_000;
 
 export class VectorStore {
   private db: Database;
+  private readonly path: string;
   private cacheIdleTimer: ReturnType<typeof setTimeout> | null = null;
   /**
    * Lazy in-memory cache of all rows. Populated on first search and
@@ -211,18 +248,36 @@ export class VectorStore {
   /** Last seen `PRAGMA data_version` value. Bumps when *other*
    *  connections write. Lets us detect cross-process changes cheaply. */
   private cacheDataVersion = 0;
+  /** The load in progress, while `warmCache` is part-way through one. */
+  private warming: Promise<void> | null = null;
+  private readonly snapshot: SnapshotOptions | null;
+  private snapshotWriting = false;
+  /** How the last `warmCache` filled the cache, for the log and the tests. */
+  lastWarm: {
+    source: "snapshot" | "index";
+    rows: number;
+    fetched: number;
+    dropped: number;
+    ms: number;
+    /** Why the snapshot was not used, when there was one to try. */
+    snapshotSkipped?: string;
+  } | null = null;
 
   constructor(
     path: string,
     private readonly cacheIdleMs = 10 * 60_000,
-    /** `repair`: rebuild the FTS shadow when it disagrees with `rows`. Only
-     *  the daemon passes it, once, at boot. Every MCP server and background
+    /** `repair`: rebuild the FTS shadow when it disagrees with `rows`, before
+     *  the constructor returns. The daemon is the one process that repairs,
+     *  and does it off its thread instead (`repairShadowOffThread`): this
+     *  form is for a caller with nothing else to do. Every MCP server and background
      *  job opens this store too, and when each of them rebuilt on open,
      *  unlocked and outside a transaction, their rebuilds interleaved with
      *  the daemon's writes: on 2026-09-24 the rowid map held 933 entries for
      *  104,658 rows, and every semantic_search paid a 5-34 s rebuild. */
-    opts: { repair?: boolean } = {},
+    opts: { repair?: boolean; snapshot?: SnapshotOptions } = {},
   ) {
+    this.snapshot = opts.snapshot ?? null;
+    this.path = path;
     mkdirSync(dirname(path), { recursive: true });
     // busy_timeout before WAL: other processes write this file constantly.
     this.db = openDb(path);
@@ -275,9 +330,9 @@ export class VectorStore {
       );
     `);
 
-    // Only the repairing opener checks: the check costs ~200 ms at 100k rows
-    // and a reader could not act on what it found. Measured on a copy of the
-    // live index (2026-09-24): the rebuild itself takes ~9 s.
+    // Only the repairing opener checks: a reader could not act on what it
+    // found. Measured on a copy of the live index (2026-09-24): the rebuild
+    // itself takes ~9 s.
     const drift = opts.repair ? this.shadowDrift() : null;
     if (drift) {
       const started = Date.now();
@@ -288,26 +343,96 @@ export class VectorStore {
 
   /**
    * Null when the FTS shadow and its rowid map agree with `rows`, otherwise
-   * the counts that disagree. Checks counts, then that every map entry names
-   * the FTS row holding its own ref: a same-sized map can still point every
-   * point update at the wrong document. Point lookups on integer and text
-   * primary keys, so it stays cheap at 100k rows.
+   * the counts that disagree. Checks counts, then that map entries name the
+   * FTS row holding their own ref: a same-sized map can still point every
+   * point update at the wrong document.
+   *
+   * It runs on the daemon's main thread before the daemon answers anyone, so
+   * it reads nothing it does not need. Until 2026-11-26 it counted the FTS
+   * table itself and checked every map entry, and both walk the text: 19.1 s
+   * and 18.9 s on the live index (3.0 GB, 456,558 rows), 37 s of every start
+   * with nothing else running. Now the FTS count comes from its `docsize`
+   * table, one small row a document (0.19 s), and the map is checked at
+   * `MISFILED_SAMPLE` entries spread evenly over it (889 took 2.2 s). What
+   * misfiles a map is a rebuild interleaved with writes, which shifts nearly
+   * every entry, so a spread sample sees it; a small index is checked whole.
    */
-  private shadowDrift(): { rows: number; fts: number; mapped: number; misfiled: number } | null {
-    const count = (sql: string) => this.db.prepare<{ n: number }, []>(sql).get()?.n ?? 0;
+  private shadowDrift(): ShadowDrift | null {
+    const count = (sql: string, ...args: number[]) =>
+      this.db.prepare<{ n: number }, number[]>(sql).get(...args)?.n ?? 0;
     const rows = count("SELECT COUNT(*) AS n FROM rows");
-    const fts = count("SELECT COUNT(*) AS n FROM rows_fts");
+    const fts = count("SELECT COUNT(*) AS n FROM rows_fts_docsize");
     const mapped = count("SELECT COUNT(*) AS n FROM rows_fts_refs");
+    const every = Math.max(1, Math.floor(mapped / MISFILED_SAMPLE));
     const misfiled =
       rows === fts && fts === mapped
         ? count(
             `SELECT COUNT(*) AS n FROM rows_fts_refs AS map
                LEFT JOIN rows_fts AS fts ON fts.rowid = map.fts_rowid
-              WHERE fts.ref IS NOT map.ref`,
+              WHERE map.fts_rowid % ? = 0 AND fts.ref IS NOT map.ref`,
+            every,
           )
         : 0;
     if (rows === fts && fts === mapped && misfiled === 0) return null;
     return { rows, fts, mapped, misfiled };
+  }
+
+  /** The check alone, for the process that runs it off the daemon's thread
+   *  (shadow-check-child.ts). */
+  checkShadow(): ShadowDrift | null {
+    return this.shadowDrift();
+  }
+
+  /**
+   * The daemon's check of the FTS shadow, without holding its thread: the
+   * check runs in a process of its own, and only a rebuild (rare, and it has
+   * to be this connection's) runs here.
+   *
+   * Until 2026-11-29 the daemon ran the check as it opened the store, before
+   * it answered anyone. Measured on the live index that day (3.5 GB, 517,564
+   * rows): 3.65 s read from the disk, of a boot that was ready in 5.3 s.
+   * Nothing waits on the answer. The check finds a shadow some earlier run
+   * left wrong, and the rebuild derives the shadow from `rows` whatever was
+   * written to it meanwhile, so a daemon that serves for a few seconds
+   * before it knows is where every earlier run already was.
+   */
+  async repairShadowOffThread(
+    script: URL = new URL("./shadow-check-child.ts", import.meta.url),
+    timeoutMs = SHADOW_CHECK_TIMEOUT_MS,
+  ): Promise<{ drift: ShadowDrift | null; checkMs: number }> {
+    const started = Date.now();
+    const child = Bun.spawn([process.execPath, fileURLToPath(script), this.path], {
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGKILL");
+    }, timeoutMs);
+    let drift: ShadowDrift | null;
+    try {
+      const [out, err, code] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ]);
+      if (timedOut) throw new Error(`no answer in ${Math.round(timeoutMs / 1000)} s`);
+      if (code !== 0) throw new Error(`exit ${code}: ${err.trim().slice(0, 300)}`);
+      const answer = JSON.parse(out) as { drift: ShadowDrift | null };
+      if (!answer || !("drift" in answer)) throw new Error("the answer was not a check result");
+      drift = answer.drift;
+    } finally {
+      clearTimeout(timer);
+    }
+    const checkMs = Date.now() - started;
+    if (drift) {
+      const rebuilding = Date.now();
+      this.rebuildShadows();
+      log.warn("recall", "rebuilt the FTS shadow", { ...drift, ms: Date.now() - rebuilding });
+    }
+    return { drift, checkMs };
   }
 
   /** Rebuild the FTS shadow and its rowid map from `rows`, as one IMMEDIATE
@@ -378,7 +503,7 @@ export class VectorStore {
   private refreshCacheFromRowid(limit = -1): number {
     if (!this.cache) return 0;
     const rows = this.db
-      .prepare<Omit<DbRow, "text" | "model"> & { rowid: number }, [number, number]>(
+      .prepare<CacheDbRow, [number, number]>(
         `SELECT rowid AS rowid, ref, kind, chat_guid, sender, ts, vec, dim
          FROM rows WHERE rowid > ? ORDER BY rowid LIMIT ?`,
       )
@@ -388,41 +513,230 @@ export class VectorStore {
     for (const r of rows) {
       read++;
       if (r.rowid > maxRowid) maxRowid = r.rowid;
-      const vec = new Float32Array(r.dim);
-      const src = new Float32Array(r.vec.buffer, r.vec.byteOffset, r.dim);
-      vec.set(src);
-      this.cache.set(r.ref, {
-        ref: r.ref,
-        kind: r.kind as RowKind,
-        chatGuid: r.chat_guid,
-        sender: r.sender,
-        ts: r.ts,
-        vec,
-        dim: r.dim,
-      });
+      this.cache.set(r.ref, cacheRowOf(r));
     }
     this.cacheRowidWatermark = maxRowid;
     return read;
   }
 
   /**
-   * Load the cache a slice at a time, yielding to the event loop between
-   * slices. bun:sqlite is synchronous, so a search that finds the cache cold
-   * loads the whole index in one block: up to 31 s from a cold disk
-   * (2026-10-23), during which the daemon handled nothing else. The daemon
-   * calls this at boot instead. A search that arrives part-way finishes the
-   * load itself (ensureCache).
+   * Load the cache without holding the thread: from the snapshot when there
+   * is one to use, and otherwise from the index a slice at a time, yielding
+   * to the event loop between slices. bun:sqlite is synchronous, so a search
+   * that finds the cache cold loads the whole index in one block: 23.6 s on
+   * 2026-11-26, during which the process handled nothing else. The daemon
+   * calls this at boot, and a session's search tool before it searches.
+   *
+   * A search that arrives part-way finishes the load itself (ensureCache),
+   * in one block. A caller that can wait asks `whenWarm` first.
    */
-  async warmCache(sliceRows = 5_000): Promise<void> {
+  warmCache(sliceRows = 5_000): Promise<void> {
+    if (this.warming) return this.warming;
+    if (this.cache && this.cacheComplete) return Promise.resolve();
+    const loading = this.loadCache(sliceRows).finally(() => {
+      if (this.warming === loading) this.warming = null;
+    });
+    this.warming = loading;
+    return loading;
+  }
+
+  /**
+   * True once no load is in progress, false when `maxWaitMs` passes first.
+   * It starts nothing: a store nobody is warming answers true at once, and
+   * its first search loads the cache as it always has.
+   */
+  async whenWarm(maxWaitMs: number): Promise<boolean> {
+    const loading = this.warming;
+    if (!loading) return true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const waited = new Promise<boolean>((done) => {
+      timer = setTimeout(() => done(false), maxWaitMs);
+    });
+    try {
+      return await Promise.race([
+        loading.then(
+          () => true,
+          () => true,
+        ),
+        waited,
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async loadCache(sliceRows: number): Promise<void> {
+    const started = performance.now();
     this.cache ??= new Map();
+    let fromSnapshot: { fetched: number; dropped: number } | null = null;
+    let snapshotSkipped: string | undefined;
+    if (this.snapshot && !this.cacheComplete && this.cacheRowidWatermark === 0) {
+      const tried = await this.loadFromSnapshot(this.snapshot);
+      if ("skipped" in tried) snapshotSkipped = tried.skipped;
+      else fromSnapshot = tried;
+    }
+    let fetched = (fromSnapshot?.fetched ?? 0) + (await this.sliceFromIndex(sliceRows));
+    if (!this.cache || !this.cacheComplete) return;
+    // What the snapshot gave must be the index exactly. Checked only when
+    // nothing else wrote meanwhile, so a write that landed between the last
+    // slice and the count is not taken for a difference.
+    if (fromSnapshot && this.readDataVersion() === this.cacheDataVersion) {
+      const inIndex = this.count();
+      if (inIndex !== this.cache.size && this.readDataVersion() === this.cacheDataVersion) {
+        log.warn("recall", "the snapshot left the cache unlike the index; loading from the index", {
+          cached: this.cache.size,
+          indexed: inIndex,
+        });
+        this.cache = new Map();
+        this.cacheRowidWatermark = 0;
+        this.cacheComplete = false;
+        fromSnapshot = null;
+        snapshotSkipped = "did not match the index";
+        fetched = await this.sliceFromIndex(sliceRows);
+        if (!this.cache || !this.cacheComplete) return;
+      }
+    }
+    const rows = this.cache.size;
+    this.lastWarm = {
+      source: fromSnapshot ? "snapshot" : "index",
+      rows,
+      fetched,
+      dropped: fromSnapshot?.dropped ?? 0,
+      ms: Math.round(performance.now() - started),
+      ...(snapshotSkipped ? { snapshotSkipped } : {}),
+    };
+    if (this.snapshot?.write) {
+      const churn = fetched + (fromSnapshot?.dropped ?? 0);
+      const stale = churn > Math.max(SNAPSHOT_STALE_ROWS, rows * SNAPSHOT_STALE_SHARE);
+      if (!fromSnapshot || stale) void this.writeSnapshot();
+    }
+  }
+
+  /** Read the index from the high-water mark up, a slice at a time, until
+   *  the cache is complete. Returns how many rows it read. */
+  private async sliceFromIndex(sliceRows: number): Promise<number> {
+    let fetched = 0;
     while (this.cache && !this.cacheComplete) {
       const version = this.readDataVersion();
-      if (this.refreshCacheFromRowid(sliceRows) < sliceRows) {
+      const read = this.refreshCacheFromRowid(sliceRows);
+      fetched += read;
+      if (read < sliceRows) {
         this.cacheComplete = true;
         this.cacheDataVersion = version;
-        return;
+        break;
       }
-      await new Promise((r) => setTimeout(r, 0));
+      await pauseForOthers();
+    }
+    return fetched;
+  }
+
+  /**
+   * Fill the cache from the snapshot, holding every row of it against the
+   * index. The index is read by ref and rowid from its primary key's index
+   * alone (0.05 s for 456,558 rows): a row whose pair is in both is current,
+   * since a rewrite gives a row a new rowid. A snapshot row the index no
+   * longer has is left out. An index row the snapshot lacks is fetched: the
+   * ones above the snapshot's high-water rowid by the same range read as
+   * every later refresh, the others one by one.
+   *
+   * Rows go into the cache only once the index has confirmed them, so a
+   * write or a delete this process makes meanwhile lands on a cache that
+   * holds nothing unconfirmed. And the high-water mark stays at zero until
+   * the end, so a search that will not wait still loads the index whole.
+   */
+  private async loadFromSnapshot(
+    snapshot: SnapshotOptions,
+  ): Promise<{ fetched: number; dropped: number } | { skipped: string }> {
+    let read: Awaited<ReturnType<typeof readVectorSnapshot>>;
+    try {
+      read = await readVectorSnapshot(snapshot.path, {
+        maxAgeMs: snapshot.maxAgeMs ?? SNAPSHOT_MAX_AGE_MS,
+      });
+    } catch (err) {
+      return { skipped: `unreadable: ${(err as Error).message}` };
+    }
+    if (!read.ok) return { skipped: read.reason };
+    // A search loaded the index while the file was being read.
+    if (!this.cache || this.cacheComplete || this.cacheRowidWatermark !== 0) {
+      return { skipped: "the cache was loaded meanwhile" };
+    }
+    const held = new Map<string, CacheRow>();
+    for (let at = 0; at < read.rows.length; at += RECONCILE_SLICE) {
+      for (const r of read.rows.slice(at, at + RECONCILE_SLICE)) held.set(r.ref, r as CacheRow);
+      await pauseForOthers();
+    }
+
+    const page = this.db.prepare<{ ref: string; rowid: number }, [string, number]>(
+      `SELECT ref, rowid AS rowid FROM rows WHERE ref > ? ORDER BY ref LIMIT ?`,
+    );
+    const stragglers: number[] = [];
+    let after = "";
+    let kept = 0;
+    for (;;) {
+      if (!this.cache || this.cacheComplete || this.cacheRowidWatermark !== 0) {
+        return { skipped: "the cache was loaded meanwhile" };
+      }
+      const pairs = page.all(after, RECONCILE_SLICE);
+      for (const { ref, rowid } of pairs) {
+        const mine = held.get(ref);
+        if (mine && mine.rowid === rowid) {
+          this.cache.set(ref, mine);
+          kept++;
+        } else if (rowid <= read.maxRowid) {
+          stragglers.push(rowid);
+        }
+      }
+      if (pairs.length < RECONCILE_SLICE) break;
+      after = pairs[pairs.length - 1]!.ref;
+      await pauseForOthers();
+    }
+    // A snapshot that is mostly wrong is of another index: read this one.
+    if (stragglers.length > Math.max(SNAPSHOT_STALE_ROWS, held.size * 0.2)) {
+      this.cache = new Map();
+      return { skipped: "mostly unlike the index" };
+    }
+    for (let at = 0; at < stragglers.length; at += 500) {
+      const batch = stragglers.slice(at, at + 500);
+      const rows = this.db
+        .prepare<CacheDbRow, number[]>(
+          `SELECT rowid AS rowid, ref, kind, chat_guid, sender, ts, vec, dim
+             FROM rows WHERE rowid IN (${batch.map(() => "?").join(",")})`,
+        )
+        .all(...batch);
+      for (const r of rows) this.cache.set(r.ref, cacheRowOf(r));
+    }
+    // From here the ordinary slices read everything above the snapshot.
+    this.cacheRowidWatermark = read.maxRowid;
+    return { fetched: stragglers.length, dropped: held.size - kept };
+  }
+
+  /** Write the cache as the snapshot, a slice at a time. One at a time. */
+  private async writeSnapshot(): Promise<void> {
+    const snapshot = this.snapshot;
+    if (!snapshot?.write || this.snapshotWriting || !this.cache || !this.cacheComplete) return;
+    this.snapshotWriting = true;
+    const started = performance.now();
+    try {
+      // The rows as they are now. A row replaced during the write is a new
+      // object in the cache, so this list stays what the high-water mark says.
+      const rows = [...this.cache.values()];
+      const dims = new Map<number, number>();
+      for (const r of rows) dims.set(r.dim, (dims.get(r.dim) ?? 0) + 1);
+      const dim = [...dims].sort((a, b) => b[1] - a[1])[0]?.[0];
+      if (dim === undefined) return;
+      const wrote = await writeVectorSnapshot(snapshot.path, rows, {
+        dim,
+        maxRowid: this.cacheRowidWatermark,
+      });
+      log.info("recall", "search cache snapshot written", {
+        rows: wrote.rows,
+        mb: Math.round(wrote.bytes / 1_048_576),
+        ms: Math.round(performance.now() - started),
+      });
+    } catch (err) {
+      log.warn("recall", "search cache snapshot not written", { err: (err as Error).message });
+    } finally {
+      this.snapshotWriting = false;
     }
   }
 
@@ -470,9 +784,11 @@ export class VectorStore {
     const ftsInsertAt = this.db.prepare(`INSERT INTO rows_fts (rowid, ref, text) VALUES (?, ?, ?)`);
     const ftsInsert = this.db.prepare(`INSERT INTO rows_fts (ref, text) VALUES (?, ?)`);
     const mapFts = this.db.prepare(`INSERT INTO rows_fts_refs (ref, fts_rowid) VALUES (?, ?)`);
+    const rowids: number[] = [];
     const insert = this.db.transaction((batch: IndexRow[]) => {
+      rowids.length = 0;
       for (const r of batch) {
-        stmt.run(
+        const written = stmt.run(
           r.ref,
           r.kind,
           r.chatGuid,
@@ -484,6 +800,7 @@ export class VectorStore {
           r.model,
           r.vec.length,
         );
+        rowids.push(Number(written.lastInsertRowid));
         const mapped = ftsRowid.get(r.ref);
         if (mapped) {
           // Reuse the rowid so the mapping itself never churns. Both
@@ -501,7 +818,7 @@ export class VectorStore {
     // the new rows without paying a full reload. Each cache row owns
     // its own Float32Array copy.
     if (this.cache) {
-      for (const r of rows) {
+      for (const [i, r] of rows.entries()) {
         const copy = new Float32Array(r.vec.length);
         copy.set(r.vec);
         this.cache.set(r.ref, {
@@ -512,6 +829,7 @@ export class VectorStore {
           ts: r.ts,
           vec: copy,
           dim: r.vec.length,
+          rowid: rowids[i] ?? 0,
         });
       }
     }
@@ -875,6 +1193,25 @@ export class VectorStore {
       )
       .run(key, value, Date.now());
   }
+}
+
+/** The columns the cache is made of: everything but the text. */
+type CacheDbRow = Omit<DbRow, "text" | "model"> & { rowid: number };
+
+/** A row of the index as the cache holds it: a vector of its own, no text. */
+function cacheRowOf(r: CacheDbRow): CacheRow {
+  const vec = new Float32Array(r.dim);
+  vec.set(new Float32Array(r.vec.buffer, r.vec.byteOffset, r.dim));
+  return {
+    ref: r.ref,
+    kind: r.kind as RowKind,
+    chatGuid: r.chat_guid,
+    sender: r.sender,
+    ts: r.ts,
+    vec,
+    dim: r.dim,
+    rowid: r.rowid,
+  };
 }
 
 type DbRow = {

@@ -126,7 +126,7 @@ const BY_CHANNEL: Partial<Record<Channel, string[]>> = {
     "imessage-action",
     "relay-media",
   ],
-  cron: ["cron", "sched", "wake", "refresh", "refresh-watcher", "recovery"],
+  cron: ["cron", "sched", "wake", "refresh", "refresh-watcher", "recovery", "restart"],
   trigger: ["trigger", "triggers", "trigger-watcher", "harness-trigger"],
   ghost: [
     "ghost",

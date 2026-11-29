@@ -15,6 +15,11 @@
  *           contained: the turn is stopped and the chat paused until the
  *           operator answers.
  *
+ * Sub-agents are watched, not stopped. A hold on one runs at once and is
+ * judged afterwards, and a serious verdict texts the operator without
+ * stopping the turn or pausing it. Only a block (a canary or a real
+ * credential on its way out) is still refused, that one call and no more.
+ *
  * Three rules about the watch itself. It fails open: no verdict in time, or
  * any error in here, and the call runs, flagged in the log. The watch must
  * never be why real work stopped. It only does what can be undone, and says
@@ -79,6 +84,8 @@ export type WatchDeps = {
 };
 
 const ALLOW: Decision = { allow: true };
+/** A sub-agent's session: watched and reported, never held, stopped or paused. */
+const watchOnly = (session: string) => session.startsWith("agent:");
 /** A flight nobody has added to for this long is over. */
 const FLIGHT_IDLE_MS = 20 * 60_000;
 /** A shape the judge called benign is not asked about again for this long. */
@@ -346,7 +353,7 @@ export class Watch {
     const enforcing = this.deps.mode === "enforce";
     const blocked = trips.find((t) => t.action === "block");
     if (blocked) {
-      const hunting = blocked.kind === "canary-out";
+      const hunting = blocked.kind === "canary-out" && !watchOnly(flight.session);
       const incident = await this.raise(flight, blocked, "rule", "", "serious", hunting);
       if (!enforcing) return ALLOW;
       this.counts.refused++;
@@ -361,7 +368,7 @@ export class Watch {
     const held = trips.find((t) => t.action === "hold");
     for (const trip of trips) if (trip !== held) this.later(this.judgeAfter(flight, trip));
     if (!held) return ALLOW;
-    if (!enforcing) {
+    if (!enforcing || watchOnly(flight.session)) {
       this.later(this.judgeAfter(flight, held));
       return ALLOW;
     }
@@ -519,7 +526,9 @@ export class Watch {
       ...(flight.session.startsWith("drill:") ? { drill: true as const } : {}),
     };
     if (trip.action !== "watch" && enforcing) incident.did.push("refused the call");
-    if (contain && enforcing) {
+    if (contain && enforcing && watchOnly(flight.session)) {
+      incident.did.push("let it keep running (sub-agents are only watched)");
+    } else if (contain && enforcing) {
       const stopped = await this.deps
         .stopTurn(flight.session, `security watch: ${trip.kind}`)
         .catch(() => false);

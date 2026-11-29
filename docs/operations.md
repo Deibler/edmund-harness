@@ -23,10 +23,39 @@ throttled I/O, and `Adaptive` never leaves Background for this daemon. A test
 pins the template, and the daemon logs `[boot] qos` when it finds itself
 throttled anyway.
 
-`edmund stop` sends SIGTERM and launchd restarts the job in about thirty
-seconds. `edmund kill` removes the job. `edmund start --local --harness` runs
-the daemon in the foreground for a debugging session after removing its
-launchd job, and `edmund start` puts it back.
+`edmund stop` unloads the jobs and waits until their processes are gone;
+they stay stopped until `edmund start` or the next login. `edmund kill`
+removes the jobs, so a login does not start them. `edmund restart` restarts
+them all at once and waits for each to be ready. `edmund start --local
+--harness` runs the daemon in the foreground for a debugging session after
+removing its launchd job, and `edmund start` puts it back.
+
+What survives a stop or a restart of the machine, and how:
+
+| what was running | on `edmund restart` | on `edmund stop`, a reboot or a crash | at the next start |
+|---|---|---|---|
+| a turn answering a message | stopped with the daemon | stopped | the message is replayed to the same conversation (`src/boot/catchup.ts`) |
+| a sub-agent or a team | carries on: its runner is detached | paused by `stop`, killed by a reboot | started again in the conversation it was in, told it was cut off (`src/agents/resume.ts`): at most twice a run, and not when it was last heard from over a day ago |
+| a background tool job | carries on | carries on through `stop`; killed by a reboot | a finished job's wake-up is delivered; a killed one is reported to its conversation as failed, to be offered again |
+| a scheduled job not yet due | kept | kept | fires when due, or at once if it came due meanwhile and is within its grace |
+| a scheduled turn in flight (a reminder, a sub-agent's or a background job's result) | stopped with the daemon | stopped | launched again, and told it was cut off if its turn had begun (`src/scheduler/replay.ts`): at most twice a fire, never when its turn had already run to its end, and a recurring job only within its grace |
+| the security watch over a sub-agent | back as soon as the daemon is: it answers on the same port with the same key | not needed: the agent is stopped too | a resumed agent is started with the watch's address like any other |
+
+Messages.app is left running through all of these, and the next daemon
+adopts it: the bridge inside it dials the daemon's socket the moment the
+daemon binds it. A Messages that is not running is launched at once, without
+the 8 s wait for something to dial in.
+
+The dashboard's Stop, Start and Restart buttons act on the daemon alone,
+through the same script: a daemon stopped there stays stopped, and its
+sub-agents carry on rather than being paused.
+
+Three things about launchd that the commands are built around, each measured
+with a throwaway job on 2026-11-29 (`scripts/launchd/service.sh` has the
+numbers): it will not start a job twice within the job's `ThrottleInterval`
+and blocks a `kickstart` for the rest of it; a `bootstrap` starts the job at
+once whatever ran under that label a moment earlier; and a SIGTERM to a
+KeepAlive job stops it for 25 ms.
 
 The daemon refuses to start if a foreign process holds its port, and kills
 stray copies of itself first, so a foreground run and a launchd run do not

@@ -123,10 +123,14 @@ function launchAgent(
     console.error(`[agents] spawn error for ${agent.id}: ${err.message}`);
     markFailedAndNotify(store, dataDir, agent.id, `spawn error: ${err.message}`, launchEnv);
   });
+  // Which start of the run this is. A run whose runner was killed can be
+  // taken back to `pending` by a resume before this process hears of the
+  // death: that row is waiting for a later runner, not for this one.
+  const launchOf = agent.resumeCount;
   child.on("exit", (code, signal) => {
     if (code === null && signal) {
       const current = store.get(agent.id);
-      if (current && current.status === "pending") {
+      if (current && current.status === "pending" && current.resumeCount === launchOf) {
         console.error(`[agents] child for ${agent.id} died via signal=${signal} before starting`);
         markFailedAndNotify(
           store,
@@ -141,6 +145,36 @@ function launchAgent(
   child.unref();
 
   console.log(`[agents] spawned ${agent.id} pid=${child.pid} task="${agent.task.slice(0, 80)}"`);
+}
+
+/**
+ * Start a runner again for a run that was cut off (agents/resume.ts). The
+ * row was taken back to `pending` by `claimResume`; the runner claims it as a
+ * new one does. With the CLI's id for the conversation the runner continues
+ * it; without one it begins the task again and says so.
+ */
+export function relaunchAgent(
+  store: AgentStore,
+  dataDir: string,
+  agent: Agent,
+  launchEnv: LaunchEnvFor = ownEnv,
+  cliSessionId: string | null = agent.cliSessionId,
+): void {
+  // <parent sandbox>/agents/<id>: see reserveAgent.
+  const parentSandbox = dirname(dirname(agent.sandboxPath));
+  const env: Record<string, string> = {
+    ...launchEnv(agent.parentSessionKey, parentSandbox),
+    AGENT_RESUMED: "1",
+  };
+  if (cliSessionId) env.AGENT_RESUME_SESSION = cliSessionId;
+  launchAgent(
+    store,
+    dataDir,
+    agent,
+    env,
+    launchEnv,
+    agent.teamId ? teamSharedDirFor(agent.sandboxPath, agent.teamId) : undefined,
+  );
 }
 
 export type TeamMember = { role: string; task: string };

@@ -1,51 +1,25 @@
 /**
- * `edmund restart [--harness] [--dashboard]`
+ * `edmund restart [--harness] [--dashboard] [--fishing]`
  *
- * Launchctl kickstart -k. Works whether the job is currently running or not
- * as long as it's loaded — if it's not loaded, we install + kickstart.
+ * Restarts every target at once and waits for each to be doing its job
+ * again: the daemon's ready file, the dashboard's and the fishing API's
+ * ports. A service that is not loaded is started.
+ *
+ * The daemon is not restarted into a start that would be refused
+ * (src/util/daemon-restart.ts). Sub-agents are not touched: their runners
+ * are detached and carry on through a restart of the daemon.
+ *
+ * Until 2026-11-29 the services went one after another, and a restart within
+ * 30 s of a service's last start waited out launchd's ThrottleInterval with
+ * the service down and nothing on the screen (scripts/launchd/service.sh).
  */
 
 import type { Parsed } from "../args.ts";
-import * as ctl from "../services/launchctl.ts";
-import { preflight } from "../services/preflight.ts";
-import { ensureRadarOmegaForService } from "../services/radaromega.ts";
-import { prettyName, resolveTargets } from "../services/target.ts";
-import { fail, info, ok, section } from "../ui.ts";
+import { runLifecycle, withKitchenHost } from "../services/lifecycle.ts";
+import { isEverything, resolveTargets } from "../services/target.ts";
+import { print } from "../ui.ts";
 
 export async function restartCommand(p: Parsed): Promise<void> {
-  const targets = resolveTargets(p);
-  for (const svc of targets) {
-    section(`restart ${prettyName(svc)}`);
-    const st = ctl.svcState(svc);
-    if (!st.loaded) {
-      info("not loaded — installing launchd job.");
-      await ensureRadarOmegaForService(svc);
-      await preflight(svc);
-      const r = ctl.install(svc);
-      if (!r.ok) {
-        fail(r.out || "install failed");
-        continue;
-      }
-      ok("installed + started.");
-      continue;
-    }
-    await ensureRadarOmegaForService(svc);
-    const r = ctl.restart(svc);
-    if (r.ok) ok("restarted.");
-    else fail(r.out || "launchctl kickstart failed");
-    // Give kickstart a beat to settle, then sweep the port in case a
-    // pre-kickstart instance didn't exit cleanly and is still squatting.
-    await new Promise((resolve) => setTimeout(resolve, 600));
-    await preflight(svc);
-  }
-  // A plain `edmund restart` also brings up the kitchen host (kitchen sites
-  // and the shelf), when it is installed here.
-  if (targets.includes("harness") && targets.includes("dashboard")) {
-    const r = ctl.restartKitchenHostIfLoaded();
-    if (r) {
-      section("restart kitchen host");
-      if (r.ok) ok("restarted.");
-      else fail(r.out || "kitchen host restart failed");
-    }
-  }
+  await runLifecycle("restart", withKitchenHost(resolveTargets(p), isEverything(p)));
+  print("");
 }

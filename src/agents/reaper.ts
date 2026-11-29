@@ -20,10 +20,12 @@ export const AGENT_LIMITS: AgentLimits = {
 /** What the parent is told about why its agent was stopped. */
 function stuckReason(agent: Agent, limits: AgentLimits, now = Date.now()): string {
   if (agent.status === "pending") return "never started (the runner did not come up)";
-  if (agent.spawnedAt < now - limits.maxRunMs) {
+  if ((agent.resumedAt ?? agent.spawnedAt) < now - limits.maxRunMs) {
     return `stopped at the ${Math.round(limits.maxRunMs / 60_000)}-minute limit for a sub-agent`;
   }
-  const quiet = Math.round((now - (agent.heartbeatAt ?? agent.spawnedAt)) / 60_000);
+  const quiet = Math.round(
+    (now - (agent.heartbeatAt ?? agent.resumedAt ?? agent.spawnedAt)) / 60_000,
+  );
   return `stopped after ${quiet} minutes without any output`;
 }
 

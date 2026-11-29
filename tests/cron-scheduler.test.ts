@@ -5,8 +5,9 @@
  * Sessions now fire independently; one session's fires still run in order.
  */
 import { describe, expect, test } from "bun:test";
+import { fireIdOf } from "../src/cron/store.ts";
 import type { CronJob } from "../src/cron/types.ts";
-import { Scheduler } from "../src/scheduler/scheduler.ts";
+import { type FireContext, Scheduler } from "../src/scheduler/scheduler.ts";
 
 function job(id: string, sessionKey: string, nextFireMs = Date.now() - 1000): CronJob {
   return {
@@ -24,16 +25,26 @@ function job(id: string, sessionKey: string, nextFireMs = Date.now() - 1000): Cr
   };
 }
 
-/** Once-jobs in memory: nextDue is the earliest active one, markFired ends it. */
+/**
+ * Once-jobs in memory: nextDue is the earliest active one, claimFire ends it
+ * and puts the fire on record as in flight, endFire takes it off.
+ */
 function store(jobs: CronJob[]) {
+  const inFlight = new Set<string>();
   return {
+    inFlight,
     nextDue: () =>
       jobs.filter((j) => j.status === "active").sort((a, b) => a.nextFireMs - b.nextFireMs)[0] ??
       null,
-    markFired: (j: CronJob, now: number) => {
+    claimFire: (j: CronJob, now: number) => {
       const row = jobs.find((x) => x.id === j.id)!;
+      inFlight.add(fireIdOf(j));
       row.status = "done";
       row.lastFiredMs = now;
+      return row;
+    },
+    endFire: (fireId: string) => {
+      inFlight.delete(fireId);
     },
   };
 }
@@ -140,7 +151,8 @@ describe("a job that is still due after being marked fired", () => {
       store: {
         // Gives up after 5,000 asks so the unfixed loop ends and the count shows.
         nextDue: () => (++asked > 5_000 ? null : stuck),
-        markFired: () => stuck,
+        claimFire: () => stuck,
+        endFire: () => {},
       },
       onFire: (j) => {
         fired.push(j.id);
@@ -150,5 +162,94 @@ describe("a job that is still due after being marked fired", () => {
     await Bun.sleep(50);
     scheduler.stop();
     expect(fired).toEqual(["stuck"]);
+  });
+});
+
+/**
+ * A job is marked fired before its turn runs, so a daemon that stopped
+ * mid-turn never fired it again, and nothing else repeated it either: the
+ * wake-up was lost. The store's record of fires in flight is what the next
+ * start reads (scheduler/replay.ts), so what is on it when the daemon stops
+ * has to be exactly the fires that did not finish.
+ */
+describe("the record of fires in flight", () => {
+  const DM = "imessage:dm:+15550003001";
+
+  test("a fire is on record while it runs and off it once it ends", async () => {
+    const f = heldFires();
+    const reminder = job("reminder", DM);
+    const st = store([reminder]);
+    const s = new Scheduler({ store: st, onFire: f.onFire });
+    s.start();
+    await tick();
+    expect([...st.inFlight]).toEqual([fireIdOf(reminder)]);
+    f.release("reminder");
+    await tick();
+    expect(st.inFlight.size).toBe(0);
+    s.stop();
+  });
+
+  test("a fire that throws is off the record too: it ended", async () => {
+    const st = store([job("boom", DM)]);
+    const s = new Scheduler({
+      store: st,
+      onFire: async () => {
+        throw new Error("model down");
+      },
+      onError: () => {},
+    });
+    s.start();
+    await tick();
+    expect(st.inFlight.size).toBe(0);
+    s.stop();
+  });
+
+  test("a fire still running when the daemon stops stays on record, even once the stop has ended it", async () => {
+    const f = heldFires();
+    const st = store([job("reminder", DM)]);
+    const s = new Scheduler({ store: st, onFire: f.onFire });
+    s.start();
+    await tick();
+    s.stop();
+    // The stop kills the worker and the turn returns, as a failure.
+    f.release("reminder");
+    await tick();
+    expect(st.inFlight.size).toBe(1);
+  });
+
+  test("a fire queued behind another when the daemon stops is not started, and stays on record", async () => {
+    const f = heldFires();
+    const st = store([job("first", DM, Date.now() - 2000), job("second", DM)]);
+    const s = new Scheduler({ store: st, onFire: f.onFire });
+    s.start();
+    await tick();
+    expect(f.started).toEqual(["first"]);
+    s.stop();
+    f.release("first");
+    await tick();
+    expect(f.started).toEqual(["first"]);
+    expect(st.inFlight.size).toBe(2);
+  });
+
+  test("a first launch is not told it was cut off; a fire launched again is told what the record says", async () => {
+    const told: Array<[string, FireContext]> = [];
+    const st = store([job("fresh", DM)]);
+    const s = new Scheduler({
+      store: st,
+      onFire: (j, context) => {
+        told.push([j.id, context]);
+      },
+    });
+    s.start();
+    await tick();
+    s.relaunch(job("begun", "imessage:dm:+15550003002"), { cutOff: true });
+    s.relaunch(job("queued", "imessage:dm:+15550003003"), { cutOff: false });
+    await tick();
+    expect(told).toEqual([
+      ["fresh", { cutOff: false }],
+      ["begun", { cutOff: true }],
+      ["queued", { cutOff: false }],
+    ]);
+    s.stop();
   });
 });
