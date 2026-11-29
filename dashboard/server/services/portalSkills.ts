@@ -32,8 +32,6 @@ import { consentState } from "../../../src/skills/consent.ts";
 import { categoryOf, readDb } from "../../../src/skills/installer.ts";
 import { type SkillGroup, skillGroupOf } from "../../../src/skills/provenance.ts";
 
-export type { SkillGroup };
-
 export type PortalSkill = {
   name: string;
   description: string;
@@ -58,9 +56,17 @@ export function listPortalSkills(sessionKey: SessionKey, deps: PortalSkillsDeps)
   const skillsRoot = resolve(deps.repoRoot, "skills");
   if (!existsSync(skillsRoot)) return [];
 
-  const dbPath = resolve(deps.config.paths.data_dir, deps.config.skills_marketplace.installed_db);
+  const dbPath = resolve(
+    deps.config.paths.data_dir,
+    "state",
+    deps.config.skills_marketplace.installed_db,
+  );
   const db = readDb(dbPath);
-  const consentDbPath = resolve(deps.config.paths.data_dir, deps.config.public_skills.consent_db);
+  const consentDbPath = resolve(
+    deps.config.paths.data_dir,
+    "state",
+    deps.config.public_skills.consent_db,
+  );
   const hidden = unavailableIntegrationSkills(deps.config);
 
   const out: PortalSkill[] = [];

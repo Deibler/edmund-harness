@@ -86,7 +86,7 @@ export function OverviewPage() {
   );
 }
 
-/** Model-spend trends from data/spend.db (Phase-3 economics substrate).
+/** Model-spend trends from data/db/spend.db (Phase-3 economics substrate).
  *  Rows appear as subsystems record — a fresh deploy starts empty. */
 function SpendPanel() {
   const { data } = useMetrics(14);

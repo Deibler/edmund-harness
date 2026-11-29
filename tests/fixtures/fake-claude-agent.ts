@@ -5,10 +5,35 @@
  *   wait-file — one assistant message, then exit 1 once FAKE_EXIT_FILE exists
  *   argv      — its own argv as the result, exit 0
  *   model404  — the CLI's own words for a model it cannot use, exit 1
+ *   record    — its argv and what it was told, appended to FAKE_RECORD_FILE,
+ *               then as finish
+ *   resume-missing — as record, but a `--resume` finds no conversation: an
+ *               error and exit 1 with nothing said
+ *
+ * Like the CLI, it names its conversation first (FAKE_SESSION_ID).
  */
+import { appendFileSync } from "node:fs";
+
 const mode = process.env.FAKE_AGENT_MODE ?? "finish";
-await Bun.stdin.text(); // the task, as the runner writes it
+const told = await Bun.stdin.text(); // the task, as the runner writes it
 const out = (e: unknown) => process.stdout.write(`${JSON.stringify(e)}\n`);
+const argv = process.argv.slice(2);
+if (mode === "record" || mode === "resume-missing") {
+  appendFileSync(
+    process.env.FAKE_RECORD_FILE ?? "/dev/null",
+    `${JSON.stringify({ argv, told })}\n`,
+  );
+  if (mode === "resume-missing" && argv.includes("--resume")) {
+    process.stderr.write("No conversation found with session ID\n");
+    process.exit(1);
+  }
+}
+out({
+  type: "system",
+  subtype: "init",
+  cwd: process.cwd(),
+  session_id: process.env.FAKE_SESSION_ID ?? "0f0f0f0f-1111-2222-3333-444444444444",
+});
 const say = (text: string) =>
   out({ type: "assistant", message: { content: [{ type: "text", text }] } });
 

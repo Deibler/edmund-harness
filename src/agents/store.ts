@@ -19,7 +19,7 @@ export class AgentStore {
 
   constructor(dataDir: string) {
     mkdirSync(dataDir, { recursive: true });
-    this.db = openDb(join(dataDir, "agents.db"));
+    this.db = openDb(join(dataDir, "db", "agents.db"));
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS agents (
         id TEXT PRIMARY KEY,
@@ -61,6 +61,20 @@ export class AgentStore {
     } catch {
       // Column already exists.
     }
+    // Resuming a run that a shutdown cut off (agents/resume.ts): the CLI's id
+    // for the conversation, how often it has been started again, and when.
+    for (const column of [
+      "cli_session_id TEXT",
+      "resume_count INTEGER NOT NULL DEFAULT 0",
+      "resumed_at INTEGER",
+      "interrupted_at INTEGER",
+    ]) {
+      try {
+        this.db.exec(`ALTER TABLE agents ADD COLUMN ${column}`);
+      } catch {
+        // Column already exists.
+      }
+    }
     // One row per team whose team-done event went out: the claim that keeps
     // two members settling at the same moment from waking the parent twice.
     this.db.exec(
@@ -89,6 +103,10 @@ export class AgentStore {
       deliveredAt: null,
       heartbeatAt: null,
       stopReason: null,
+      cliSessionId: null,
+      resumeCount: 0,
+      resumedAt: null,
+      interruptedAt: null,
     };
     this.db
       .query(
@@ -152,6 +170,57 @@ export class AgentStore {
       .query("UPDATE agents SET status='running', pid=? WHERE id=? AND status='pending'")
       .run(pid, id);
     return Number(res.changes ?? 0) > 0;
+  }
+
+  /** Agents that have not settled, oldest first. */
+  listActive(): Agent[] {
+    const rows = this.db
+      .query("SELECT * FROM agents WHERE status IN ('pending','running') ORDER BY spawned_at ASC")
+      .all();
+    return (rows as RawRow[]).map(rowToAgent);
+  }
+
+  /** The CLI named its conversation: what a resume of this run asks for. */
+  setCliSession(id: string, cliSessionId: string): void {
+    this.db.query("UPDATE agents SET cli_session_id=? WHERE id=?").run(cliSessionId, id);
+  }
+
+  /**
+   * The runner was stopped by a signal and nobody had settled its row: the
+   * run was cut off, not ended. The row stays active for the next daemon to
+   * resume. False when it had settled meanwhile.
+   */
+  markInterrupted(id: string, atMs = Date.now()): boolean {
+    const res = this.db
+      .query("UPDATE agents SET interrupted_at=? WHERE id=? AND status IN ('pending','running')")
+      .run(atMs, id);
+    return Number(res.changes ?? 0) > 0;
+  }
+
+  /**
+   * Take a cut-off run back to `pending` for a new runner to claim, counting
+   * the resume. Only from the state the caller judged: still active, and
+   * still holding the pid of the runner it found gone. Two resumers, or a
+   * resumer and a runner that came up meanwhile, cannot both win. Null when
+   * the row had moved.
+   */
+  claimResume(id: string, judged: { pid: number | null }, atMs = Date.now()): Agent | null {
+    return this.immediate(() => {
+      const row = this.db.query("SELECT status, pid FROM agents WHERE id=?").get(id) as {
+        status: AgentStatus;
+        pid: number | null;
+      } | null;
+      if (!row || (row.status !== "pending" && row.status !== "running")) return null;
+      if ((row.pid ?? null) !== (judged.pid ?? null)) return null;
+      this.db
+        .query(
+          `UPDATE agents SET status='pending', pid=NULL, heartbeat_at=NULL, interrupted_at=NULL,
+             stop_reason=NULL, resume_count=resume_count+1, resumed_at=?
+           WHERE id=?`,
+        )
+        .run(atMs, id);
+      return this.get(id);
+    });
   }
 
   /** The runner saw its CLI produce output. */
@@ -231,7 +300,7 @@ export class AgentStore {
       .query(
         `UPDATE agents SET status='failed', finished_at=?, exit_code=NULL, pid=NULL,
            stop_reason='never started'
-         WHERE team_id=? AND status='pending' AND spawned_at < ?`,
+         WHERE team_id=? AND status='pending' AND COALESCE(resumed_at, spawned_at) < ?`,
       )
       .run(now, teamId, now - pendingStaleMs);
     return Number(res.changes ?? 0);
@@ -262,14 +331,16 @@ export class AgentStore {
    * Agents the reaper should stop: pending past `pendingStaleMs` (never
    * started), running with no output for `idleMs`, or running past
    * `maxRunMs` whatever they are doing. A row from before heartbeats counts
-   * its age from the spawn.
+   * its age from the spawn, and a resumed run counts from its resume: the
+   * time it was down is not time it ran.
    */
   listStuck(opts: AgentLimits, now = Date.now()): Agent[] {
     const rows = this.db
       .query(
         `SELECT * FROM agents
-         WHERE (status='pending' AND spawned_at < ?)
-            OR (status='running' AND (COALESCE(heartbeat_at, spawned_at) < ? OR spawned_at < ?))`,
+         WHERE (status='pending' AND COALESCE(resumed_at, spawned_at) < ?)
+            OR (status='running' AND (COALESCE(heartbeat_at, resumed_at, spawned_at) < ?
+                                      OR COALESCE(resumed_at, spawned_at) < ?))`,
       )
       .all(now - opts.pendingStaleMs, now - opts.idleMs, now - opts.maxRunMs);
     return (rows as RawRow[]).map(rowToAgent);
@@ -301,6 +372,10 @@ type RawRow = {
   delivered_at: number | null;
   heartbeat_at: number | null;
   stop_reason: string | null;
+  cli_session_id: string | null;
+  resume_count: number | null;
+  resumed_at: number | null;
+  interrupted_at: number | null;
 };
 
 function rowToAgent(row: RawRow): Agent {
@@ -321,6 +396,10 @@ function rowToAgent(row: RawRow): Agent {
     deliveredAt: row.delivered_at,
     heartbeatAt: row.heartbeat_at ?? null,
     stopReason: row.stop_reason ?? null,
+    cliSessionId: row.cli_session_id ?? null,
+    resumeCount: row.resume_count ?? 0,
+    resumedAt: row.resumed_at ?? null,
+    interruptedAt: row.interrupted_at ?? null,
   };
 }
 

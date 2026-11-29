@@ -176,7 +176,7 @@ enabled = false
 # close to his name, or arrives soon after he spoke; Jev decides whether it is
 # for him, and he decides whether to answer. Needs [keys].openrouter, and the
 # checked message plus the eight before it go to OpenRouter. "shadow" only
-# records decisions to data/addressing.jsonl. Rerun
+# records decisions to data/state/addressing.jsonl. Rerun
 # scripts/addressing-calibrate.ts after changing the model.
 # Extra MCP servers for the assistant's workers. Workers run with
 # --strict-mcp-config, so a server added with `claude mcp add` never reaches
@@ -246,7 +246,7 @@ enabled = true
 # dir = "/path/to/data/kitchen"   # default: <data_dir>/kitchen
 # Every household's site is served from this one address by the kitchen host
 # (scripts/launchd/service.sh kitchen-host install), through a named tunnel
-# whose token lives in data/kitchen-tunnel-token. Unset: sites are rendered but
+# whose token lives in data/secrets/kitchen-tunnel-token. Unset: sites are rendered but
 # not published.
 # site_origin = "https://kitchen.example.com"
 # host_port = 4795                 # the host's local router, which the tunnel points at
@@ -311,7 +311,7 @@ messaging_service_sid = "MG..."
 # Public origin Twilio dials — must byte-match the webhook URL configured in
 # Twilio or every signature validation fails. With a stable named tunnel set
 # this; left unset, the daemon falls back to the quick-tunnel URL file
-# (data/sms-tunnel-url) and re-points Twilio automatically on rotation.
+# (data/run/sms-tunnel-url) and re-points Twilio automatically on rotation.
 public_base_url = "https://sms.example.com"
 # Loopback port for the daemon's webhook listener (tunnel target).
 webhook_port = 4790
@@ -440,7 +440,7 @@ quiet_check_seconds = 12
 # A page on the local network for talking to Edmund the way a FaceTime call
 # does (same conversation, model, voice and turn-taking) and for tuning his
 # voice. Whoever opens it talks to him as the operator: it needs the key in
-# data/voice-lab/key (bun scripts/voice-lab-link.ts prints the link) and a
+# data/secrets/voice-lab/key (bun scripts/voice-lab-link.ts prints the link) and a
 # private address.
 [voice_lab]
 enabled = false
@@ -463,24 +463,6 @@ cdp_port = 9222
 # is mid-turn. 0 disables; the MCP tools still self-heal reactively on use.
 refresh_hours = 6
 
-# Autonomous Robinhood trading sub-persona. REAL MONEY. Reachable only from
-# handles listed here, and only inside its own `trading:` session namespace.
-# Limits below are enforced in code (integrations/trading/src/risk.ts), not
-# merely suggested to the model. See integrations/trading/README.md.
-# [trading]
-# enabled = false
-# handles = []                  # ONLY these handles may reach it. Empty = nobody.
-# trigger_names = ["trader", "quant"]
-# account_number = ""           # must be an agentic_allowed Robinhood account
-# cash_floor = 5                # never let settled cash drop below this
-# max_position_pct = 25         # max % of portfolio in any one name
-# max_order_usd = 12            # hard $ ceiling per order
-# max_orders_per_run = 3        # runaway-loop guard
-# kill_nav = 0                  # below this portfolio value: report only, no trades
-# prefer_limit = true           # marketable limit orders, not plain market
-# dashboard_port = 4848
-# mcp_url = ""                  # hosted Robinhood MCP endpoint
-
 # The smart mirror channel is documented above under [mirror].
 
 # Operator dashboard. It is a PIN gated http UI, so it listens on this Mac
@@ -492,7 +474,7 @@ bind = "127.0.0.1"
 port = 4747
 # external_url = ""   # Public URL if you've fronted the dashboard with a tunnel
 #                     # (cloudflared, ngrok, tailscale funnel). Used by tools that
-#                     # build links for the user's phone, e.g. request_image_annotation.
+#                     # build links for the user's phone, e.g. the portal.
 #                     # Leave empty to fall back to http://<LAN-IP>:<port> (same-Wi-Fi only).
 
 # Instant-share: serve model-generated artifacts (HTML reports, charts, apps)
@@ -506,9 +488,6 @@ port = 4747
 
 # Tool defaults.
 [tools]
-image_provider = "openai"        # "openai" | "gemini"
-image_model = "gpt-image-1"      # or "imagen-3.0-generate-002" for gemini
-tts_voice = "nova"                # openai tts voice
 stt_model = "whisper-1"
 # Local speech-to-text (whisper.cpp), tried before any hosted backend. Install
 # with `brew install whisper-cpp` and put a ggml model where this points (a
@@ -633,6 +612,21 @@ open_group_allowlist = false
 # In groups, the assistant only responds when @-mentioned or name-prefixed.
 # Leave empty to disable group support.
 groups = []
+
+# The security watch. Every tool call a worker makes passes a set of
+# tripwires: a credential going somewhere it has never been, fetched code run
+# unread, a text to someone outside the chat just after reading a web page.
+# Nearly every call trips nothing. One that does is reviewed by a small model
+# that is shown what the person asked for and what the turn did.
+[watch]
+#   "off"      no hook on workers, nothing recorded.
+#   "observe"  recorded, judged and alerted on; nothing is stopped.
+#   "enforce"  a call that cannot be undone waits for the verdict, and what
+#              is judged serious is refused, the turn stopped, the chat paused.
+mode = "observe"
+judge_model = "claude-haiku-5-5"
+hold_seconds = 6        # a held call is let through, flagged, after this
+max_share_days = 30     # a share or tunnel expires within this
 
 # Contacts allowed to DM the assistant. Use E.164 or Apple ID.
 # If empty, DMs from anyone are accepted (not recommended).

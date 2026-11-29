@@ -48,7 +48,7 @@ person file, one model. `isGrokSession` and the `grok:dm:` branch of
 `chatIdFromKey` remain so stale session rows and old transcripts still resolve.
 
 What marks a request is the message, not the session (as with a FaceTime
-utterance, `calls/binding.ts`):
+utterance, `sessions/call-binding.ts`):
 
 - `service: "Grok"` (`isGrokInbound`, an `ask` someone waits for), `"GrokTell"` (a
   `tell`) or `"GrokReport"` (a Bot's report); the last two are `isGrokAsyncInbound`
@@ -376,7 +376,7 @@ Text Edmund: "Give my Grok Bot a quick task: reply with the word pong." He calls
 
 ```
 scripts/launchd/service.sh grok-tunnel install
-cat data/grok-tunnel-url        # https://<random>.trycloudflare.com
+cat data/run/grok-tunnel-url        # https://<random>.trycloudflare.com
 ```
 
 The connector URL is `<tunnel url>/mcp?key=<token>`, or `<tunnel url>/mcp` with

@@ -5,17 +5,28 @@
  */
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HashEmbedProvider } from "../src/memory/embed-provider.ts";
+import { readVectorSnapshot, writeVectorSnapshot } from "../src/memory/vector-snapshot.ts";
 import { type IndexRow, VectorStore, normalize } from "../src/memory/vector-store.ts";
 
-function tempStore(): { store: VectorStore; cleanup: () => void } {
+function tempStore(): { store: VectorStore; path: string; cleanup: () => void } {
   const dir = mkdtempSync(join(tmpdir(), "recall-test-"));
-  const store = new VectorStore(join(dir, "recall.sqlite"));
+  const path = join(dir, "db", "recall.sqlite");
+  const store = new VectorStore(path);
   return {
     store,
+    path,
     cleanup: () => {
       store.close();
       rmSync(dir, { recursive: true, force: true });
@@ -104,7 +115,7 @@ describe("VectorStore basics", () => {
 
   test("an FTS rebuild also repairs a same-sized stale rowid map", async () => {
     const dir = mkdtempSync(join(tmpdir(), "recall-test-"));
-    const path = join(dir, "recall.sqlite");
+    const path = join(dir, "db", "recall.sqlite");
     let store: VectorStore | null = new VectorStore(path);
     try {
       const v = await embed("stable dense vector");
@@ -158,7 +169,7 @@ describe("VectorStore basics", () => {
 
   test("a store opened without repair leaves a drifted shadow for the daemon", async () => {
     const dir = mkdtempSync(join(tmpdir(), "recall-test-"));
-    const path = join(dir, "recall.sqlite");
+    const path = join(dir, "db", "recall.sqlite");
     try {
       const v = await embed("stable dense vector");
       const first = new VectorStore(path);
@@ -196,7 +207,7 @@ describe("VectorStore basics", () => {
 
   test("repair catches a same-sized map pointing at the wrong documents", async () => {
     const dir = mkdtempSync(join(tmpdir(), "recall-test-"));
-    const path = join(dir, "recall.sqlite");
+    const path = join(dir, "db", "recall.sqlite");
     try {
       const v = await embed("stable dense vector");
       const first = new VectorStore(path);
@@ -227,6 +238,97 @@ describe("VectorStore basics", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  // The check runs before the daemon answers anyone. Counting the FTS table
+  // and checking every map entry walked the text: 37 s of every start on the
+  // live index (2026-11-26).
+  test("a map misfiled throughout is still caught in an index too large to check whole", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "recall-test-"));
+    const path = join(dir, "db", "recall.sqlite");
+    try {
+      const v = await embed("stable dense vector");
+      const first = new VectorStore(path);
+      const many: IndexRow[] = [];
+      for (let i = 0; i < 1_500; i++) many.push(row(`msg:${i}`, `note ${i} token${i}`, v));
+      first.upsert(many);
+      first.close();
+      // Every entry moved along by one, as a rebuild interleaved with writes
+      // leaves it: the counts still agree.
+      const raw = new Database(path);
+      raw.exec("UPDATE rows_fts_refs SET fts_rowid = -fts_rowid");
+      raw.exec(
+        `UPDATE rows_fts_refs SET fts_rowid = CASE WHEN -fts_rowid = (SELECT MAX(rowid) FROM rows_fts)
+                                                   THEN 1 ELSE -fts_rowid + 1 END`,
+      );
+      raw.close();
+      expect(misfiled(path)).toBe(1_500);
+      new VectorStore(path, undefined, { repair: true }).close();
+      expect(misfiled(path)).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("the daemon's check runs in a process of its own, and still repairs", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "recall-test-"));
+    const path = join(dir, "db", "recall.sqlite");
+    try {
+      const v = await embed("stable dense vector");
+      const first = new VectorStore(path);
+      first.upsert([row("msg:one", "one", v), row("msg:two", "two", v), row("msg:three", "3", v)]);
+      first.close();
+
+      // Sound: nothing to do, and the answer says so.
+      const sound = new VectorStore(path);
+      expect((await sound.repairShadowOffThread()).drift).toBeNull();
+      sound.close();
+
+      const raw = new Database(path);
+      raw.exec("DELETE FROM rows_fts_refs WHERE ref != 'msg:one'");
+      raw.close();
+      // The daemon opens without checking, as it now does at boot: still wrong.
+      const store = new VectorStore(path);
+      const peek = () => {
+        const db = new Database(path, { readonly: true });
+        const n = db.prepare<{ n: number }, []>("SELECT COUNT(*) AS n FROM rows_fts_refs").get()?.n;
+        db.close();
+        return n;
+      };
+      expect(peek()).toBe(1);
+      const { drift } = await store.repairShadowOffThread();
+      expect(drift).toEqual({ rows: 3, fts: 3, mapped: 1, misfiled: 0 });
+      expect(peek()).toBe(3);
+      expect(misfiled(path)).toBe(0);
+      store.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test("a check that cannot be run is an error, not a clean answer", async () => {
+    const { store, cleanup } = tempStore();
+    try {
+      const missing = new URL("./fixtures/no-such-shadow-check.ts", import.meta.url);
+      await expect(store.repairShadowOffThread(missing)).rejects.toThrow(/exit/);
+    } finally {
+      cleanup();
+    }
+  }, 30_000);
+
+  test("the daemon does not run the check on its own thread as it boots", () => {
+    const wire = readFileSync(join(import.meta.dir, "../src/boot/wire-recall.ts"), "utf8");
+    expect(wire).not.toMatch(/repair:\s*true/);
+    expect(wire).toContain(".repairShadowOffThread()");
+  });
+
+  test("the check reads the FTS table's size, never the table", () => {
+    const source = readFileSync(join(import.meta.dir, "../src/memory/vector-store.ts"), "utf8");
+    const check = source.slice(source.indexOf("private shadowDrift()"));
+    const body = check.slice(0, check.indexOf("\n  }\n"));
+    expect(body).toContain("FROM rows_fts_docsize");
+    expect(body).not.toMatch(/COUNT\(\*\) AS n FROM rows_fts"/);
+    expect(body).toContain("map.fts_rowid % ? = 0");
   });
 
   test("watermark round-trip", () => {
@@ -413,8 +515,7 @@ describe("the search cache", () => {
   });
 
   test("a hit whose row another process deleted is dropped, not returned blank", async () => {
-    const { store, cleanup } = tempStore();
-    const path = (store as unknown as { path: string }).path;
+    const { store, path, cleanup } = tempStore();
     try {
       await twelve(store);
       store.search(await embed("note 3"), { scope: { kind: "global" }, limit: 1 });
@@ -431,7 +532,7 @@ describe("the search cache", () => {
 
   test("warms a slice at a time, yielding between slices", async () => {
     const dir = mkdtempSync(join(tmpdir(), "recall-warm-"));
-    const path = join(dir, "recall.sqlite");
+    const path = join(dir, "db", "recall.sqlite");
     const writer = new VectorStore(path);
     await twelve(writer);
     writer.close();
@@ -450,7 +551,7 @@ describe("the search cache", () => {
 
   test("a search part-way through a warm-up sees every row", async () => {
     const dir = mkdtempSync(join(tmpdir(), "recall-warm-"));
-    const path = join(dir, "recall.sqlite");
+    const path = join(dir, "db", "recall.sqlite");
     const writer = new VectorStore(path);
     await twelve(writer);
     writer.close();
@@ -469,8 +570,365 @@ describe("the search cache", () => {
 
   test("the daemon keeps its cache and warms it at boot", () => {
     const wire = readFileSync(join(import.meta.dir, "../src/boot/wire-recall.ts"), "utf8");
-    expect(wire).toMatch(/new VectorStore\(`[^`]+`, 0, \{/);
+    expect(wire).toMatch(/new VectorStore\(\s*resolve\([^)]+\),\s*0,\s*\{/);
     expect(wire).toContain(".warmCache()");
+  });
+});
+
+describe("waiting for a load in progress", () => {
+  const twelve = async (store: VectorStore) => {
+    for (let i = 0; i < 12; i++) {
+      store.upsert([row(`msg:${i}`, `note ${i} about the garden`, await embed(`note ${i}`))]);
+    }
+  };
+
+  test("answers at once when nothing is loading, and waits when something is", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "recall-warm-"));
+    const path = join(dir, "db", "recall.sqlite");
+    const writer = new VectorStore(path);
+    await twelve(writer);
+    writer.close();
+    const store = new VectorStore(path, 0);
+    try {
+      expect(await store.whenWarm(0)).toBe(true);
+      const warming = store.warmCache(5);
+      // Part-way: the wait runs out first.
+      expect(await store.whenWarm(0)).toBe(false);
+      expect(await store.whenWarm(5_000)).toBe(true);
+      await warming;
+      expect(await store.whenWarm(0)).toBe(true);
+      // A second call while one is running is the same load, not another.
+      const again = new VectorStore(path, 0);
+      expect(again.warmCache(5)).toBe(again.warmCache(5));
+      again.close();
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("the cache snapshot", () => {
+  type Cached = { ref: string; rowid: number; ts: number; vec: Float32Array; kind: string };
+  const cacheOf = (store: VectorStore) =>
+    (store as unknown as { cache: Map<string, Cached> | null }).cache!;
+  /** The cache as comparable text: every ref with its rowid, time and vector. */
+  const picture = (store: VectorStore) =>
+    [...cacheOf(store).values()]
+      .map((r) => `${r.ref}|${r.rowid}|${r.ts}|${r.kind}|${[...r.vec.slice(0, 4)].join(",")}`)
+      .sort();
+  const untilWritten = async (file: string) => {
+    for (let i = 0; i < 200 && !existsSync(file); i++) await new Promise((r) => setTimeout(r, 5));
+    expect(existsSync(file)).toBe(true);
+  };
+  async function indexOf(n: number): Promise<{ dir: string; path: string; snap: string }> {
+    const dir = mkdtempSync(join(tmpdir(), "recall-snap-"));
+    const path = join(dir, "db", "recall.sqlite");
+    const snap = join(dir, "recall", "vectors.snapshot");
+    const writer = new VectorStore(path);
+    const rows: IndexRow[] = [];
+    for (let i = 0; i < n; i++) {
+      rows.push(
+        row(`msg:${i}`, `note ${i} about the garden`, await embed(`note ${i}`), {
+          ts: 1_000 + i,
+          chatGuid: i % 3 === 0 ? null : "chatA",
+          sender: i % 5 === 0 ? null : "alice",
+          kind: i % 7 === 0 ? "artifact" : "message",
+        }),
+      );
+    }
+    writer.upsert(rows);
+    writer.close();
+    return { dir, path, snap };
+  }
+  /** Load from the index and leave a snapshot behind. */
+  async function leaveSnapshot(path: string, snap: string): Promise<void> {
+    const daemon = new VectorStore(path, 0, { snapshot: { path: snap, write: true } });
+    await daemon.warmCache();
+    expect(daemon.lastWarm?.source).toBe("index");
+    await untilWritten(snap);
+    daemon.close();
+  }
+  const fromIndex = async (path: string) => {
+    const plain = new VectorStore(path, 0);
+    await plain.warmCache();
+    const seen = picture(plain);
+    plain.close();
+    return seen;
+  };
+  /** What a search answers, as a store that read the index itself answers it. */
+  const answers = async (store: VectorStore, query: string) =>
+    store
+      .search(await embed(query), { scope: { kind: "global" }, limit: 5 })
+      .map((h) => `${h.ref}|${h.text}|${h.score.toFixed(6)}`);
+  const answersFromIndex = async (path: string, query: string) => {
+    const plain = new VectorStore(path, 0);
+    const found = await answers(plain, query);
+    plain.close();
+    return found;
+  };
+
+  test("a file round-trips every field and vector", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "recall-snap-"));
+    try {
+      const file = join(dir, "x", "vectors.snapshot");
+      const rows = [
+        {
+          ref: "msg:é1",
+          kind: "message",
+          chatGuid: "chat;-;+1555",
+          sender: null,
+          ts: 5.5,
+          rowid: 9,
+          dim: 64,
+          vec: await embed("one"),
+        },
+        {
+          ref: "artifact:/a/b.md#0",
+          kind: "artifact",
+          chatGuid: null,
+          sender: "me",
+          ts: 7,
+          rowid: 12,
+          dim: 64,
+          vec: await embed("two"),
+        },
+        // Another width: left out, for the loader to fetch from the index.
+        {
+          ref: "msg:odd",
+          kind: "message",
+          chatGuid: null,
+          sender: null,
+          ts: 1,
+          rowid: 3,
+          dim: 8,
+          vec: new Float32Array(8),
+        },
+      ];
+      const wrote = await writeVectorSnapshot(file, rows, {
+        dim: 64,
+        maxRowid: 12,
+        createdAtMs: 1_000,
+      });
+      expect(wrote.rows).toBe(2);
+      expect(statSync(file).size).toBe(wrote.bytes);
+      const read = await readVectorSnapshot(file);
+      if (!read.ok) throw new Error(read.reason);
+      expect(read.maxRowid).toBe(12);
+      expect(read.createdAtMs).toBe(1_000);
+      expect(read.rows.map((r) => ({ ...r, vec: [...r.vec] }))).toEqual(
+        rows.slice(0, 2).map((r) => ({ ...r, vec: [...r.vec] })),
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("the next start loads the snapshot and holds exactly what the index does", async () => {
+    const { dir, path, snap } = await indexOf(40);
+    try {
+      await leaveSnapshot(path, snap);
+      const next = new VectorStore(path, 0, { snapshot: { path: snap, write: true } });
+      await next.warmCache();
+      expect(next.lastWarm).toMatchObject({ source: "snapshot", rows: 40, fetched: 0, dropped: 0 });
+      expect(picture(next)).toEqual(await fromIndex(path));
+      const found = await answers(next, "note 17");
+      expect(found).toHaveLength(5);
+      expect(found).toEqual(await answersFromIndex(path, "note 17"));
+      next.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("rows rewritten, removed and added since the snapshot are the index's, not the file's", async () => {
+    const { dir, path, snap } = await indexOf(40);
+    try {
+      await leaveSnapshot(path, snap);
+      const other = new VectorStore(path);
+      // Rewritten with another vector and time; removed; added; and the
+      // newest row removed and another written, which takes its rowid.
+      other.upsert([
+        row("msg:5", "note 5 rewritten", await embed("something else"), { ts: 9_999 }),
+      ]);
+      other.deleteRefs(["msg:6", "msg:7"]);
+      other.upsert([row("msg:new", "a later note", await embed("a later note"), { ts: 8_888 })]);
+      other.deleteRefs(["msg:new"]);
+      other.upsert([row("msg:newer", "the latest note", await embed("the latest note"))]);
+      other.close();
+
+      const next = new VectorStore(path, 0, { snapshot: { path: snap } });
+      await next.warmCache();
+      expect(next.lastWarm).toMatchObject({ source: "snapshot", rows: 39, dropped: 3 });
+      expect(picture(next)).toEqual(await fromIndex(path));
+      expect(cacheOf(next).has("msg:6")).toBe(false);
+      expect(cacheOf(next).get("msg:5")!.ts).toBe(9_999);
+      next.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a row rewritten in place, below the snapshot's high-water mark, is fetched", async () => {
+    const { dir, path, snap } = await indexOf(40);
+    try {
+      await leaveSnapshot(path, snap);
+      // As no code here writes, but a file must not be trusted over it: the
+      // same ref moved to a rowid the snapshot never saw, under its mark.
+      const raw = new Database(path);
+      raw.exec("UPDATE rows SET rowid = 20000 WHERE ref = 'msg:39'");
+      raw.exec("UPDATE rows SET rowid = 40, ts = 4242 WHERE ref = 'msg:3'");
+      raw.close();
+      const next = new VectorStore(path, 0, { snapshot: { path: snap } });
+      await next.warmCache();
+      expect(next.lastWarm?.source).toBe("snapshot");
+      expect(picture(next)).toEqual(await fromIndex(path));
+      expect(cacheOf(next).get("msg:3")!.ts).toBe(4242);
+      next.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a damaged, cut, old or foreign snapshot is not used", async () => {
+    const { dir, path, snap } = await indexOf(40);
+    try {
+      await leaveSnapshot(path, snap);
+      const good = readFileSync(snap);
+      const loadWith = async (bytes: Uint8Array | null, maxAgeMs?: number) => {
+        if (bytes) writeFileSync(snap, bytes);
+        const store = new VectorStore(path, 0, { snapshot: { path: snap, maxAgeMs } });
+        await store.warmCache();
+        const warm = store.lastWarm!;
+        expect(picture(store)).toEqual(await fromIndex(path));
+        store.close();
+        return warm;
+      };
+      // One bit of one vector.
+      const flipped = new Uint8Array(good);
+      flipped[200] = flipped[200]! ^ 1;
+      expect(await loadWith(flipped)).toMatchObject({
+        source: "index",
+        snapshotSkipped: "its vectors do not match their checksum",
+      });
+      // One byte of a ref.
+      const renamed = new Uint8Array(good);
+      renamed[renamed.length - 3] = renamed[renamed.length - 3]! ^ 1;
+      expect(await loadWith(renamed)).toMatchObject({
+        source: "index",
+        snapshotSkipped: "its fields do not match their checksum",
+      });
+      expect(await loadWith(good.subarray(0, good.length - 10))).toMatchObject({
+        source: "index",
+        snapshotSkipped: "cut short",
+      });
+      expect(
+        await loadWith(new TextEncoder().encode("not a snapshot at all ".repeat(20))),
+      ).toMatchObject({ source: "index", snapshotSkipped: "not a snapshot" });
+      expect(await loadWith(good, -1)).toMatchObject({
+        source: "index",
+        snapshotSkipped: "too old",
+      });
+      // And the good one, to show the same loader does use a file it can.
+      expect(await loadWith(good)).toMatchObject({ source: "snapshot" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a snapshot of another index is read past, and the index loaded", async () => {
+    const a = await indexOf(40);
+    const b = await indexOf(40);
+    try {
+      await leaveSnapshot(a.path, a.snap);
+      // Same refs, other rowids: as after the rows were all rewritten.
+      const raw = new Database(b.path);
+      raw.exec("UPDATE rows SET rowid = rowid + 1000");
+      raw.exec("UPDATE rows SET rowid = rowid - 990");
+      raw.close();
+      const store = new VectorStore(b.path, 0, { snapshot: { path: a.snap } });
+      await store.warmCache();
+      expect(picture(store)).toEqual(await fromIndex(b.path));
+      store.close();
+    } finally {
+      rmSync(a.dir, { recursive: true, force: true });
+      rmSync(b.dir, { recursive: true, force: true });
+    }
+  });
+
+  test("only a store told to write replaces the file, and only when it has gone stale", async () => {
+    const { dir, path, snap } = await indexOf(40);
+    try {
+      await leaveSnapshot(path, snap);
+      const stamp = new Date(Date.now() - 3_600_000);
+      utimesSync(snap, stamp, stamp);
+      const written = () => statSync(snap).mtimeMs;
+      const before = written();
+
+      // A session's search tool: reads it, and never writes even with none.
+      const reader = new VectorStore(path, 0, { snapshot: { path: snap } });
+      await reader.warmCache();
+      reader.close();
+      // The daemon again, with nothing changed: the file still serves.
+      const daemon = new VectorStore(path, 0, { snapshot: { path: snap, write: true } });
+      await daemon.warmCache();
+      await new Promise((r) => setTimeout(r, 30));
+      daemon.close();
+      expect(written()).toBe(before);
+
+      rmSync(snap);
+      const readerAlone = new VectorStore(path, 0, { snapshot: { path: snap } });
+      await readerAlone.warmCache();
+      await new Promise((r) => setTimeout(r, 30));
+      readerAlone.close();
+      expect(existsSync(snap)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a search that will not wait for the snapshot still sees every row", async () => {
+    const { dir, path, snap } = await indexOf(40);
+    try {
+      await leaveSnapshot(path, snap);
+      const store = new VectorStore(path, 0, { snapshot: { path: snap } });
+      const warming = store.warmCache();
+      const found = await answers(store, "note 31");
+      expect(found).toEqual(await answersFromIndex(path, "note 31"));
+      expect(cacheOf(store).size).toBe(40);
+      await warming;
+      expect(picture(store)).toEqual(await fromIndex(path));
+      store.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("what this process writes while the snapshot loads is kept", async () => {
+    const { dir, path, snap } = await indexOf(40);
+    try {
+      await leaveSnapshot(path, snap);
+      const store = new VectorStore(path, 0, { snapshot: { path: snap } });
+      const warming = store.warmCache();
+      store.upsert([row("msg:8", "note 8 said again", await embed("said again"), { ts: 7_777 })]);
+      store.deleteRefs(["msg:9"]);
+      await warming;
+      expect(cacheOf(store).get("msg:8")!.ts).toBe(7_777);
+      expect(cacheOf(store).has("msg:9")).toBe(false);
+      expect(picture(store)).toEqual(await fromIndex(path));
+      store.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("the daemon writes the snapshot and a session's search tool reads it", () => {
+    const wire = readFileSync(join(import.meta.dir, "../src/boot/wire-recall.ts"), "utf8");
+    expect(wire).toMatch(/snapshot: \{ path: recallSnapshotPath\([^)]+\), write: true \}/);
+    const tool = readFileSync(join(import.meta.dir, "../src/mcp/tools/semantic-recall.ts"), "utf8");
+    expect(tool).toMatch(/snapshot: \{ path: recallSnapshotPath\([^)]+\) \}/);
+    expect(tool.indexOf("await store.warmCache()")).toBeGreaterThan(0);
+    expect(tool.indexOf("await store.warmCache()")).toBeLessThan(tool.indexOf("store.search(qvec"));
   });
 });
 

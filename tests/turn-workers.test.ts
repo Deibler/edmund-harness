@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type TurnWorkerEntry, reapTurnWorkers } from "../src/recovery/turn-workers.ts";
+import { type TurnWorkerEntry, reapTurnWorkers } from "../src/model/turn-workers.ts";
 
 const root = join(import.meta.dir, "..");
 
@@ -105,7 +105,7 @@ async function startDaemon(
   writeFileSync(
     script,
     `import { spawn } from "node:child_process";
-import { guardTurnWorkers, trackTurnWorker } from ${JSON.stringify(join(root, "src/recovery/turn-workers.ts"))};
+import { guardTurnWorkers, trackTurnWorker } from ${JSON.stringify(join(root, "src/model/turn-workers.ts"))};
 await guardTurnWorkers(process.argv[2]);
 const worker = spawn("/bin/sh", ["-c", "sleep 300 & sleep 300 & wait"], { detached: true, stdio: "ignore" });
 trackTurnWorker(worker, "dm:+15550100");
@@ -145,7 +145,7 @@ describe("turn workers answer to one daemon", () => {
     daemon.kill("SIGKILL");
     await until(() => !groupAlive(worker));
     // Nothing is left written down but the watchdog's note of what it stopped.
-    const ledger = join(dataDir, "turn-workers");
+    const ledger = join(dataDir, "run", "turn-workers");
     await until(() => readdirSync(ledger).join() === "last-stop");
     expect(JSON.parse(readFileSync(join(ledger, "last-stop"), "utf8"))).toMatchObject({
       owner: daemon.pid,
@@ -158,8 +158,8 @@ describe("turn workers answer to one daemon", () => {
   // The backstop: if the watchdog was not there to do it, boot does.
   test("a daemon stops the last daemon's workers as it boots", async () => {
     const dataDir = tempDir();
-    const ledger = join(dataDir, "turn-workers");
-    mkdirSync(ledger);
+    const ledger = join(dataDir, "run", "turn-workers");
+    mkdirSync(ledger, { recursive: true });
     const leftover = spawnWorker();
     writeDown(ledger, { pid: leftover });
 
@@ -172,8 +172,8 @@ describe("turn workers answer to one daemon", () => {
 
   test("the next daemon reports what the watchdog stopped, once", async () => {
     const dataDir = tempDir();
-    const ledger = join(dataDir, "turn-workers");
-    mkdirSync(ledger);
+    const ledger = join(dataDir, "run", "turn-workers");
+    mkdirSync(ledger, { recursive: true });
     writeFileSync(
       join(ledger, "last-stop"),
       JSON.stringify({ atMs: Date.now(), owner: 4242, sessions: ["dm:+15550100"] }),
@@ -196,7 +196,7 @@ describe("turn workers answer to one daemon", () => {
     writeFileSync(
       script,
       `import { spawn } from "node:child_process";
-import { guardTurnWorkers, trackTurnWorker } from ${JSON.stringify(join(root, "src/recovery/turn-workers.ts"))};
+import { guardTurnWorkers, trackTurnWorker } from ${JSON.stringify(join(root, "src/model/turn-workers.ts"))};
 await guardTurnWorkers(process.argv[2]);
 const worker = spawn("/usr/bin/true", [], { detached: true, stdio: "ignore" });
 trackTurnWorker(worker, "dm:+15550100");
@@ -213,7 +213,7 @@ console.log("booted");
   test("a worker is written down while it runs and forgotten when it exits", async () => {
     const dataDir = tempDir();
     const { daemon, worker } = await startDaemon(dataDir);
-    const entryPath = join(dataDir, "turn-workers", `${worker}.json`);
+    const entryPath = join(dataDir, "run", "turn-workers", `${worker}.json`);
     const entry = JSON.parse(readFileSync(entryPath, "utf8")) as TurnWorkerEntry;
     expect(entry).toMatchObject({ pid: worker, owner: daemon.pid, label: "dm:+15550100" });
 
@@ -318,10 +318,20 @@ describe("turn workers, structurally", () => {
       .map((name) => `${folder}/${name}`);
 
   // One-shots answer a question for the daemon and deliver nothing themselves.
-  const deliversNothing = new Set(["src/claude/one-shot.ts"]);
+  // The ledger starts its own watchdog detached, which is not a model process.
+  const deliversNothing = new Set([
+    "src/claude/one-shot.ts",
+    "src/model/one-shot.ts",
+    "src/model/turn-workers.ts",
+  ]);
 
   test("every detached model process that runs a turn is written down", () => {
-    const detached = [...sourcesIn("src/claude"), ...sourcesIn("src/codex")].filter(
+    // The whole model runtime: the backends and what they share.
+    const detached = [
+      ...sourcesIn("src/model"),
+      ...sourcesIn("src/claude"),
+      ...sourcesIn("src/codex"),
+    ].filter(
       (file) =>
         !deliversNothing.has(file) &&
         readFileSync(join(root, file), "utf8").includes("detached: true"),

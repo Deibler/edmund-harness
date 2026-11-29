@@ -1,6 +1,8 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
-import { trackTurnWorker } from "../recovery/turn-workers.ts";
-import { DEBUG, humanCost, humanCount, humanMs, log, shortSession, snippet } from "../util/log.ts";
+import { trackTurnWorker } from "../model/turn-workers.ts";
+import { pipeline as watchPipeline } from "../security/watch/bus.ts";
+import { recordBrowse } from "../util/browse-log.ts";
+import { DEBUG, humanCost, humanCount, humanMs, log, snippet } from "../util/log.ts";
 import {
   COMPACT_INSTRUCTIONS,
   type CompactionEvent,
@@ -213,6 +215,12 @@ type ContentBlock =
 type ClaudeEvent =
   | { type: "system"; subtype: "init"; session_id: string; model?: string }
   | { type: "system"; subtype: "compact_boundary"; compact_metadata?: unknown }
+  | {
+      type: "system";
+      subtype: "informational";
+      tag?: string;
+      hook_no_verdict?: { hook_event?: string; tool_use_id?: string; timed_out?: boolean };
+    }
   | {
       type: "assistant";
       message: { content: Array<ContentBlock>; model?: string; usage?: UsageStats };
@@ -754,6 +762,20 @@ export class Worker {
       this.handleStreamEvent(evt.event);
       return;
     }
+    // The CLI says so when a hook gave it no answer and the tool call ran
+    // anyway (measured on 2.1.332). For the security watch's hook that is a
+    // call nobody checked; a run of them means the watch is not answering.
+    if (evt.type === "system" && evt.subtype === "informational") {
+      const silent = evt.tag === "hook_no_verdict" ? evt.hook_no_verdict : undefined;
+      if (silent?.hook_event === "PreToolUse") {
+        watchPipeline.hookSilent(
+          this.sessionKey,
+          silent.tool_use_id ?? "",
+          silent.timed_out === true,
+        );
+      }
+      return;
+    }
     if (evt.type === "system" && evt.subtype === "compact_boundary") {
       const c = compactionFromEvent(evt);
       if (!this.pending || !c) return;
@@ -837,6 +859,7 @@ export class Worker {
             id: tu.id,
             input_summary: summarizeToolInput(tu.input),
           });
+          recordBrowse(this.sessionKey, tu.name, tu.input);
           log.debug("claude-worker", "tool_use input-full", {
             session: this.sessionKey,
             name: tu.name,
@@ -1118,7 +1141,7 @@ function terminateProcessTree(pid: number | undefined, signal: NodeJS.Signals): 
 }
 
 function mcpConfigName(path: string): string {
-  // ../data/mcp.json → mcp.json
+  // ../data/run/mcp.json → mcp.json
   const slash = path.lastIndexOf("/");
   return slash >= 0 ? path.slice(slash + 1) : path;
 }

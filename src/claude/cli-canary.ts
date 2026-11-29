@@ -1,10 +1,10 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { OperatorAlert } from "../alerts/operator-alert.ts";
+import { ISOLATED_SETTINGS_ARGS, directClaudeEnv } from "../model/direct-env.ts";
 import { log } from "../util/log.ts";
-import { ISOLATED_SETTINGS_ARGS, directClaudeEnv } from "./direct-env.ts";
 import { runClaudeOneShot } from "./one-shot.ts";
 import { Worker } from "./worker.ts";
 
@@ -34,7 +34,7 @@ export type CliVersionRecord = {
 export type CanaryResult = { ok: true } | { ok: false; step: string; detail: string };
 
 /** `claude --version` → "2.1.310", or null when the CLI cannot be run. */
-export function claudeCliVersion(): Promise<string | null> {
+function claudeCliVersion(): Promise<string | null> {
   return new Promise((resolve) => {
     let out = "";
     const proc = spawn("claude", ["--version"], { stdio: ["ignore", "pipe", "ignore"] });
@@ -60,9 +60,9 @@ export function parseCliVersion(text: string): string | null {
   return text.match(/\b(\d+\.\d+\.\d+)\b/)?.[1] ?? null;
 }
 
-/** The last version a canary ran against, from data/cli-version.json. */
+/** The last version a canary ran against, from data/state/cli-version.json. */
 export function readVersionRecord(dataDir: string): CliVersionRecord | null {
-  const path = join(dataDir, "cli-version.json");
+  const path = join(dataDir, "state", "cli-version.json");
   if (!existsSync(path)) return null;
   try {
     return JSON.parse(readFileSync(path, "utf8")) as CliVersionRecord;
@@ -75,7 +75,7 @@ export function readVersionRecord(dataDir: string): CliVersionRecord | null {
  * The two paths every turn depends on, with the flags the harness really
  * passes. Each must come back with the word asked for.
  */
-export async function runCliCanary(model: string): Promise<CanaryResult> {
+async function runCliCanary(model: string): Promise<CanaryResult> {
   const oneShot = await runClaudeOneShot({
     args: [
       "--model",
@@ -171,7 +171,9 @@ export async function checkCliVersion(deps: {
     canary: result.ok ? "ok" : "failed",
     ...(result.ok ? {} : { detail: `${result.step}: ${result.detail}` }),
   };
-  writeFileSync(join(deps.dataDir, "cli-version.json"), `${JSON.stringify(record, null, 2)}\n`);
+  const recordPath = join(deps.dataDir, "state", "cli-version.json");
+  mkdirSync(dirname(recordPath), { recursive: true });
+  writeFileSync(recordPath, `${JSON.stringify(record, null, 2)}\n`);
   if (result.ok) {
     log.info("cli-canary", "Claude CLI checked", {
       version,

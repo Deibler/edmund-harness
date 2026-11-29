@@ -60,7 +60,7 @@ actually exists.
 | Marketplace | `install_skill` from an allowlisted GitHub repository | every session | operator approval when scripts are present |
 
 The record for anything other than a shipped skill lives in
-`data/installed-skills.json`. A skill scoped to one chat answers "no such
+`data/state/installed-skills.json`. A skill scoped to one chat answers "no such
 skill" from any other chat, so its existence does not leak.
 
 ## Consent
@@ -126,7 +126,7 @@ that fetches Vercel's guidelines at runtime).
 
 The rest are tied to particular hardware, services or places: a smart mirror,
 a sky camera, a fishing data platform, a radar application, a household
-kitchen ledger, a hiking brief generator and a trading loop. They ship as
+kitchen ledger and a hiking brief generator. They ship as
 examples of what a skill can carry. Expect to delete or rewrite them for your
 own setup, and expect the ones that name a location to need a new one.
 

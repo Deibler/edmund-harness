@@ -1,9 +1,12 @@
 /**
- * `edmund start [--harness] [--dashboard] [--local]`
+ * `edmund start [--harness] [--dashboard] [--fishing] [--local]`
  *
- * Default behavior (no --local): install the launchd job if missing, kickstart
- * it, refuse if it's already running globally. With --local: uninstall the
- * launchd job, then foreground the process so the user can see stdout.
+ * Default behavior (no --local): load each launchd job that is not running,
+ * all at once, and wait for each to be doing its job (the daemon's ready
+ * file, the ports answering). A service already running is left alone. As it
+ * boots, the daemon resumes the sub-agents the last stop or shutdown cut off.
+ * With --local: uninstall the launchd job, then foreground the process so the
+ * user can see stdout.
  */
 
 import { spawn } from "node:child_process";
@@ -11,11 +14,12 @@ import type { Parsed } from "../args.ts";
 import { hasFlag } from "../args.ts";
 import * as ctl from "../services/launchctl.ts";
 import type { Svc } from "../services/launchctl.ts";
+import { runLifecycle, withKitchenHost } from "../services/lifecycle.ts";
 import { REPO } from "../services/paths.ts";
 import { preflight } from "../services/preflight.ts";
 import { ensureRadarOmegaForService } from "../services/radaromega.ts";
-import { prettyName, resolveTargets } from "../services/target.ts";
-import { color, fail, hr, info, ok, print, section, warn } from "../ui.ts";
+import { isEverything, prettyName, resolveTargets } from "../services/target.ts";
+import { color, fail, hr, info, print, section, warn } from "../ui.ts";
 
 export async function startCommand(p: Parsed): Promise<void> {
   const targets = resolveTargets(p);
@@ -24,45 +28,14 @@ export async function startCommand(p: Parsed): Promise<void> {
     fail("--local requires --harness or --dashboard (one at a time)");
     process.exit(2);
   }
+  if (!local) {
+    await runLifecycle("start", withKitchenHost(targets, isEverything(p)));
+    print("");
+    return;
+  }
   for (const svc of targets) {
-    section(
-      `start ${prettyName(svc)} ${local ? color.yellow("[local]") : color.dim("[global/launchd]")}`,
-    );
-    if (local) await startLocal(svc);
-    else await startGlobal(svc);
-  }
-}
-
-async function startGlobal(svc: Svc): Promise<void> {
-  const st = ctl.svcState(svc);
-  if (st.running) {
-    warn(`${prettyName(svc)} is already running globally (pid ${st.pid}).`);
-    info(`use  ${color.cyan(`edmund restart --${svc}`)}  to bounce it.`);
-    return;
-  }
-  if (st.loaded) {
-    info("launchd job loaded but not running — kickstarting.");
-    await ensureRadarOmegaForService(svc);
-    await preflight(svc);
-    const r = ctl.start(svc);
-    if (r.ok) ok("kickstarted.");
-    else fail(r.out);
-    return;
-  }
-  const strays = ctl.localPids(svc);
-  if (strays.length > 0) {
-    warn(`found ${strays.length} local instance(s) — killing before launchd install.`);
-    ctl.killLocalPids(svc);
-  }
-  await ensureRadarOmegaForService(svc);
-  await preflight(svc);
-  const r = ctl.install(svc);
-  if (r.ok) {
-    ok(`${prettyName(svc)} installed + started.`);
-    hr();
-    print(color.dim(r.out));
-  } else {
-    fail(r.out);
+    section(`start ${prettyName(svc)} ${color.yellow("[local]")}`);
+    await startLocal(svc);
   }
 }
 
@@ -93,14 +66,7 @@ async function startLocal(svc: Svc): Promise<void> {
       ? spawn("/bin/bash", [`${REPO}/scripts/launchd/run-fishing.sh`], { stdio: "inherit" })
       : spawn(
           "/opt/homebrew/bin/bun",
-          [
-            "run",
-            svc === "harness"
-              ? "src/main.ts"
-              : svc === "trading"
-                ? "integrations/trading/dashboard/main.ts"
-                : "dashboard/server/main.ts",
-          ],
+          ["run", svc === "harness" ? "src/main.ts" : "dashboard/server/main.ts"],
           { cwd: REPO, stdio: "inherit" },
         );
   await new Promise<void>((resolve) => {

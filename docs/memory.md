@@ -18,7 +18,6 @@ every design choice on this page.
 | Operating principles | A section inside each person or group file | Rides with the file | The consolidator only |
 | Domain notes | `persona/domains/<slug>.md` | Only through recall | The model through `remember_about_subject` |
 | Archives | `persona/people/archive/`, `persona/groups/archive/`, `persona/archive/SOUL.md` | Only through recall | The archiver |
-| Orchestrator overrides | `persona/orchestrators/<name>/` | Turns for that orchestrator | You |
 | Session transcripts | `persona/sessions/` | Resumed by the provider, not injected | Claude Code or Codex |
 
 The whole directory is plain markdown. You can open any file, read what the
@@ -120,7 +119,7 @@ conversation.
 Recall is a local search index over messages, persona files, archives,
 sandbox artifacts and skill descriptions.
 
-- **Store**: `data/recall.sqlite`. Vectors are stored as float32 blobs and
+- **Store**: `data/db/recall.sqlite`. Vectors are stored as float32 blobs and
   compared in process; a full text index gives a BM25 leg; the two are fused,
   deduplicated, diversified and boosted for recency.
 - **Embeddings**: the default provider runs `Xenova/bge-small-en-v1.5` in a

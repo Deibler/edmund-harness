@@ -41,6 +41,85 @@ async function seed(
   store.upsert(rows);
 }
 
+describe("a message that arrives while the index is still loading", () => {
+  // 2026-11-26: the first message after a restart searched at once, which
+  // finished the load in one block and held the daemon for 26.9 s.
+  async function loading() {
+    const dir = mkdtempSync(join(tmpdir(), "auto-recall-"));
+    const path = join(dir, "r.sqlite");
+    const provider = new HashEmbedProvider("h", 64);
+    const writer = new VectorStore(path);
+    const old = Date.now() - 30 * 86400000;
+    await seed(
+      writer,
+      provider,
+      Array.from({ length: 30 }, (_, i) => ({
+        ref: `msg:${i}`,
+        text: `the patio restaurant downtown, visit ${i}`,
+        ts: old + i,
+      })),
+    );
+    writer.close();
+    const store = new VectorStore(path, 0);
+    const cached = () => (store as unknown as { cache: Map<string, unknown> | null }).cache;
+    return {
+      store,
+      provider,
+      cached,
+      cleanup: () => rmSync(dir, { recursive: true, force: true }),
+    };
+  }
+  const ask = { chatGuid: "chatA", limit: 5, minScore: 0.05, excludeRecentMs: 24 * 3_600_000 };
+
+  test("waits for the load instead of finishing it in one block", async () => {
+    const { store, provider, cached, cleanup } = await loading();
+    try {
+      const warming = store.warmCache(4);
+      expect(cached()!.size).toBe(4);
+      const r = await autoRecall("which restaurant had the patio", provider, store, ask);
+      // It was the slices that filled the cache: the load was still running
+      // when the search began, and had finished by the time it returned.
+      expect(r.warming).toBeUndefined();
+      expect(r.recent.length).toBeGreaterThan(0);
+      expect(cached()!.size).toBe(30);
+      await warming;
+      // Every row came in by a slice. A search that finished the load itself
+      // would have read the rest in one block, and the slices found it done.
+      expect(store.lastWarm).toMatchObject({ source: "index", fetched: 30 });
+    } finally {
+      store.close();
+      cleanup();
+    }
+  });
+
+  test("goes without recall once the wait runs out, and says so", async () => {
+    const { store, provider, cached, cleanup } = await loading();
+    try {
+      const warming = store.warmCache(4);
+      const r = await autoRecall("which restaurant had the patio", provider, store, {
+        ...ask,
+        warmWaitMs: 0,
+      });
+      expect(r.warming).toBe(true);
+      expect(r.error).toBeUndefined();
+      expect(r.recent).toEqual([]);
+      // Nothing was loaded on its behalf.
+      expect(cached()!.size).toBeLessThan(30);
+      expect(recallLogSegment(r, 0, [])).toMatch(/^recall=WARMING \(\d+\+\d+ms\)$/);
+      await warming;
+      const later = await autoRecall("which restaurant had the patio", provider, store, {
+        ...ask,
+        warmWaitMs: 0,
+      });
+      expect(later.warming).toBeUndefined();
+      expect(later.recent.length).toBeGreaterThan(0);
+    } finally {
+      store.close();
+      cleanup();
+    }
+  });
+});
+
 describe("autoRecall", () => {
   test("returns top-N relevant older messages from this chat", async () => {
     const { store, cleanup } = tempStore();

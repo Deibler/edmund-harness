@@ -8,7 +8,6 @@ import { getGroupParticipants } from "../imessage/participants.ts";
 import { lookupReplyContext } from "../imessage/reply-lookup.ts";
 import type { InboundMessage, UnnamedWake } from "../imessage/types.ts";
 import { type JevQuestion, askJev } from "../jev/client.ts";
-import { allInvocationNames } from "../orchestrators/registry.ts";
 import { log } from "../util/log.ts";
 import { gateInbound, isAssistantMentioned } from "./allowlist.ts";
 
@@ -28,7 +27,7 @@ import { gateInbound, isAssistantMentioned } from "./allowlist.ts";
  */
 
 /** Bump when the questions, criteria or state shape change: scores shift with
- *  wording, and the measured rates in data/addressing/calibration-<version>.json
+ *  wording, and the measured rates in data/evals/addressing/calibration-<version>.json
  *  belong to one wording. */
 export const ADDRESS_QUESTIONS_VERSION = "2026-09-24.2";
 
@@ -136,11 +135,7 @@ export function nameLikeWord(text: string, names: string[]): string | null {
 }
 
 /** Unix ms of the assistant's last message in this chat before `beforeRowId`, or null. */
-export function lastAssistantMs(
-  chatDb: ChatDb,
-  chatGuid: string,
-  beforeRowId: number,
-): number | null {
+function lastAssistantMs(chatDb: ChatDb, chatGuid: string, beforeRowId: number): number | null {
   const row = chatDb
     .query<{ date_ns: number | null }>(
       `SELECT MAX(m.date) AS date_ns
@@ -154,7 +149,7 @@ export function lastAssistantMs(
 }
 
 /** How long after he asked a question an un-named message may be the answer. */
-export const QUESTION_WINDOW_MS = 60 * 60_000;
+const QUESTION_WINDOW_MS = 60 * 60_000;
 /** Messages by others after his question beyond which the thread has moved on. */
 const QUESTION_MAX_OTHERS = 3;
 
@@ -165,7 +160,7 @@ const QUESTION_MAX_OTHERS = 3;
  * missed when they came more than ten minutes later, or when "wants a reply"
  * scored just under the bar, though they were said to him.
  */
-export function openAssistantQuestion(
+function openAssistantQuestion(
   chatDb: ChatDb,
   chatGuid: string,
   beforeRowId: number,
@@ -255,7 +250,7 @@ export function lastEngagedRow(
   beforeRowId: number,
   config: Config,
 ): number {
-  const names = allInvocationNames(config);
+  const names = config.identity.names;
   const rows = chatDb
     .query<{
       row_id: number;
@@ -322,7 +317,12 @@ export function measuredRate(
 
 /** The measured table for the current wording, or null when there is none. */
 export function loadCalibration(dataDir: string): Calibration | null {
-  const path = join(dataDir, "addressing", `calibration-${ADDRESS_QUESTIONS_VERSION}.json`);
+  const path = join(
+    dataDir,
+    "evals",
+    "addressing",
+    `calibration-${ADDRESS_QUESTIONS_VERSION}.json`,
+  );
   if (!existsSync(path)) return null;
   try {
     const f = JSON.parse(readFileSync(path, "utf8")) as { version?: string; rates?: RateBand[] };
@@ -447,7 +447,7 @@ export type AddressCheckerOptions = {
 
 /**
  * Runs the check off the inbound path: the watcher has already moved on when
- * the answer arrives. Every decision is appended to data/addressing.jsonl
+ * the answer arrives. Every decision is appended to data/state/addressing.jsonl
  * (row id, scores, question version — never the text, which chat.db holds) so
  * thresholds can be recalibrated against what people did next.
  */
@@ -566,7 +566,7 @@ export class AddressChecker {
   private loggedWakes(chat: string): { row: number; rate: number }[] {
     if (!this.wakes) {
       this.wakes = new Map();
-      const path = join(this.o.config.paths.data_dir, "addressing.jsonl");
+      const path = join(this.o.config.paths.data_dir, "state", "addressing.jsonl");
       if (existsSync(path)) {
         for (const line of readFileSync(path, "utf8").split("\n")) {
           if (!line.trim()) continue;
@@ -704,7 +704,7 @@ export class AddressChecker {
       ...(d.error ? { err: d.error } : {}),
     });
     try {
-      const path = join(this.o.config.paths.data_dir, "addressing.jsonl");
+      const path = join(this.o.config.paths.data_dir, "state", "addressing.jsonl");
       mkdirSync(dirname(path), { recursive: true });
       appendFileSync(
         path,

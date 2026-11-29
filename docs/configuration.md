@@ -23,7 +23,7 @@ example's history), each section with a one-line note:
    `[group_addressing]`, `[people_maintainer]`, guest access and campaigns,
    `[computer_use]`, `[imessage_actions]`, `[mcp_servers]`.
 2. **Features and services**: integrations, the printer, kitchen, shelf,
-   mirror, SMS, trading, the dashboard, generation providers and credits.
+   mirror, SMS, the dashboard, generation providers and credits.
 3. **People and access**: owner, own handles, names, contacts, alerts,
    `[security]`, allowlists, outbound.
 4. **Secrets**: `[keys]`.
@@ -70,7 +70,7 @@ visible in the file rather than implied by an empty list.
 
 Groups are always the contact tier under `contact`, because the sender of a
 group message is not known inside tool processes. The operator's own
-surfaces (mirror, trading, sub-agents) are always the operator tier.
+surfaces (mirror, sub-agents) are always the operator tier.
 
 ### `[identity]`
 
@@ -88,19 +88,6 @@ surfaces (mirror, trading, sub-agents) are always the operator tier.
 
 Repeatable. `name` (optional) and `handles` (at least one). Merges a person's
 phone and email into a single session.
-
-### `[[orchestrators]]`
-
-Repeatable. Extra named personas with their own session namespace and persona
-overrides under `persona/orchestrators/<key>/`.
-
-| Key | Meaning |
-|---|---|
-| `key` | Slug up to 32 chars, not one of the reserved names |
-| `name` | Display name |
-| `invocations` | Names that address it; globally unique |
-| `role` | `secondary` (default) or `primary`; at most one primary |
-| `model` | Override, or empty to inherit `[claude].model` |
 
 ### `[guest_access]` and `[[guest_campaigns]]`
 
@@ -134,7 +121,7 @@ per server: `[mcp_servers.<name>]`.
 | `tiers` | `["operator"]` | Which sessions get it. Add `"contact"` to reach allowlisted people who are not the operator |
 
 Guests never get these servers. A name the harness uses itself
-(`edmund-harness`, `radaromega`, `computer`, `chrome-devtools`, `robinhood`,
+(`edmund-harness`, `radaromega`, `computer`, `chrome-devtools`,
 `ghost`, and Claude Code's reserved `computer-use`) is refused with a warning.
 Tokens belong in `config.toml`, never the example file. The generated
 `data/mcp*.json` files that carry them are written with mode 0600. Changes
@@ -148,7 +135,7 @@ each default are in [group-addressing.md](group-addressing.md).
 
 | Key | Default | Meaning |
 |---|---|---|
-| `mode` | `"off"` | `"off"`, `"shadow"` (record decisions in `data/addressing.jsonl`, wake nobody) or `"on"` |
+| `mode` | `"off"` | `"off"`, `"shadow"` (record decisions in `data/state/addressing.jsonl`, wake nobody) or `"on"` |
 | `model` | `"typesafe/jev-1.13"` | The decision model, through OpenRouter (`[keys].openrouter`) |
 | `window_minutes` | `10` | A message this soon after he spoke is a candidate |
 | `reply_threshold` | `0.7` | Wake when "wants a reply" reaches this |
@@ -222,7 +209,6 @@ Codex only overrides. Each falls back to `[claude]` except
 | `session_idle_hours` | `72` | Idle longer than this is a cold start |
 | `transcribe_inbound_audio` | `true` | Speech to text on voice memos |
 | `auto_typing` | `true` | Typing indicator while the model works |
-| `auto_typing_seconds` | `30` | Refresh interval, 5 to 120 |
 | `thread_break_minutes` | `30` | Gap that segments history |
 | `topic_shift_minutes` | `5` | Gap that marks a topic shift |
 | `history_max_per_segment` | `30` | Rows per segment |
@@ -267,7 +253,8 @@ Which rich actions the model may use. On by default: `effects`,
 | Key | Default | Meaning |
 |---|---|---|
 | `chat_db` | `~/Library/Messages/chat.db` | The message store |
-| `data_dir` | `./data` | Everything the runtime writes. Relative to the repo; the CLI pins the working directory |
+| `data_dir` | `./data` | State: databases, generated configs, secrets and each feature's files. Relative to the repo; the CLI pins the working directory |
+| `logs_dir` | `./logs` | Every log: the operational log, the channels, and what launchd captures |
 
 ### `[resources]`
 
@@ -278,6 +265,29 @@ Which rich actions the model may use. On by default: `effects`,
 | `sample_seconds` | `15` | Sampling interval |
 | `sustained_samples` | `3` | Samples over a limit before acting |
 | `restart_on_hard_limit` | `true` | SIGTERM self at the hard limit |
+
+### `[watch]`
+
+The security watch: what it does and how to answer it is in [watch.md](watch.md).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `mode` | `"observe"` | `off`, `observe` (record, judge, alert; stop nothing) or `enforce` (hold what cannot be undone, refuse and contain what is judged serious) |
+| `judge_model` | `"claude-haiku-5-5"` | The model that reviews a tripped call |
+| `hold_seconds` | `6` | How long a held call waits for a verdict before it is let through, flagged |
+| `max_share_days` | `30` | A share expires within this unless the operator allowed that folder longer |
+
+### `[logs]`
+
+Where the files are and what each channel holds is in [operations](operations.md#logs).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `retention_days` | `30` | Days a channel file or a rotated day of `daemon.log` is kept |
+| `compress_after_days` | `2` | Days a file stays plain text before it is gzipped |
+| `max_total_mb` | `2048` | Cap on `logs/` (the archive excluded); oldest days go first |
+| `capture_max_mb` | `20` | A log launchd or a tunnel appends to is archived and emptied past this size |
+| `resource_sample_seconds` | `60` | How often memory, CPU, GPU, disk and the process tree are recorded; `0` turns it off |
 
 ## Memory
 
@@ -292,7 +302,7 @@ Which rich actions the model may use. On by default: `effects`,
 | `ollama_endpoint` | `http://127.0.0.1:11434` | For the Ollama provider |
 | `batch_size` | `128` | Rows embedded per batch |
 | `chunk_size` | `2000` | Characters per chunk |
-| `index_db` | `recall.sqlite` | File under `data_dir` |
+| `index_db` | `recall.sqlite` | File under `data_dir/db` |
 | `max_chars`, `min_chars` | `4000`, `8` | Row length bounds |
 | `backfill_days` | `365` | How far back to index at first boot |
 | `backfill_on_boot` | `true` | |
@@ -379,7 +389,7 @@ Which rich actions the model may use. On by default: `effects`,
 | Key | Default | Meaning |
 |---|---|---|
 | `enabled` | `true` | Allow publishing self skills to other conversations |
-| `consent_db` | `skill-consent.json` | Under `data_dir` |
+| `consent_db` | `skill-consent.json` | Under `data_dir/state` |
 
 ### `[skills_marketplace]`
 
@@ -466,9 +476,6 @@ Off by default. See [generation-credits.md](generation-credits.md).
 
 | Key | Default | Meaning |
 |---|---|---|
-| `image_provider` | `openai` | `openai` or `gemini` for the legacy image path |
-| `image_model` | `gpt-image-1` | |
-| `tts_voice` | `nova` | |
 | `stt_model` | `whisper-1` | |
 
 ## Channels and surfaces
@@ -502,7 +509,7 @@ See [sms-channel.md](sms-channel.md).
 | `pin_hash` | `""` | Empty refuses every login; set it with `edmund dashboard --pin` |
 | `session_days` | `30` | Cookie lifetime |
 | `external_url` | `""` | Public base for portal links; overrides the tunnel file and LAN address |
-| `public_port` | `4749` | Loopback listener that serves only portal, payment and annotation routes |
+| `public_port` | `4749` | Loopback listener that serves only portal and payment routes |
 
 ### `[instant_share]`
 
@@ -538,7 +545,6 @@ See [sms-channel.md](sms-channel.md).
 | `[radaromega]` | radaromega | `enabled` (example `false`), `package_path`, `cdp_port` 9222, `refresh_hours` 6 |
 | `[fishing]` | fishing | `enabled` false, `api_url` |
 | `[mirror]` | mirror | `enabled` false, host, port 8789, `token` required when enabled, speech settings, `session_key` |
-| `[trading]` | trading | `enabled` false, `handles` empty means nobody, risk limits, broker endpoint, `allow_model_supplied_risk_inputs` false. Real money |
 | `[kitchen]` | kitchen | `enabled` true, `dir`, `price_max_age_days` 21. The shipped default `dir` is an absolute path from the author's machine; set your own |
 | `[printer]` | printer | `enabled` false, `host`, `access_code` (LAN password, never in tracked files), `serial`, `approvers` (default: operator handles), `plate`, `timelapse`, `slicer_path`, `page_origin` (default `[shelf]` origin), `approval_ttl_hours` 12, `auto_progress` [25, 50, 75]. See integrations/printer/README.md |
 
@@ -577,12 +583,14 @@ transcript. A hosted video model is used only when `analyze_video` names one.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `origin` | `""` | Public URL of the kitchen host's named tunnel. Files are served at `<origin>/shelf/<token>/`. Empty = no shelf |
+| `origin` | `""` | The public name for everything the assistant hands people that is not a kitchen page: shelf files at `<origin>/shelf/<token>/`, the pages it builds, and whatever is mounted on the public router. Empty = no shelf. It may be the kitchen's name (`[kitchen] site_origin`), or a second one; see below |
+
+With two names, each serves only its own: the kitchen's name serves household recipe and inventory pages, and this one serves the rest. A person who opens an old link at the kitchen's name is redirected; a program (a webhook, a link preview) is answered where it asked. The second name can be the portal's (`[dashboard] external_url`): the portal's listener hands the public router any request for a shelf link, a built page or a mount, so no extra tunnel route is needed.
 
 ### The Claude CLI
 
 Not pinned on purpose: `claude update` reaches Edmund underneath. On boot and
 every 30 minutes the daemon reads `claude --version`; a version it has not
 checked gets a canary through a one-shot and a stream-json worker turn, and a
-failure alerts the operator. The last result is in `data/cli-version.json`.
+failure alerts the operator. The last result is in `data/state/cli-version.json`.
 

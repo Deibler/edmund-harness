@@ -1,21 +1,21 @@
 import { existsSync, unlinkSync } from "node:fs";
 import { basename, resolve } from "node:path";
-import { anyVoiceLive } from "../calls/binding.ts";
 import {
   POST_COMPACT_THREAD_CHARS,
   type ThreadDeps,
   recentThreadWindow,
 } from "../channels/history.ts";
-import { GROUPS_DIR, PEOPLE_DIR, PERSONA_DIR } from "../claude/persona.ts";
 import type { Config } from "../config/config.ts";
 import type { ChatDb } from "../imessage/db.ts";
 import { unavailableIntegrationSkills } from "../integrations/host.ts";
 import { autoRecall } from "../memory/auto-recall.ts";
 import { type EmbedProvider, makeProvider } from "../memory/embed-provider.ts";
 import { Indexer } from "../memory/indexer.ts";
+import { recallSnapshotPath } from "../memory/vector-snapshot.ts";
 import { VectorStore } from "../memory/vector-store.ts";
-import { textVisibleTo, viewerForSession } from "../orchestrators/visibility.ts";
+import { GROUPS_DIR, PEOPLE_DIR, PERSONA_DIR } from "../model/persona.ts";
 import { sandboxDir } from "../persona/sandbox.ts";
+import { anyVoiceLive } from "../sessions/call-binding.ts";
 import type { ContactBook } from "../sessions/contacts.ts";
 import type { SessionKey } from "../sessions/key.ts";
 import { chatGuidsForSession } from "../sessions/session-scope.ts";
@@ -94,20 +94,49 @@ export function wireRecall(args: {
 
   if (config.memory_recall.enabled && config.memory_recall.provider !== "none") {
     // The daemon is the one process that repairs the FTS shadow; every MCP
-    // server and background job opens the same file read-mostly.
+    // server and background job opens the same file read-mostly. The check
+    // that decides whether to runs in a process of its own once the store is
+    // open (below), not here: it reads for 3.7 s, and this is the boot.
     //
     // The daemon keeps its search cache (idle 0: never evicted). With the
     // default 10-minute eviction, the first turn after a quiet spell reloaded
     // the whole index synchronously: 19% of turns over 14 days (265 of 1,362)
     // waited over 5 s, every other chat waiting with them. The idle eviction
     // is for the per-session MCP servers, which each hold their own copy.
-    store = new VectorStore(`${config.paths.data_dir}/${config.memory_recall.index_db}`, 0, {
-      repair: true,
-    });
-    // Loaded in slices at boot, so no turn pays for the load in one block.
+    //
+    // It also keeps the cache on disk between runs (memory/vector-snapshot.ts)
+    // and is the one process that writes that file; a session's search tool
+    // reads it.
+    store = new VectorStore(
+      resolve(config.paths.data_dir, "db", config.memory_recall.index_db),
+      0,
+      { snapshot: { path: recallSnapshotPath(config.paths.data_dir), write: true } },
+    );
+    const checking = store;
+    setTimeout(() => {
+      checking
+        .repairShadowOffThread()
+        .then(({ drift, checkMs }) =>
+          console.log(
+            `[recall] FTS shadow checked off the thread result=${drift ? "rebuilt" : "sound"} check_ms=${checkMs}`,
+          ),
+        )
+        .catch((err) => console.warn("[recall] FTS shadow check failed", err));
+    }, 0);
+    // Loaded at boot without holding the thread, so no turn pays for the load
+    // in one block. A turn that arrives meanwhile waits for it (autoRecall).
     const warming = store;
     setTimeout(() => {
-      warming.warmCache().catch((err) => console.warn("[recall] cache warm-up failed", err));
+      warming
+        .warmCache()
+        .then(() => {
+          const warm = warming.lastWarm;
+          if (!warm) return;
+          console.log(
+            `[recall] search cache ready rows=${warm.rows} from=${warm.source} fetched=${warm.fetched} dropped=${warm.dropped} ms=${warm.ms}${warm.snapshotSkipped ? ` snapshot_skipped="${warm.snapshotSkipped}"` : ""}`,
+          );
+        })
+        .catch((err) => console.warn("[recall] cache warm-up failed", err));
     }, 0);
     provider = makeProvider({
       provider: config.memory_recall.provider,
@@ -166,7 +195,7 @@ export function wireRecall(args: {
       PERSONA_DIR,
     );
     const adaptiveThreshold = config.memory_recall.adaptive_retick_threshold;
-    const kickPath = resolve(config.paths.data_dir, "recall-reindex.kick");
+    const kickPath = resolve(config.paths.data_dir, "run", "recall-reindex.kick");
     let lastCoverageLogAt = 0;
     const runTick = async () => {
       try {
@@ -253,7 +282,11 @@ export function wireRecall(args: {
     const out = new Set(unavailableIntegrationSkills(config));
     if (!sessionKey) return out;
     try {
-      const dbPath = resolve(config.paths.data_dir, config.skills_marketplace.installed_db);
+      const dbPath = resolve(
+        config.paths.data_dir,
+        "state",
+        config.skills_marketplace.installed_db,
+      );
       for (const [name, record] of Object.entries(readDb(dbPath).skills)) {
         if (!skillVisibleTo(record, sessionKey)) out.add(name);
       }
@@ -283,7 +316,7 @@ export function wireRecall(args: {
               sessionKey,
               chatGuid,
               lastCompactAtMs,
-              { config, chatDb, contacts, state },
+              { config, chatDb, contacts },
               shownSinceMs,
             )
           : shownSinceMs;
@@ -342,20 +375,6 @@ export function wireRecall(args: {
               surfaced.refs.delete(ref);
             }
           }
-        }
-        // Per-orchestrator visibility: recall snippets are bare text (no
-        // rowId), so apply the conservative text-level check — a snippet
-        // naming a secondary never reaches another orchestrator's envelope.
-        if (config.orchestrators.length > 0) {
-          const viewer = sessionKey ? viewerForSession(sessionKey) : "main";
-          const visible = (line: string) => textVisibleTo(line, viewer, config);
-          return {
-            ...result,
-            senderInChatLines: result.senderInChatLines.filter(visible),
-            recentLines: result.recentLines.filter(visible),
-            deepLines: result.deepLines.filter(visible),
-            timeScopedLines: result.timeScopedLines.filter(visible),
-          };
         }
         return result;
       }

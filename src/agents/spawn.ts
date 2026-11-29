@@ -2,10 +2,9 @@ import { spawn } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { directClaudeEnv } from "../claude/direct-env.ts";
 import { CronStore } from "../cron/store.ts";
 import { settleIdeationBuild } from "../ideation/settle.ts";
-import { isTradingSession } from "../sessions/key.ts";
+import { directClaudeEnv } from "../model/direct-env.ts";
 import { genId } from "../util/ids.ts";
 import { consumeFollowOnMarker, teamSharedDirFor } from "./follow-on.ts";
 import {
@@ -107,14 +106,12 @@ function launchAgent(
     AGENT_RESULT: agent.resultPath,
     AGENT_LOG: agent.logPath,
     EDMUND_DATA_DIR: resolve(dataDir),
+    // The runner logs beside the daemon (log-sink.ts).
+    ...(process.env.EDMUND_LOGS_DIR ? { EDMUND_LOGS_DIR: process.env.EDMUND_LOGS_DIR } : {}),
   };
   if (teamSharedDir) env.AGENT_TEAM_SHARED = teamSharedDir;
   if (agent.role) env.AGENT_ROLE = agent.role;
   if (agent.teamId) env.AGENT_TEAM_ID = agent.teamId;
-  // Trading sub-agents get the trading MCP loadout (Robinhood read tools for
-  // research) and a research-only preamble — they never place orders.
-  const trading = isTradingSession(agent.parentSessionKey);
-  if (trading) env.EDMUND_TRADING = "1";
 
   const child = spawn("bun", [RUNNER_SCRIPT], {
     env,
@@ -126,10 +123,14 @@ function launchAgent(
     console.error(`[agents] spawn error for ${agent.id}: ${err.message}`);
     markFailedAndNotify(store, dataDir, agent.id, `spawn error: ${err.message}`, launchEnv);
   });
+  // Which start of the run this is. A run whose runner was killed can be
+  // taken back to `pending` by a resume before this process hears of the
+  // death: that row is waiting for a later runner, not for this one.
+  const launchOf = agent.resumeCount;
   child.on("exit", (code, signal) => {
     if (code === null && signal) {
       const current = store.get(agent.id);
-      if (current && current.status === "pending") {
+      if (current && current.status === "pending" && current.resumeCount === launchOf) {
         console.error(`[agents] child for ${agent.id} died via signal=${signal} before starting`);
         markFailedAndNotify(
           store,
@@ -144,6 +145,36 @@ function launchAgent(
   child.unref();
 
   console.log(`[agents] spawned ${agent.id} pid=${child.pid} task="${agent.task.slice(0, 80)}"`);
+}
+
+/**
+ * Start a runner again for a run that was cut off (agents/resume.ts). The
+ * row was taken back to `pending` by `claimResume`; the runner claims it as a
+ * new one does. With the CLI's id for the conversation the runner continues
+ * it; without one it begins the task again and says so.
+ */
+export function relaunchAgent(
+  store: AgentStore,
+  dataDir: string,
+  agent: Agent,
+  launchEnv: LaunchEnvFor = ownEnv,
+  cliSessionId: string | null = agent.cliSessionId,
+): void {
+  // <parent sandbox>/agents/<id>: see reserveAgent.
+  const parentSandbox = dirname(dirname(agent.sandboxPath));
+  const env: Record<string, string> = {
+    ...launchEnv(agent.parentSessionKey, parentSandbox),
+    AGENT_RESUMED: "1",
+  };
+  if (cliSessionId) env.AGENT_RESUME_SESSION = cliSessionId;
+  launchAgent(
+    store,
+    dataDir,
+    agent,
+    env,
+    launchEnv,
+    agent.teamId ? teamSharedDirFor(agent.sandboxPath, agent.teamId) : undefined,
+  );
 }
 
 export type TeamMember = { role: string; task: string };
@@ -369,4 +400,4 @@ export function configuredAgentModel(
   return env.EDMUND_AGENT_MODEL ?? DEFAULT_AGENT_MODEL;
 }
 
-export const DEFAULT_AGENT_MODEL = "claude-sonnet-5";
+const DEFAULT_AGENT_MODEL = "claude-sonnet-5";

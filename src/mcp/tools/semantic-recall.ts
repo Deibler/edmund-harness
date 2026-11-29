@@ -14,6 +14,7 @@
 import { resolve } from "node:path";
 import { z } from "zod";
 import { type EmbedProvider, embedQuery, makeProvider } from "../../memory/embed-provider.ts";
+import { recallSnapshotPath } from "../../memory/vector-snapshot.ts";
 import { type SearchScope, VectorStore, normalize } from "../../memory/vector-store.ts";
 import type { SessionTier } from "../../security/policy.ts";
 import type { ToolContext } from "../context.ts";
@@ -118,7 +119,10 @@ export function semanticRecallTools(ctx: ToolContext): ToolDef[] {
   };
   const getStore = (): VectorStore => {
     if (!storeSingleton) {
-      storeSingleton = new VectorStore(resolve(ctx.dataDir, cfg.index_db));
+      // Reads the daemon's snapshot of the cache, never writes it.
+      storeSingleton = new VectorStore(resolve(ctx.dataDir, "db", cfg.index_db), undefined, {
+        snapshot: { path: recallSnapshotPath(ctx.dataDir) },
+      });
     }
     return storeSingleton;
   };
@@ -142,6 +146,11 @@ export function semanticRecallTools(ctx: ToolContext): ToolDef[] {
         }
 
         const store = getStore();
+        // This process holds its own copy of the cache and drops it when
+        // idle, so most searches find it cold: 7 of 8 calls in three days
+        // took over 5 s, 24 s on average (2026-11-26), each loading the whole
+        // index. Loaded here first, from the snapshot when there is one.
+        await store.warmCache();
         const hits = store.search(qvec, {
           scope,
           queryText: args.query,

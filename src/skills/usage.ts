@@ -37,8 +37,8 @@ export type UsageSummary = {
   last_ms: number;
 };
 
-export function usageLogPath(dataDir: string): string {
-  return join(dataDir, "skill-usage.jsonl");
+function usageLogPath(dataDir: string): string {
+  return join(dataDir, "state", "skill-usage.jsonl");
 }
 
 /**

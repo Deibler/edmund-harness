@@ -14,6 +14,47 @@ const JobScheduleSchema: z.ZodType<JobSchedule> = z.union([
   z.object({ kind: z.literal("cron"), expr: z.string(), tz: z.string().optional() }),
 ]);
 
+/**
+ * A fire the scheduler has handed on and has not yet seen end.
+ *
+ * A job is marked fired before its turn runs, so that a daemon that dies
+ * mid-turn does not fire it again at every start. That alone lost the fire:
+ * the wake-up was neither due nor done, and nothing repeated it (1 of 2,099
+ * fires over the 25 days to 2026-11-29). This is the record that lets the
+ * next start see it (scheduler/replay.ts).
+ */
+export type FireInFlight = {
+  fireId: string;
+  /** The job as it was when it fired: a recurring job's row has moved on since. */
+  job: CronJob;
+  firedMs: number;
+  /** Times it has been launched again after a restart. */
+  replays: number;
+  /** Its turn had begun: the model had been handed the event. */
+  began: boolean;
+  /** Its turn ran to its end: only delivery and bookkeeping were left. */
+  ran: boolean;
+};
+
+/** One firing of one job. A recurring job has one per occurrence. */
+export function fireIdOf(job: Pick<CronJob, "id" | "nextFireMs">): string {
+  return `${job.id}@${job.nextFireMs}`;
+}
+
+const FiredJobSchema = z.object({
+  id: z.string(),
+  sessionKey: z.string(),
+  systemEvent: z.string(),
+  schedule: JobScheduleSchema,
+  nextFireMs: z.number(),
+  createdAt: z.number(),
+  lastFiredMs: z.number().nullable(),
+  status: z.enum(["active", "done", "canceled", "paused"]),
+  gracePeriodMs: z.number().nullable(),
+  attachImages: z.array(z.string()).nullable(),
+  harnessWritten: z.boolean(),
+});
+
 function parseJobSchedule(raw: string): JobSchedule | null {
   try {
     return JobScheduleSchema.parse(JSON.parse(raw));
@@ -27,7 +68,7 @@ export class CronStore {
 
   constructor(dataDir: string) {
     mkdirSync(dataDir, { recursive: true });
-    this.db = openDb(join(dataDir, "cron.db"));
+    this.db = openDb(join(dataDir, "db", "cron.db"));
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS jobs (
         id TEXT PRIMARY KEY,
@@ -63,7 +104,7 @@ export class CronStore {
       // Column already exists.
     }
     // When each scheduled fire ran, so the next fire can look up in chat.db
-    // what it sent and whether anyone answered (see cron/reception.ts).
+    // what it sent and whether anyone answered (see scheduler/reception.ts).
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS job_fires (
         job_id TEXT NOT NULL,
@@ -72,6 +113,17 @@ export class CronStore {
         ended_ms INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS job_fires_job_idx ON job_fires(job_id, started_ms);
+    `);
+    // Fires handed on and not yet seen to end (FireInFlight).
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS fires_in_flight (
+        fire_id TEXT PRIMARY KEY,
+        job_json TEXT NOT NULL,
+        fired_ms INTEGER NOT NULL,
+        replays INTEGER NOT NULL DEFAULT 0,
+        began INTEGER NOT NULL DEFAULT 0,
+        ran INTEGER NOT NULL DEFAULT 0
+      );
     `);
   }
 
@@ -421,6 +473,86 @@ export class CronStore {
       .query("UPDATE jobs SET last_fired_ms = ?, next_fire_ms = ?, status = ? WHERE id = ?")
       .run(firedAtMs, next, status, job.id);
     return { ...job, lastFiredMs: firedAtMs, nextFireMs: next, status };
+  }
+
+  /**
+   * Mark a job fired and record the fire as in flight, in one step: a daemon
+   * that dies between the two would otherwise leave a job that is neither
+   * due nor known to be unfinished.
+   */
+  claimFire(job: CronJob, firedAtMs: number): CronJob {
+    return this.db
+      .transaction((): CronJob => {
+        const fired = this.markFired(job, firedAtMs);
+        this.db
+          .query(
+            "INSERT OR REPLACE INTO fires_in_flight (fire_id, job_json, fired_ms) VALUES (?, ?, ?)",
+          )
+          .run(fireIdOf(job), JSON.stringify(job), firedAtMs);
+        return fired;
+      })
+      .immediate();
+  }
+
+  /** The fire has ended, however it ended. */
+  endFire(fireId: string): void {
+    this.db.query("DELETE FROM fires_in_flight WHERE fire_id = ?").run(fireId);
+  }
+
+  /** The fire's turn is about to be handed to the model. */
+  fireBegan(fireId: string): void {
+    this.db.query("UPDATE fires_in_flight SET began = 1 WHERE fire_id = ?").run(fireId);
+  }
+
+  /** The fire's turn ran to its end. */
+  fireRan(fireId: string): void {
+    this.db.query("UPDATE fires_in_flight SET ran = 1 WHERE fire_id = ?").run(fireId);
+  }
+
+  /** The fire is being launched again after a restart. */
+  countReplay(fireId: string): void {
+    this.db.query("UPDATE fires_in_flight SET replays = replays + 1 WHERE fire_id = ?").run(fireId);
+  }
+
+  /**
+   * Every fire handed on and not seen to end, oldest first. Read before the
+   * scheduler starts, each one is a fire the last daemon left unfinished. A
+   * row that cannot be read is removed: it can never be launched.
+   */
+  firesInFlight(): FireInFlight[] {
+    const rows = this.db
+      .query<
+        {
+          fire_id: string;
+          job_json: string;
+          fired_ms: number;
+          replays: number;
+          began: number;
+          ran: number;
+        },
+        []
+      >("SELECT * FROM fires_in_flight ORDER BY fired_ms, fire_id")
+      .all();
+    const fires: FireInFlight[] = [];
+    for (const row of rows) {
+      let job: CronJob;
+      try {
+        job = FiredJobSchema.parse(JSON.parse(row.job_json));
+      } catch {
+        console.error(`[cron] a fire in flight could not be read and is dropped: ${row.fire_id}`);
+        this.endFire(row.fire_id);
+        continue;
+      }
+      fires.push({
+        fireId: row.fire_id,
+        job,
+        firedMs: row.fired_ms,
+        replays: row.replays,
+        began: row.began === 1,
+        ran: row.ran === 1,
+      });
+    }
+    return fires;
   }
 
   close(): void {

@@ -31,7 +31,7 @@ const sandboxPath = must("BG_SANDBOX_PATH");
 const dataDir = must("EDMUND_DATA_DIR");
 const configPath = must("EDMUND_CONFIG_PATH");
 
-installLogSinkFromEnv(`bg[${jobId}] `);
+installLogSinkFromEnv(`bg[${jobId}] `, { session: `bg:${jobId}` });
 log.info("bg", "runner starting", { id: jobId, tool: toolName });
 
 const bgStore = new BgJobStore(dataDir);
@@ -75,7 +75,7 @@ function fireWakeUp(status: "done" | "failed", summary: string, resultPath?: str
     // dignified...") instead of calling send_attachment. The user got
     // a caption with no image. The model has no need to see the file
     // it just generated; the path in the envelope plus the MANDATORY
-    // instruction above is enough to route it. Annotate/edit flows that
+    // instruction above is enough to route it. Edit flows that
     // genuinely need vision pass attachImages through their own paths.
     const attachImages = undefined;
     crons.create({

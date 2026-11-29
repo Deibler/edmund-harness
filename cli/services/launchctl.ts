@@ -3,17 +3,20 @@
  * launchctl's output format.
  */
 
-import { spawnSync } from "node:child_process";
-import {
-  DASHBOARD_LABEL,
-  FISHING_LABEL,
-  HARNESS_LABEL,
-  REPO,
-  SERVICE_SH,
-  TRADING_LABEL,
-} from "./paths.ts";
+import { spawn, spawnSync } from "node:child_process";
+import { closeSync, existsSync, openSync, readFileSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { DASHBOARD_LABEL, FISHING_LABEL, HARNESS_LABEL, REPO, SERVICE_SH } from "./paths.ts";
 
-export type Svc = "harness" | "dashboard" | "trading" | "fishing";
+export type Svc = "harness" | "dashboard" | "fishing";
+
+/**
+ * What start, stop and restart act on: the three services, and the kitchen
+ * host (kitchen sites and the shelf, behind the one named tunnel) on a machine
+ * where it is installed.
+ */
+export type Unit = Svc | "kitchen-host";
 
 export type SvcState = {
   label: string;
@@ -23,29 +26,31 @@ export type SvcState = {
   lastExit: number | null;
 };
 
-function labelFor(svc: Svc): string {
-  if (svc === "harness") return HARNESS_LABEL;
-  if (svc === "trading") return TRADING_LABEL;
-  if (svc === "fishing") return FISHING_LABEL;
+const KITCHEN_HOST_LABEL = "com.edmund-harness.kitchen-host";
+
+function labelFor(unit: Unit): string {
+  if (unit === "harness") return HARNESS_LABEL;
+  if (unit === "fishing") return FISHING_LABEL;
+  if (unit === "kitchen-host") return KITCHEN_HOST_LABEL;
   return DASHBOARD_LABEL;
 }
 
 /**
  * service.sh argv prefix for a service's op. The harness is the bare verb
- * (`install`); dashboard and trading are namespaced (`dashboard install`,
- * `trading install`).
+ * (`install`); the dashboard is namespaced (`dashboard install`).
  */
-function svcArgs(svc: Svc, op: string): string[] {
-  return svc === "harness" ? [op] : [svc, op];
+function svcArgs(unit: Unit, op: string): string[] {
+  return unit === "harness" ? [op] : [unit, op];
 }
 
+let uid: string | null = null;
 function domain(): string {
-  const uid = spawnSync("id", ["-u"]).stdout.toString().trim();
+  uid ??= String(process.getuid?.() ?? spawnSync("id", ["-u"]).stdout.toString().trim());
   return `gui/${uid}`;
 }
 
-export function svcState(svc: Svc): SvcState {
-  const label = labelFor(svc);
+export function svcState(unit: Unit): SvcState {
+  const label = labelFor(unit);
   const r = spawnSync("launchctl", ["print", `${domain()}/${label}`], { encoding: "utf8" });
   if (r.status !== 0) {
     return { label, loaded: false, running: false, pid: null, lastExit: null };
@@ -63,15 +68,19 @@ export function svcState(svc: Svc): SvcState {
   };
 }
 
+/** True when the unit's plist is in ~/Library/LaunchAgents: launchd loads it
+ *  at login, and `start` can load it now. */
+export function installed(unit: Unit): boolean {
+  return existsSync(join(homedir(), "Library", "LaunchAgents", `${labelFor(unit)}.plist`));
+}
+
 export function localPids(svc: Svc): number[] {
   const pattern =
     svc === "harness"
       ? "bun run.*src/main.ts"
-      : svc === "trading"
-        ? "bun.*integrations/trading/dashboard/main.ts"
-        : svc === "fishing"
-          ? "fishctl serve"
-          : "bun.*dashboard/server/main.ts";
+      : svc === "fishing"
+        ? "fishctl serve"
+        : "bun.*dashboard/server/main.ts";
   const r = spawnSync("pgrep", ["-f", pattern], { encoding: "utf8" });
   if (r.status !== 0) return [];
   return r.stdout
@@ -81,11 +90,17 @@ export function localPids(svc: Svc): number[] {
     .filter((n) => Number.isFinite(n));
 }
 
-function runService(...args: string[]): { ok: boolean; out: string } {
+export type ServiceResult = { ok: boolean; out: string };
+
+/** An unload waits up to 30 s for a job that will not go (service.sh). A
+ *  shorter limit here reported a slow stop as a failed one. */
+const SERVICE_TIMEOUT_MS = 45_000;
+
+function runService(...args: string[]): ServiceResult {
   const r = spawnSync("/bin/bash", [SERVICE_SH, ...args], {
     cwd: REPO,
     encoding: "utf8",
-    timeout: 20_000,
+    timeout: SERVICE_TIMEOUT_MS,
   });
   return {
     ok: r.status === 0,
@@ -93,35 +108,61 @@ function runService(...args: string[]): { ok: boolean; out: string } {
   };
 }
 
-export function install(svc: Svc): { ok: boolean; out: string } {
-  const r = runService(...svcArgs(svc, "install"));
-  // service.sh ends with a status grep that can exit nonzero when grep has
-  // no matches (transient state right after kickstart). Trust launchctl
-  // print over the shell exit code so we don't report a successful install
-  // as a failure.
-  const st = svcState(svc);
-  if (st.loaded) return { ok: true, out: r.out };
-  return r;
+/**
+ * Run one service.sh operation without holding this process, in a session of
+ * its own. A restart unloads the job and loads it again, and whatever ends
+ * this command in between (Ctrl-C, a closed terminal, the daemon stopping the
+ * tool call that ran it) must not leave the job unloaded. Its output goes to
+ * a file, not a pipe: a pipe closes with this process, and the next line the
+ * script printed would end it.
+ */
+export function serviceOp(unit: Unit, op: string): Promise<ServiceResult> {
+  const logPath = join(tmpdir(), `edmund-service-${process.pid}-${unit}-${op}.log`);
+  return new Promise((resolve) => {
+    let fd: number;
+    try {
+      fd = openSync(logPath, "w", 0o600);
+    } catch (err) {
+      resolve({ ok: false, out: `could not open ${logPath}: ${(err as Error).message}` });
+      return;
+    }
+    const said = (): string => {
+      try {
+        const out = readFileSync(logPath, "utf8").trim();
+        rmSync(logPath, { force: true });
+        return out;
+      } catch {
+        return "";
+      }
+    };
+    const child = spawn("/bin/bash", [SERVICE_SH, ...svcArgs(unit, op)], {
+      cwd: REPO,
+      detached: true,
+      stdio: ["ignore", fd, fd],
+    });
+    closeSync(fd);
+    const timer = setTimeout(() => {
+      // Not killed: it is past the point where stopping it would help.
+      resolve({ ok: false, out: `no answer after ${SERVICE_TIMEOUT_MS / 1000} s. ${said()}` });
+    }, SERVICE_TIMEOUT_MS);
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      resolve({ ok: false, out: err.message });
+    });
+    child.on("exit", (code) => {
+      clearTimeout(timer);
+      resolve({ ok: code === 0, out: said() });
+    });
+    child.unref();
+  });
 }
 
-export function uninstall(svc: Svc): { ok: boolean; out: string } {
+export function uninstall(svc: Svc): ServiceResult {
   return runService(...svcArgs(svc, "uninstall"));
 }
 
-export function start(svc: Svc): { ok: boolean; out: string } {
-  return runService(...svcArgs(svc, "start"));
-}
-
-export function stop(svc: Svc): { ok: boolean; out: string } {
-  return runService(...svcArgs(svc, "stop"));
-}
-
-export function restart(svc: Svc): { ok: boolean; out: string } {
-  return runService(...svcArgs(svc, "restart"));
-}
-
 export function killLocalPids(svc: Svc): number {
-  const pids = localPids(svc);
+  const pids = localPids(svc).filter((pid) => pid !== process.pid);
   for (const pid of pids) {
     try {
       process.kill(pid, "SIGTERM");
@@ -130,18 +171,16 @@ export function killLocalPids(svc: Svc): number {
   return pids.length;
 }
 
-const KITCHEN_HOST_LABEL = "com.edmund-harness.kitchen-host";
-
-/**
- * Restart the kitchen host when its launchd job is installed. It serves the
- * kitchen sites and Edmund's shelf (src/shelf/) behind the one named tunnel,
- * so a harness change to either needs it restarted too. Returns null when the
- * job is not installed on this machine.
- */
-export function restartKitchenHostIfLoaded(): { ok: boolean; out: string } | null {
-  const r = spawnSync("launchctl", ["print", `${domain()}/${KITCHEN_HOST_LABEL}`], {
-    encoding: "utf8",
-  });
-  if (r.status !== 0) return null;
-  return runService("kitchen-host", "restart");
+/** Other agents of this harness that are loaded and that start, stop and
+ *  restart leave alone (the tunnels), by label. */
+export function otherLoadedAgents(managed: Unit[]): string[] {
+  const r = spawnSync("launchctl", ["list"], { encoding: "utf8" });
+  if (r.status !== 0) return [];
+  const mine = new Set(managed.map(labelFor));
+  return r.stdout
+    .split("\n")
+    .map((line) => line.trim().split(/\s+/))
+    .filter((cols) => cols.length === 3 && cols[0] !== "-")
+    .map((cols) => cols[2] ?? "")
+    .filter((label) => label.startsWith(`${HARNESS_LABEL}.`) && !mine.has(label));
 }

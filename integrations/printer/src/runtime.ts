@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import type { Config } from "../../../src/config/config.ts";
 import { ChatDb } from "../../../src/imessage/db.ts";
 import { isDmSession } from "../../../src/sessions/key.ts";
+import { withAccessLog } from "../../../src/util/access-log.ts";
 import { atomicWriteFileSync } from "../../../src/util/atomic-write.ts";
 import { log } from "../../../src/util/log.ts";
 import { registerMount, unregisterMount } from "../../../src/web/mounts.ts";
@@ -44,7 +45,7 @@ import {
 import { safeName } from "./slicer.ts";
 import { type Job, PrinterStore, type Watch, printerDir } from "./store.ts";
 import { bedCommandFor, bedLabelFor, slicedBedType } from "./threemf.ts";
-import { allTrays, evaluateWatch, formatMinutes, statusLine } from "./watches.ts";
+import { allTrays, evaluateWatch, statusLine } from "./watches.ts";
 
 /**
  * The printer's side of the daemon.
@@ -138,7 +139,7 @@ export class PrinterRuntime {
       // A page request can wait on a still from a cold camera; Bun's default
       // of 10 s would drop it.
       idleTimeout: 30,
-      fetch: (req) => this.handle(req),
+      fetch: withAccessLog("printer", (req: Request) => this.handle(req)),
     });
     const port = this.server.port ?? 0;
     mkdirSync(printerDir(this.dataDir), { recursive: true });
@@ -1121,7 +1122,7 @@ function describeEnd(st: PrinterState): string {
 }
 
 /** What Edmund should do with each kind of wake-up. */
-export function guidanceFor(kind: Watch["kind"], approver: string, hasPhoto: boolean): string {
+function guidanceFor(kind: Watch["kind"], approver: string, hasPhoto: boolean): string {
   switch (kind) {
     case "finish":
       return `Tell the person it is done${hasPhoto ? " and send them the photo (it is attached)" : ""}; the timelapse lands on the print page in a few minutes, and printer_timelapse can fetch it. Ask ${approver} to take it off the plate when they can.`;
@@ -1160,5 +1161,3 @@ export function copyIntoJobDir(dataDir: string, jobId: number, src: string, name
   copyFileSync(src, dest);
   return dest;
 }
-
-export { formatMinutes };

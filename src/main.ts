@@ -1,5 +1,12 @@
 import { exec } from "node:child_process";
-import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -12,7 +19,9 @@ import { BgJobStore } from "./background/store.ts";
 import { banner, highWaterMark } from "./boot/banner.ts";
 import { daemonBusy } from "./boot/busy.ts";
 import { type CatchUp, runCatchUp } from "./boot/catchup.ts";
+import { ExposureWatch } from "./boot/exposure.ts";
 import { hardenHarnessPermissions } from "./boot/harden-permissions.ts";
+import { checkLoadout, formatLoadoutReport } from "./boot/loadout-check.ts";
 import { LoopLagMonitor } from "./boot/loop-lag.ts";
 import { schedulingPriority, throttledQosWarning } from "./boot/qos.ts";
 import {
@@ -21,21 +30,21 @@ import {
   collectProcessTable,
   defaultFootprintReader,
 } from "./boot/resource-governor.ts";
+import { reportRestartAtBoot, startRestartWatch } from "./boot/restart-watch.ts";
 import { crashesSinceLastBoot, describeUptime } from "./boot/runtime-crash.ts";
 import { missingStorage } from "./boot/storage.ts";
+import { Telemetry } from "./boot/telemetry.ts";
 import { wireRecall } from "./boot/wire-recall.ts";
 import { wireRecovery } from "./boot/wire-recovery.ts";
-import { toPendingEntry, writePending } from "./bridge/session-queue.ts";
-import { anyVoiceLive } from "./calls/binding.ts";
 import { startCallRuntime } from "./calls/runtime.ts";
 import { isBargeIn } from "./channels/barge-in.ts";
 import { deliverReply, setGrokDeliverer, setSmsDeliverer } from "./channels/deliver.ts";
 import type { Deps } from "./channels/deps.ts";
 import { wakeThread } from "./channels/history.ts";
 import { SessionPipeline } from "./channels/pipeline.ts";
+import { toPendingEntry, writePending } from "./channels/session-queue.ts";
 import { handleBatch, shouldAccept } from "./channels/turn.ts";
 import { startCliWatch } from "./claude/cli-canary.ts";
-import { checkLoadout, formatLoadoutReport } from "./claude/loadout-check.ts";
 import { showToRunningTurn } from "./claude/mid-turn.ts";
 import {
   evictIdleWorkerForMemory,
@@ -46,8 +55,6 @@ import {
 } from "./claude/runner.ts";
 import { loadConfig } from "./config/config.ts";
 import { startCreditsMaintenance } from "./credits/maintenance.ts";
-import { fireJob } from "./cron/fire.ts";
-import { Scheduler } from "./cron/scheduler.ts";
 import { CronStore } from "./cron/store.ts";
 import { maybeRunPersonaProbes, runWeeklyEvalIfDue } from "./evals/loop.ts";
 import { AddressChecker } from "./gating/address-check.ts";
@@ -56,6 +63,7 @@ import { intensityTable, resolveIntensity } from "./ghost/intensity.ts";
 import { GhostObserver } from "./ghost/observer.ts";
 import { sweepFireOutcomes } from "./ghost/outcomes.ts";
 import { GhostPrefsStore, autoEnrollSessions } from "./ghost/prefs.ts";
+import { initSemaphore } from "./ghost/semaphore.ts";
 import { setGhostAlertHook } from "./ghost/think.ts";
 import { createGrokChannel } from "./grok/channel.ts";
 import { type GrokRelay, trackGrokTurns } from "./grok/relay.ts";
@@ -71,20 +79,21 @@ import {
   stopBridge,
 } from "./imessage/bridge/index.ts";
 import { ChatDb } from "./imessage/db.ts";
-import { decodeMessageText } from "./imessage/decode.ts";
 import { dmChatGuid, getGroupParticipants } from "./imessage/participants.ts";
 import { configureSendVerification } from "./imessage/send.ts";
 import type { InboundMessage } from "./imessage/types.ts";
 import { startWatcher } from "./imessage/watcher.ts";
 import * as intSettings from "./integrations/settings.ts";
 import { backendForModel } from "./model/backend.ts";
-import { routeForMessage, sessionKeyForOrchestrator } from "./orchestrators/registry.ts";
 import { sweepAllArchives } from "./persona/archive.ts";
 import { PersonMaintainer } from "./persona/maintainer-observer.ts";
 import { reapSandboxCaches } from "./persona/sandbox-reaper.ts";
-import { initSemaphore } from "./proactive/semaphore.ts";
+import { fireJob } from "./scheduler/fire.ts";
+import { replayCutOffFires } from "./scheduler/replay.ts";
+import { Scheduler } from "./scheduler/scheduler.ts";
 import { hostAccess } from "./security/policy.ts";
 import { AddressBook } from "./sessions/address-book.ts";
+import { anyVoiceLive } from "./sessions/call-binding.ts";
 import { ContactBook } from "./sessions/contacts.ts";
 import { EchoCache } from "./sessions/echo-cache.ts";
 import {
@@ -92,27 +101,24 @@ import {
   chatIdFromKey,
   isDmSession,
   normalizeHandle,
-  tradingKeyFor,
+  sessionKeyFor,
 } from "./sessions/key.ts";
 import { LearnedNames } from "./sessions/learned-names.ts";
+import { chatGuidsForSession } from "./sessions/session-scope.ts";
 import { SkillCurator } from "./skills/curator-observer.ts";
 import { createSmsChannel } from "./sms/channel.ts";
 import { resolveTwilioCreds } from "./sms/creds.ts";
 import { startSmsServer } from "./sms/server.ts";
 import { ensureTwilioWebhooks } from "./sms/twilio-config.ts";
+import { startWatch } from "./watch/runtime.ts";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const execAsync = promisify(exec);
-import type { TradingGateFn } from "./integrations/contracts.ts";
 import { startIntegrationRuntimes, stopIntegrationRuntimes } from "./integrations/host.ts";
-import {
-  integrationExport,
-  integrationExportSync,
-  warmOptionalExports,
-} from "./integrations/optional.ts";
+import { integrationExport } from "./integrations/optional.ts";
 import { initRegistryFromConfig } from "./integrations/registry.ts";
 import { setEmbedHealthHook, trimTransformerEmbeddingWorkers } from "./memory/embed-provider.ts";
-import { guardTurnWorkers } from "./recovery/turn-workers.ts";
+import { guardTurnWorkers } from "./model/turn-workers.ts";
 import { RefreshWatcher, buildRefreshRepairEvent } from "./refresh/runner.ts";
 import { RefreshScriptStore } from "./refresh/store.ts";
 import { SessionLocks, sessionLockTimeoutMs } from "./sessions/locks.ts";
@@ -120,31 +126,71 @@ import { StateStore } from "./sessions/store.ts";
 import { defaultProbe } from "./triggers/evaluate.ts";
 import { DataTriggerStore } from "./triggers/store.ts";
 import { DataTriggerWatcher } from "./triggers/watcher.ts";
+import { PREFLIGHT_OK, markDaemonReady } from "./util/daemon-restart.ts";
+import { dataFolderProblem, prepareDataFolder, strayDatabasesNote } from "./util/data-migrate.ts";
+import { readChannel, runLogJanitor } from "./util/log-files.ts";
+import { withoutProcessLog } from "./util/log-instrument.ts";
 import { installLogSink } from "./util/log-sink.ts";
 import { log } from "./util/log.ts";
 
 const CURSOR_KEY = "imessage_rowid";
 
 async function main() {
+  const bootStartedMs = Date.now();
   const config = loadConfig();
   {
     const missing = missingStorage(process.cwd());
     if (missing.length > 0) throw new Error(`storage disk not mounted: ${missing.join("; ")}`);
   }
+  // Asked whether it would start, not to start (util/daemon-restart.ts).
+  // Getting this far means every module loaded; what remains is the checks
+  // that refuse a start. Nothing above or here writes anything, and this
+  // returns before the first thing that does.
+  if (process.env.EDMUND_PREFLIGHT === "1") {
+    const problem = dataFolderProblem(resolve(config.paths.data_dir));
+    if (problem) throw new Error(problem);
+    console.log(PREFLIGHT_OK);
+    return;
+  }
   // Private umask and a sweep of what is already on disk: databases, logs,
   // secrets and the persona directory are for this account only.
   {
-    const report = hardenHarnessPermissions(process.cwd(), resolve(config.paths.data_dir));
+    const report = hardenHarnessPermissions(
+      process.cwd(),
+      resolve(config.paths.data_dir),
+      resolve(config.paths.logs_dir),
+    );
     if (report.errors.length > 0)
       console.warn("[boot] permission hardening", report.errors.join("; "));
   }
+  // Before anything opens a database: a folder in the old layout is moved by
+  // hand, with the services stopped, never guessed at.
+  const strayDatabases = prepareDataFolder(resolve(config.paths.data_dir));
   // Build the integration registry from [integrations] before anything asks
   // for tools or runtimes.
   initRegistryFromConfig(config);
-  // Pre-resolve integration exports the watcher reads synchronously.
-  await warmOptionalExports();
-  const logPath = installLogSink(config.paths.data_dir);
+  // Under launchd the terminal is a file: printing there as well wrote every
+  // line twice. With a terminal attached (`bun src/main.ts`) lines still print.
+  // Every process this one starts logs to the same folder.
+  process.env.EDMUND_LOGS_DIR = resolve(config.paths.logs_dir);
+  const logPath = installLogSink(resolve(config.paths.logs_dir), "", "daemon.log", {
+    echo: "tty",
+    rotate: true,
+    retentionDays: config.logs.retention_days,
+  });
   console.log(`[edmund-harness] logging to ${logPath}`);
+  if (strayDatabases.length > 0) console.warn(strayDatabasesNote(strayDatabases));
+  // A stopped main thread is a call nobody is on: see boot/loop-lag.ts.
+  // Started here, before the rest of the boot, so that a boot step that
+  // holds the thread is reported like anything else that does. Until
+  // 2026-11-26 it started after recall was wired, and the 37 s every start
+  // spent there never appeared in any log.
+  const loopLag = new LoopLagMonitor({
+    onCall: anyVoiceLive,
+    report: ({ ms, onCall }) =>
+      console.warn(`[loop] main thread stopped ms=${ms}${onCall ? " during_call=true" : ""}`),
+  });
+  loopLag.start();
   // Before the control socket is served and before catch-up replays anything:
   // a worker the last daemon left running would deliver the same turn again.
   await guardTurnWorkers(config.paths.data_dir);
@@ -265,7 +311,7 @@ async function main() {
   });
   // Start the ghost observer. Phase 3: when ghost says act:true, the
   // observer enqueues a brown-nose cron row that the existing scheduler
-  // picks up — fireJob routes [BROWN_NOSE] events to src/proactive/fire.ts.
+  // picks up — fireJob routes [BROWN_NOSE] events to src/ghost/fire.ts.
   // Named so the SMS block below can attach its transcript reader once the
   // channel is up (the same late wiring deps.sms gets).
   const ghostDeps: ConstructorParameters<typeof GhostObserver>[0] = {
@@ -318,8 +364,8 @@ async function main() {
     config,
     dataDir: config.paths.data_dir,
     skillsRoot: resolve(import.meta.dir, "..", "skills"),
-    dbPath: resolve(config.paths.data_dir, config.skills_marketplace.installed_db),
-    consentDbPath: resolve(config.paths.data_dir, config.public_skills.consent_db),
+    dbPath: resolve(config.paths.data_dir, "state", config.skills_marketplace.installed_db),
+    consentDbPath: resolve(config.paths.data_dir, "state", config.public_skills.consent_db),
     contacts,
     chatDb,
   });
@@ -335,8 +381,8 @@ async function main() {
   // an embedder that stays broken looked like messages with nothing to
   // recall; now the operator hears about it, and about its end.
   const { crashes, alert: alertCrash } = crashesSinceLastBoot({
-    stderrPath: join(config.paths.data_dir, "launchd.err.log"),
-    cursorPath: join(config.paths.data_dir, "runtime-crash-cursor.json"),
+    stderrPath: join(config.paths.logs_dir, "services", "launchd.err.log"),
+    cursorPath: join(config.paths.data_dir, "state", "runtime-crash-cursor.json"),
     entry: "main.ts",
   });
   for (const crash of crashes) {
@@ -461,6 +507,26 @@ async function main() {
   const activeSessions = new Set<SessionKey>();
   const turnControllers = new Map<SessionKey, AbortController>();
 
+  // The security watch (src/watch/): started before any worker can be, so
+  // that the first one already reports its tool calls to it.
+  const watchRuntime = startWatch({
+    config,
+    dataDir: resolve(config.paths.data_dir),
+    repoRoot: REPO_ROOT,
+    alert,
+    chatDb,
+    contacts,
+    interruptTurn: (sessionKey, reason) => {
+      const controller = turnControllers.get(sessionKey);
+      if (!controller || controller.signal.aborted) return false;
+      controller.abort(reason);
+      return true;
+    },
+    chatGuidsOf: (sessionKey) => chatGuidsForSession(sessionKey, chatDb, contacts),
+    configPath: resolve("./config.toml"),
+    logsDir: resolve(config.paths.logs_dir),
+  });
+
   const recall = wireRecall({ config, state, chatDb, contacts });
 
   // Dump claude-pool stats to disk every 30s so the dashboard (running in
@@ -470,7 +536,7 @@ async function main() {
   // `{ at, sessionKey }`. If sessionKey is null we run every enrolled
   // session sequentially (cheap — runNow is async and the maintainer
   // already has its own min-interval guard, which we bypass).
-  const peopleKickPath = `${config.paths.data_dir}/people-maintainer.kick`;
+  const peopleKickPath = `${config.paths.data_dir}/run/people-maintainer.kick`;
   const peopleKickTimer = setInterval(async () => {
     if (!existsSync(peopleKickPath)) return;
     let body: { sessionKey: string | null } = { sessionKey: null };
@@ -495,7 +561,7 @@ async function main() {
 
   const poolStatsTimer = setInterval(async () => {
     try {
-      const flushPath = `${config.paths.data_dir}/pool-flush.kick`;
+      const flushPath = `${config.paths.data_dir}/run/pool-flush.kick`;
       if (existsSync(flushPath)) {
         try {
           unlinkSync(flushPath);
@@ -505,13 +571,14 @@ async function main() {
       }
       const stats = getWorkerPoolStats();
       if (stats) {
-        const path = `${config.paths.data_dir}/pool-stats.json`;
+        const path = `${config.paths.data_dir}/run/pool-stats.json`;
         const payload = {
           ...stats,
           enabled: config.claude.pool.enabled,
           maxWorkers: config.claude.pool.max_workers,
           windowStartMs: Date.now(),
         };
+        mkdirSync(dirname(path), { recursive: true });
         writeFileSync(`${path}.tmp`, JSON.stringify(payload));
         renameSync(`${path}.tmp`, path);
       }
@@ -529,7 +596,8 @@ async function main() {
       restartOnHardLimit: config.resources.restart_on_hard_limit,
     },
     {
-      collectProcesses: collectProcessTable,
+      // Every 15 s: not worth a `proc` record each.
+      collectProcesses: () => withoutProcessLog(() => collectProcessTable()),
       getWorkerPids: () =>
         (getWorkerPoolStats()?.workers ?? [])
           .map((worker) => worker.pid)
@@ -547,20 +615,90 @@ async function main() {
         const timer = setTimeout(() => process.kill(process.pid, "SIGTERM"), 250);
         timer.unref?.();
       },
-      writeStatus: atomicStatusWriter(`${config.paths.data_dir}/resource-status.json`),
+      writeStatus: atomicStatusWriter(`${config.paths.data_dir}/run/resource-status.json`),
       now: Date.now,
       log: (level, message) => console[level](message),
     },
   );
   resourceGovernor.start();
 
-  // A stopped main thread is a call nobody is on: see boot/loop-lag.ts.
-  const loopLag = new LoopLagMonitor({
-    onCall: anyVoiceLive,
-    report: ({ ms, onCall }) =>
-      console.warn(`[loop] main thread stopped ms=${ms}${onCall ? " during_call=true" : ""}`),
+  // What the machine and the process tree looked like, once a minute, on
+  // record: see boot/telemetry.ts.
+  const telemetry = new Telemetry({
+    dataDir: resolve(config.paths.data_dir),
+    intervalMs: config.logs.resource_sample_seconds * 1000,
+    getWorkerPids: () =>
+      (getWorkerPoolStats()?.workers ?? [])
+        .map((worker) => worker.pid)
+        .filter((pid): pid is number => pid !== null),
   });
-  loopLag.start();
+  telemetry.start();
+
+  // What on this machine can be reached from outside it: see boot/exposure.ts.
+  // Every half minute, so that a door nobody registered is noticed while it
+  // can still be closed before anyone finds it.
+  const exposure = new ExposureWatch({
+    intervalMs: config.logs.resource_sample_seconds > 0 ? 30_000 : 0,
+    onOpened: (opened) => void watchRuntime.doorOpened(opened),
+  });
+  exposure.start();
+  watchRuntime.setExposureSampler(() => exposure.sample());
+
+  // A scan is the internet's weather and is only recorded. A flood, or
+  // someone refused again and again at a login, is worth being told about:
+  // the servers that see it are other processes, so it is read from the
+  // record they leave.
+  let attacksReadTo = Date.now();
+  const watchAttacks = setInterval(() => {
+    const from = attacksReadTo;
+    attacksReadTo = Date.now();
+    try {
+      for (const r of readChannel(
+        resolve(config.paths.logs_dir),
+        "security",
+        from,
+        attacksReadTo,
+      )) {
+        const kind = String(r.fields?.kind ?? "");
+        // A login being guessed at is the security watch's to review and
+        // block (src/watch/inbound-watch.ts); one address flooding is still told here.
+        if (r.tag !== "inbound" || kind !== "flood") continue;
+        void alert.notify({ category: `inbound-${kind}`, error: r.msg });
+      }
+    } catch {}
+  }, 60_000);
+  watchAttacks.unref?.();
+
+  // Keep the logs within [logs]: file what rotation moved aside, compress
+  // days that are over, drop what is past retention. A minute after boot so
+  // the first pass, which meets whatever the last run left, is not in its way.
+  const logPolicy = {
+    retentionDays: config.logs.retention_days,
+    compressAfterDays: config.logs.compress_after_days,
+    maxTotalMb: config.logs.max_total_mb,
+    captureMaxMb: config.logs.capture_max_mb,
+  };
+  const tidyLogs = () =>
+    void runLogJanitor(resolve(config.paths.logs_dir), logPolicy)
+      .then((report) => {
+        const did =
+          report.settled.files + report.compressed + report.removed + report.captured.length;
+        if (did > 0 || report.errors.length > 0) {
+          log.info("log", "logs tidied", {
+            filed: report.settled.files,
+            compressed: report.compressed,
+            removed: report.removed,
+            removed_mb: Math.round(report.removedBytes / (1024 * 1024)),
+            emptied: report.captured.join(",") || undefined,
+            errors: report.errors.length ? report.errors.join("; ") : undefined,
+          });
+        }
+      })
+      .catch((err) => log.warn("log", "log tidy failed", { err: (err as Error).message }));
+  const firstTidy = setTimeout(tidyLogs, 60_000);
+  firstTidy.unref?.();
+  const logTidyTimer = setInterval(tidyLogs, 3_600_000);
+  logTidyTimer.unref?.();
 
   const deps: Deps = {
     config,
@@ -661,7 +799,7 @@ async function main() {
       // tunnel, someday) wins; otherwise the quick-tunnel URL file written by
       // run-sms-tunnel.sh is read PER REQUEST, because that hostname rotates
       // on every tunnel restart and a boot-time snapshot would go stale.
-      const tunnelUrlFile = `${config.paths.data_dir}/sms-tunnel-url`;
+      const tunnelUrlFile = `${config.paths.data_dir}/run/sms-tunnel-url`;
       const publicBase = (): string | null => {
         if (config.sms.public_base_url) return config.sms.public_base_url;
         try {
@@ -737,9 +875,10 @@ async function main() {
     }
   }
 
+  let shuttingDown = false;
   const scheduler = new Scheduler({
     store: crons,
-    onFire: (job) =>
+    onFire: (job, context) =>
       fireJob(
         job,
         config,
@@ -750,9 +889,12 @@ async function main() {
         crons,
         ghostPrefs,
         (key, guid, sinceMs) => wakeThread(key, guid, deps, sinceMs),
-        { chatDb },
+        { chatDb, cutOff: context.cutOff, stopping: () => shuttingDown },
       ),
   });
+  // Before anything new can fire: whatever is still on record as in flight
+  // was cut off by the last stop.
+  replayCutOffFires({ store: crons, relaunch: (job, context) => scheduler.relaunch(job, context) });
   scheduler.start();
 
   // Safety-net: external processes (the per-turn MCP server subprocess,
@@ -765,7 +907,7 @@ async function main() {
   // when idle, so the extra ticks are essentially free.)
   const externalPoke = setInterval(() => scheduler.poke(), 2_000);
 
-  // Integration runtimes (trading price-triggers, RadarOmega freshness
+  // Integration runtimes (the printer's watch loop, RadarOmega freshness
   // watchdog, the mirror bridge, …). Each package declares its runtime in
   // `manifest.yaml`; the registry imports and starts only the ones installed
   // AND enabled, so this block does not name any specific integration and an
@@ -1063,7 +1205,7 @@ async function main() {
   // "still on it" notices across every backlogged thread at boot. The live
   // watcher does not wait for this; only the recovery loops do.
   let recoveryTimers: ReturnType<typeof wireRecovery> | null = null;
-  let shuttingDown = false;
+  let restartWatch: ReturnType<typeof startRestartWatch> | null = null;
   const startRecovery = (): void => {
     if (shuttingDown) return;
     recoveryTimers = wireRecovery({
@@ -1138,25 +1280,30 @@ async function main() {
   // once this returns. The address check calls it too, for an un-named group
   // message Jev judged to be for the assistant, after the cursor has moved on.
   const routeAccepted = (msg: InboundMessage): void => {
-    // Trading sub-persona routing: an eligible handle that has switched into
-    // the trading persona is keyed into the `trading:dm:` namespace, which
-    // carries the trading loadout (persona + Robinhood tools) everywhere
-    // downstream. The two-handle restriction is enforced here, before the
-    // key is computed, independent of allowlist.dm.
-    //
-    // Otherwise, named-orchestrator routing (same per-message, no-stickiness
-    // model): a message that names a configured orchestrator ("desmond, …")
-    // is keyed into that orchestrator's namespace; an un-named message goes
-    // to the primary. With no [[orchestrators]] configured this collapses
-    // to the legacy sessionKeyFor — byte-identical routing.
-    const key =
-      integrationExportSync<TradingGateFn>("trading", "index.ts", "tradingGate")?.(
-        msg,
-        config,
-        state,
-      )?.route === "trading"
-        ? tradingKeyFor(msg.fromHandle)
-        : sessionKeyForOrchestrator(routeForMessage(msg.text, config), msg, contacts);
+    const key = sessionKeyFor(msg, contacts);
+
+    // An operator's answer to a security alert (OK, UNDO, LOCKDOWN) is
+    // acted on here and never becomes a turn: it has to work when the model
+    // is the thing that went wrong.
+    const forWatch = msg.isGroup ? null : watchRuntime.operatorSaid(key, msg.text);
+    if (forWatch) {
+      log.info("watch", "the operator answered the watch", { session: key });
+      void (async () => {
+        let text: string;
+        try {
+          text = await forWatch();
+        } catch (err) {
+          text = `That did not work: ${(err as Error).message}`;
+        }
+        await deliverReply(
+          // Pinned: an unpinned DM send resolves to note-to-self.
+          { to: chatIdFromKey(key), isGroup: false, text, chatGuid: msg.chatGuid },
+          config,
+          echoes,
+        ).catch(() => {});
+      })();
+      return;
+    }
 
     // On-demand Cloudflare dashboard tunnel trigger for the operator DM
     if (!msg.isGroup && msg.fromHandle && config.alerts.operator_handle) {
@@ -1312,13 +1459,48 @@ async function main() {
     turnControllers,
   });
 
+  // The boot is done: messages are watched and the backlog is queued. Said in
+  // a file, because whoever restarted this daemon is waiting to see it, and a
+  // restart that was asked for is answered from here (boot/restart-watch.ts).
+  {
+    const dataDir = resolve(config.paths.data_dir);
+    const wake = (sessionKey: string, systemEvent: string) => {
+      crons.create({ sessionKey, systemEvent, schedule: { kind: "once", atMs: Date.now() } });
+      scheduler.poke();
+    };
+    const ready = markDaemonReady(dataDir, bootStartedMs);
+    console.log(`[edmund-harness] ready boot_ms=${ready.readyAtMs - bootStartedMs}`);
+    const answered = reportRestartAtBoot({ dataDir, bootStartedMs, notify: wake });
+    if (answered) {
+      console.log(
+        `[restart] back from a restart that was asked for id=${answered.id} down_ms=${answered.downMs ?? "unknown"} failed_first=${answered.failedFirst}`,
+      );
+    }
+    restartWatch = startRestartWatch({
+      dataDir,
+      logsDir: resolve(config.paths.logs_dir),
+      isIdle: () => !shuttingDown && activeSessions.size === 0 && !anyVoiceLive(),
+      notify: wake,
+    });
+  }
+
   const shutdown = async () => {
     console.log("[edmund-harness] shutting down");
     shuttingDown = true;
+    // First, so that a scheduled turn this stop cuts off is left on record
+    // as in flight and is launched again at the next start.
+    scheduler.stop();
+    restartWatch?.stop();
     clearInterval(externalPoke);
     clearInterval(outcomeSweep);
     clearInterval(poolStatsTimer);
     resourceGovernor.stop();
+    telemetry.stop();
+    exposure.stop();
+    await watchRuntime.stop().catch(() => {});
+    clearInterval(watchAttacks);
+    clearTimeout(firstTidy);
+    clearInterval(logTidyTimer);
     loopLag.stop();
     // Integration runtimes own their own teardown (watchers, bridges, stores,
     // speech sidecars). Failures are isolated per-integration so one hung
@@ -1345,7 +1527,6 @@ async function main() {
     // Leaves Messages.app running — the daemon exiting is not a reason to close
     // the operator's messaging client.
     await stopBridge();
-    scheduler.stop();
     personMaintainer.stop();
     ideationObserver?.stop();
     skillCurator.stop();

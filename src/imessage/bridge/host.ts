@@ -1,4 +1,4 @@
-import { type ImcoreBridge, type Supervisor, supervise } from "imcore-bridge";
+import { type ImcoreBridge, type Supervisor, injectMessages, supervise } from "imcore-bridge";
 
 import { log } from "../../util/log.ts";
 import { BridgeNotRunningError } from "./errors.ts";
@@ -33,10 +33,24 @@ export interface StartBridgeOptions {
 export async function startBridge(options: StartBridgeOptions = {}): Promise<Supervisor> {
   if (supervisor) return supervisor;
 
+  const asked = Date.now();
+  let launchedAtStart = false;
   const started = await supervise({
     healthIntervalMs: options.healthIntervalMs,
     healthTimeoutMs: options.healthTimeoutMs,
     blockSelfSends: options.blockSelfSends,
+    // The listeners below are attached once this returns, so a launch during
+    // it left no line in the log: for a month the only sign that a start had
+    // launched Messages, rather than adopted it, was a changed pid.
+    inject: async (launch) => {
+      if (!supervisor) {
+        launchedAtStart = true;
+        log.warn("bridge", "no Messages to adopt at start; launching it", {
+          waited_ms: Date.now() - asked,
+        });
+      }
+      await injectMessages(launch);
+    },
   });
 
   started.on("connected", (pid: number | undefined) => {
@@ -66,6 +80,8 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Sup
   log.info("bridge", "supervising Messages", {
     pid: started.bridge.pid ?? "unknown",
     connected: started.isConnected,
+    adopted: !launchedAtStart,
+    wait_ms: Date.now() - asked,
   });
   return started;
 }

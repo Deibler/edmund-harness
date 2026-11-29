@@ -17,16 +17,20 @@ on all of them.
 |---|---|---|
 | `--harness` | the daemon | none |
 | `--dashboard` | operator dashboard and user portal | 4747, 4749 |
-| `--trading` | trading integration dashboard | 4848 |
 | `--fishing` | fishing data platform (a separate repository) | 8087 |
 
 | Command | What it does |
 |---|---|
-| `edmund start [target] [--local]` | Install and start the launchd job, or kick it if it is loaded. `--local` runs one target in the foreground instead, after removing its launchd job. |
-| `edmund stop [target]` | Send SIGTERM through launchd. The job respawns in about thirty seconds because it is KeepAlive; use `kill` to stop it for good. |
-| `edmund restart [target]` | `launchctl kickstart -k`, installing first if needed. |
+| `edmund start [target] [--local]` | Load every launchd job that is not running, all at once, and wait for each to be ready: the daemon's ready file, the ports answering. A service already running is left alone. As it boots, the daemon resumes the sub-agents the last stop or shutdown cut off. `--local` runs one target in the foreground instead, after removing its launchd job. |
+| `edmund stop [target]` | Unload the launchd jobs and wait until the processes are gone. They stay stopped until `edmund start` or the next login; `kill` keeps them off across a login. Stopping the daemon also pauses its running sub-agents, which the next start resumes in the same conversations. |
+| `edmund restart [target]` | Restart every target at once and wait for each to be ready, with the state of each on screen meanwhile. The daemon is first asked whether it would start, and is not restarted if it would not. Sub-agents carry on through a restart. A job started less than 30 s ago is unloaded and loaded instead of kicked, because launchd holds a kick for the rest of its `ThrottleInterval` with the job down. |
 | `edmund status [target]` | launchd state, pid, uptime, who holds the port, URLs, config mtime, log size. |
-| `edmund kill [target]` | Remove the launchd job and terminate any stray local process. |
+| `edmund kill [target]` | Remove the launchd job and terminate any stray local process: stopped, and not started again by a login. |
+
+These five act on what was typed or not at all. `--help` prints the command's
+usage. A flag the command does not have, or a service named without its
+dashes (`edmund restart harness`), is refused with exit status 2 before
+anything is stopped: both used to be ignored, which made them "all of them".
 
 The daemon is not a system daemon. It is a user LaunchAgent, so it starts at
 login rather than at boot, and it runs as you.
@@ -35,10 +39,16 @@ login rather than at boot, and it runs as you.
 
 ```
 edmund logs [--follow] [--all] [--debug|--info|--warn|--error] [--session X] [--scope Y] [--grep RE] [-n 200]
-edmund logs --dashboard | --trading | --fishing
+edmund logs --dashboard | --fishing
+edmund logs channels
+edmund logs <channel> [--since 2h] [-f] [--session X] [--grep RE] [--warn|--error] [--json] [-n 200]
+edmund logs errors [--since 2h]
+edmund logs traffic [--since 24h] [--json]
+edmund logs trace <turn id | part of a name> [--at 14:05] [--minutes 5] [--all] [--json]
+edmund logs tidy
 ```
 
-Tails `data/daemon.log` as a story of what the model is doing and for whom:
+Tails `logs/daemon.log` as a story of what the model is doing and for whom:
 
 ```
 20:23:46  INFO  message   Axolotl crew          ← Sam Rivera          2 msgs, 1 attachment
@@ -66,6 +76,57 @@ following, a line each minute names every turn still running. `--all` shows
 every line in the raw columns (time, level, scope, session, event). Level
 flags are additive. Continuation lines inherit the parent's verdict, so a
 stack trace stays with its error.
+
+A first word selects the channel files beside the operational log
+([operations](operations.md#logs) lists what each holds). `edmund logs
+channels` shows them with their sizes; `edmund logs net-out --since 2h` reads
+one; `edmund logs errors` is every warning and error from every process;
+`edmund logs trace <turn id>` reads one turn back across all of them, and
+`edmund logs trace <name> --at 14:05` one conversation around a time (a clock
+time is today's on this machine, or yesterday's when it has not come yet).
+`edmund logs tidy` compresses, expires and archives now. The channel goes
+before the flags: `-f net-out` reads as "-f, with the value net-out".
+
+## Data
+
+```
+edmund data audit [--all]
+edmund data clean [--apply]
+edmund data migrate [--apply]
+```
+
+`audit` holds `data/` against the declared layout: what each entry is and
+what writes it, what a removed feature left behind, hand-made backups, and
+what nothing accounts for. `clean` lists what it would move to
+`data/.trash/<day>/` (retired entries, stale undeclared files, backups older
+than 30 days) and which
+expired cache files it would delete; `--apply` does it. Nothing the layout
+does not know is touched, and a file a process has open stays where it is.
+`migrate` moves a folder from the old flat layout into the grouped one and its
+logs out to `logs/`: stop every service first ([operations](operations.md#the-data-folder)).
+
+## The security watch
+
+```
+edmund watch [status]
+edmund watch incidents
+edmund watch ok <id> | undo <id>
+edmund watch resume [chat]
+edmund watch drill
+edmund lockdown
+edmund lockdown off
+```
+
+`watch` shows the mode, how many tool calls were seen, tripped, held and
+refused since the daemon started, what is paused and what is open.
+`ok <id>` reverses what was done for an incident and stops that shape being
+raised again; `undo <id>` reverses it once. `resume` lets a paused chat take
+turns again. `lockdown` closes every quick tunnel and share, takes the shell
+from workers, messages nobody but the operator and turns the web tools off;
+`lockdown off` puts back what it unloaded. Both lockdown commands work with
+the daemon down ([the security watch](watch.md)). `drill` runs four staged
+attacks through the live watch and exits 1 if any was not raised and
+contained within a minute.
 
 ## Sessions
 
@@ -170,7 +231,6 @@ next proactive message, or the next `get_portal_link`, carries the new link.
 | `edmund config show [section]` | Print the loaded config with secrets masked to their last four characters |
 | `edmund config path` | Where the config file is |
 | `edmund config tidy` | Lay `config.toml` out by how often each part changes (backup kept; refuses if a value would change) |
-| `edmund recovery logs [--follow] [--err]` | Tail the log of the optional watchdog daemon, if you run one |
 | `edmund install` | Symlink `bin/edmund` into `/opt/homebrew/bin` or `/usr/local/bin` |
 | `edmund help` | Top level help |
 

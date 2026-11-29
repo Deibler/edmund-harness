@@ -10,6 +10,7 @@
 
 import type { Config } from "../config/config.ts";
 import { normalizeHandle } from "../sessions/key.ts";
+import { isLockedDown } from "./watch/state.ts";
 
 export type HostAccess = Config["security"]["model_host_access"];
 
@@ -17,6 +18,11 @@ export type HostAccess = Config["security"]["model_host_access"];
 export type SessionTier = "operator" | "contact" | "keyed-guest" | "vouched";
 
 export function hostAccess(config: Config): HostAccess {
+  // In a lockdown no worker is started with a shell, whatever the config
+  // says (watch/lockdown.ts). Read on every spawn, so it holds from the
+  // moment the flag is set and lifts the moment it is cleared.
+  const dataDir = config.paths?.data_dir;
+  if (dataDir && isLockedDown(dataDir)) return "sandboxed";
   // Partial configs (tests, older callers) fail closed.
   return config.security?.model_host_access ?? "sandboxed";
 }
@@ -84,9 +90,10 @@ export function parseSessionTier(raw: string | undefined): SessionTier {
  * decision is made; toolEnv() calls it for every worker the daemon spawns,
  * so cron fires, proactive turns, recovery turns and live turns all agree.
  *
- * DMs (iMessage, SMS, or through a named orchestrator) are judged by the
- * handle. Groups follow contact_tier. The operator's own surfaces (mirror,
- * trading, sub-agents, anything else) are the operator.
+ * DMs (iMessage or SMS) are judged by the handle. Groups follow
+ * contact_tier. The operator's own surfaces (mirror, sub-agents, anything
+ * else) are the operator. The `orch:` forms below are keys a removed feature
+ * left in state.db; they are read the way they always were.
  */
 export function tierForSessionKey(
   config: Config,

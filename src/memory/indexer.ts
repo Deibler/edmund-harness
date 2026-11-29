@@ -12,7 +12,7 @@
  * is never blocked on indexing.
  */
 
-import { type Dirent, existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { extractAppleTranscript } from "../imessage/apple-transcript.ts";
 import type { ChatDb } from "../imessage/db.ts";
@@ -21,6 +21,14 @@ import { dmChatGuid } from "../imessage/participants.ts";
 import { lessonForRecall } from "../persona/domains.ts";
 import { DEPENDENCY_DIRS, underDependencyDir } from "../persona/sandbox.ts";
 import { log } from "../util/log.ts";
+import {
+  type ArtifactWalkRequest,
+  type ArtifactWalkResult,
+  DEFAULT_ARTIFACT_EXTENSIONS,
+  MACHINE_STATE_FILES,
+  walkSandboxes,
+  walkSandboxesInChild,
+} from "./artifact-walk.ts";
 import { type DocChunk, chunkMarkdownDoc, chunkPlainText } from "./chunker.ts";
 import type { EmbedProvider } from "./embed-provider.ts";
 import { type AttachmentInfo, buildEnrichedText } from "./enrich.ts";
@@ -112,13 +120,18 @@ export type IndexerConfig = {
   /** Whitelist of extensions to index from sandbox dirs. Other files
    *  (binaries, archives, .resized cache, etc.) are skipped. */
   sandboxExtensions?: string[];
+  /** How the sandboxes are walked. By default in a child process
+   *  (artifact-walk.ts), and on this thread only if that cannot be done. */
+  walkSandboxes?: (request: ArtifactWalkRequest) => Promise<ArtifactWalkResult>;
   /**
    * While this is true a tick does nothing and leaves its work for the next
-   * one. A tick walks every sandbox on the daemon's main thread: 1.2-2.1 s
+   * one. A tick walked every sandbox on the daemon's main thread: 1.2-2.1 s
    * with nothing else running, once a minute (measured 2026-11-12 by the
-   * loop monitor). On a FaceTime call that is a second or two each minute in
-   * which Edmund neither hears nor speaks, so the daemon stands the indexer
-   * down for the length of a call. Nothing is lost: it works from watermarks.
+   * loop monitor). On a FaceTime call that was a second or two each minute in
+   * which Edmund neither heard nor spoke, so the daemon stands the indexer
+   * down for the length of a call. The walk has its own process now; a tick
+   * still reads and writes the index on this thread, so it still stands
+   * down. Nothing is lost: it works from watermarks.
    */
   standDown?: () => boolean;
 };
@@ -283,64 +296,17 @@ export class Indexer {
   } | null = null;
 
   /**
-   * Count of text-bearing files under all session sandboxes that
-   * *would* be indexed if we encountered them now (matching the
-   * extension whitelist, in resolvable session dirs). This is the
-   * "denominator" for the artifact coverage %.
+   * Count of text-bearing files under all session sandboxes that would be
+   * indexed if encountered now: the denominator of the artifact coverage
+   * bar. It is whatever the tick's own walk last counted. Until 2026-11-26
+   * the sandboxes were walked a second time for it every ten minutes, on
+   * this thread.
    */
   private countSandboxArtifacts(): number {
-    // Coverage denominator only — a full recursive walk over ~tens of
-    // thousands of files. coverage() runs every tick (60s); recomputing
-    // the denominator every 10 minutes is plenty for a progress bar and
-    // drops one of the two per-minute stat-storms.
-    const now = Date.now();
-    if (this.artifactCountCache && now - this.artifactCountCache.computedAt < 600_000) {
-      return this.artifactCountCache.value;
-    }
-    const value = this.countSandboxArtifactsUncached();
-    this.artifactCountCache = { value, computedAt: now };
-    return value;
+    return this.artifactTotal;
   }
 
-  private artifactCountCache: { value: number; computedAt: number } | null = null;
-
-  private countSandboxArtifactsUncached(): number {
-    if (!this.cfg.sandboxRoot || !existsSync(this.cfg.sandboxRoot)) return 0;
-    const exts = new Set(
-      (
-        this.cfg.sandboxExtensions ?? [
-          ".md",
-          ".markdown",
-          ".txt",
-          ".html",
-          ".htm",
-          ".json",
-          ".yaml",
-          ".yml",
-          ".csv",
-          ".tsv",
-          ".ts",
-          ".js",
-          ".py",
-        ]
-      ).map((e) => e.toLowerCase()),
-    );
-    let total = 0;
-    let sessions: Dirent[];
-    try {
-      sessions = readdirSync(this.cfg.sandboxRoot, { withFileTypes: true });
-    } catch {
-      return 0;
-    }
-    for (const ent of sessions) {
-      if (!ent.isDirectory()) continue;
-      if (!this.resolveChatGuidForSandboxDir(ent.name)) continue;
-      walkArtifacts(join(this.cfg.sandboxRoot, ent.name), exts, 0, () => {
-        total++;
-      });
-    }
-    return total;
-  }
+  private artifactTotal = 0;
 
   private countPersonFiles(): number {
     try {
@@ -831,25 +797,6 @@ export class Indexer {
    */
   private async indexSandboxArtifacts(): Promise<number> {
     if (!this.cfg.sandboxRoot || !existsSync(this.cfg.sandboxRoot)) return 0;
-    const exts = new Set(
-      (
-        this.cfg.sandboxExtensions ?? [
-          ".md",
-          ".markdown",
-          ".txt",
-          ".html",
-          ".htm",
-          ".json",
-          ".yaml",
-          ".yml",
-          ".csv",
-          ".tsv",
-          ".ts",
-          ".js",
-          ".py",
-        ]
-      ).map((e) => e.toLowerCase()),
-    );
     // One-time recovery (2026-07-28): the pre-v2 walk advanced the
     // watermark over EVERY candidate found while keeping only 200 per
     // tick — files dropped by the cap landed below the watermark and
@@ -865,42 +812,51 @@ export class Indexer {
     purgeDependencyArtifacts(this.store);
 
     const watermark = this.store.getWatermark("artifact.mtime");
-    let candidates: Array<{
-      path: string;
-      mtime: number;
-      sessionDir: string;
-      chatGuid: string;
-    }> = [];
-
-    const sessionDirs = readdirSync(this.cfg.sandboxRoot, { withFileTypes: true });
+    const roots: ArtifactWalkRequest["roots"] = [];
     let skippedUnknownDir = 0;
-    for (const ent of sessionDirs) {
+    for (const ent of readdirSync(this.cfg.sandboxRoot, { withFileTypes: true })) {
       if (!ent.isDirectory()) continue;
       const chatGuid = this.resolveChatGuidForSandboxDir(ent.name);
       if (!chatGuid) {
         skippedUnknownDir++;
         continue;
       }
-      const sessionDir = join(this.cfg.sandboxRoot, ent.name);
-      walkArtifacts(sessionDir, exts, watermark, (path, mtime) => {
-        candidates.push({ path, mtime, sessionDir, chatGuid });
-      });
+      roots.push({ dir: join(this.cfg.sandboxRoot, ent.name), chatGuid });
     }
     if (skippedUnknownDir > 0) {
       log.debug("recall", "skipped sandbox dirs with no resolvable session", {
         count: skippedUnknownDir,
       });
     }
+    // OLDEST FIRST, capped per tick (walkSandboxes). Ordering is what makes
+    // the cap safe: the watermark only ever advances over files this tick
+    // actually processed, so everything beyond the cap stays above it and is
+    // re-found next tick. (The old code took an arbitrary 200 and set the
+    // watermark to the max over ALL candidates — the capped-out remainder
+    // vanished forever.)
+    const request: ArtifactWalkRequest = {
+      roots,
+      exts: this.cfg.sandboxExtensions ?? DEFAULT_ARTIFACT_EXTENSIONS,
+      watermark,
+      cap: 200,
+    };
+    let walked: ArtifactWalkResult;
+    if (roots.length === 0) {
+      walked = { total: 0, candidates: [] };
+    } else {
+      try {
+        walked = await (this.cfg.walkSandboxes ?? walkSandboxesInChild)(request);
+      } catch (err) {
+        // Never a reason to stop indexing: walk here, as it always was.
+        log.warn("recall", "the sandbox walk could not run in its own process; walking here", {
+          err: (err as Error).message,
+        });
+        walked = walkSandboxes(request);
+      }
+    }
+    this.artifactTotal = walked.total;
+    const candidates = walked.candidates;
     if (candidates.length === 0) return 0;
-
-    // OLDEST FIRST, cap per tick. Ordering is what makes the cap safe:
-    // the watermark only ever advances over files this tick actually
-    // processed, so everything beyond the cap stays above it and is
-    // re-found next tick. (The old code took an arbitrary 200 and set
-    // the watermark to the max over ALL candidates — the capped-out
-    // remainder vanished forever.)
-    candidates.sort((a, b) => a.mtime - b.mtime);
-    if (candidates.length > 200) candidates = candidates.slice(0, 200);
 
     // Skip files whose current content is already indexed (chunk #0
     // carries the file's mtime + model). They still advance the
@@ -979,12 +935,6 @@ export class Indexer {
   }
 }
 
-/** Files a machine rewrites on a clock: their text is state, not anything
- *  someone would recall. The kitchen drain rewrites each site's pending.json
- *  on every pass as its heartbeat, so indexing them re-embedded three files a
- *  minute, every minute (2026-09-24). Matched on the file name. */
-export const MACHINE_STATE_FILES = new Set(["pending.json"]);
-
 function isMachineStateRef(ref: string): boolean {
   const path = ref.replace(/#\d+$/, "");
   return MACHINE_STATE_FILES.has(path.slice(path.lastIndexOf("/") + 1).toLowerCase());
@@ -999,7 +949,7 @@ export function artifactPurgeKey(): string {
 /** Per-call cap on purged rows. deleteRefs is synchronous on the daemon's
  *  event loop, and the first sweep of a long-lived index found ~105k rows;
  *  paying that across ticks beats one multi-minute stall. */
-export const DEPENDENCY_PURGE_BATCH = 2000;
+const DEPENDENCY_PURGE_BATCH = 2000;
 
 /**
  * Drop artifact chunks indexed under a dependency tree, or for a machine-state
@@ -1029,62 +979,6 @@ export function purgeDependencyArtifacts(
   if (batch.length < stale.length) return batch.length;
   store.setWatermarkString("artifact.dependency_purge", key);
   return batch.length;
-}
-
-function walkArtifacts(
-  root: string,
-  exts: Set<string>,
-  watermark: number,
-  visit: (path: string, mtime: number) => void,
-): void {
-  const SKIP_DIRS = new Set([
-    ".resized",
-    ".inline-images",
-    "images",
-    "videos",
-    "voice-memos",
-    "received-images",
-    "received-videos",
-    "received-audio",
-    "received-files",
-    "agents",
-    "teams",
-    ...DEPENDENCY_DIRS,
-  ]);
-  const stack = [root];
-  while (stack.length > 0) {
-    const dir = stack.pop()!;
-    let entries: Dirent[];
-    try {
-      entries = readdirSync(dir, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const ent of entries) {
-      if (ent.name.startsWith(".") && ent.name !== ".") continue;
-      const p = join(dir, ent.name);
-      if (ent.isDirectory()) {
-        if (SKIP_DIRS.has(ent.name)) continue;
-        stack.push(p);
-        continue;
-      }
-      if (!ent.isFile()) continue;
-      const lower = ent.name.toLowerCase();
-      if (MACHINE_STATE_FILES.has(lower)) continue;
-      const dot = lower.lastIndexOf(".");
-      if (dot < 0) continue;
-      const ext = lower.slice(dot);
-      if (!exts.has(ext)) continue;
-      let mtime: number;
-      try {
-        mtime = statSync(p).mtimeMs;
-      } catch {
-        continue;
-      }
-      if (mtime <= watermark) continue;
-      visit(p, mtime);
-    }
-  }
 }
 
 /** The `description:` line out of a SKILL.md frontmatter block. */

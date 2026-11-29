@@ -20,7 +20,7 @@ ceiling and keeps the ledger — nothing here estimates a cost.
 | a DM (iMessage or SMS, same handle → same wallet) | their own wallet |
 | the operator (`alerts.operator_handle`)     | global key, unless flipped to "own wallet" on the Credits page to test |
 | a DM switched to "global key" on the dashboard | global key    |
-| groups, mirror, orchestrators, trading      | global key       |
+| groups, mirror                              | global key       |
 | a spawned agent                             | whatever its parent pays with |
 
 Only `generate_image` / `generate_video` / `generate_audio` are charged.
@@ -150,10 +150,15 @@ now the only model.
 
 - **Refunds are manual.** `charge.refunded` is logged; the operator lowers the
   wallet's limit by hand (floor at its usage). Automate once one happens.
-- **Webhook deliveries are still not confirmed end to end** (see incident);
-  the system no longer needs them, but the "[CREDITS] added…" wake-up only
-  fires when one lands. Check `pending_webhooks` on a recent event with
-  `stripe events list --type checkout.session.completed`.
+- **Webhooks confirmed end to end 2026-11-25** by the first friend top-up
+  ($20 → $18): the delivery raised the limit 7 s after payment and woke the
+  chat. The system still does not depend on them.
+- **A raised limit takes 15-33 s to reach OpenRouter** (measured 2026-11-25).
+  `GET /key` and enforcement both keep the old limit for that window; only
+  `GET /keys/{hash}` is current. A generation 10 s after that top-up was
+  refused as "$0.00 left". `beginCharge` now waits for the key's own view to
+  catch up (`settleRaise`, up to 60 s), and a "Key limit exceeded" 403 is
+  read as the person's key, not the account.
 - **The applied wake-up targets the iMessage DM session.** An SMS-only
   person shares the wallet but their conversation lives under `sms:dm:`; the
   wake-up would fire into an iMessage session that may not exist. Fine for

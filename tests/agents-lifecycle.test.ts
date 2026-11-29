@@ -176,7 +176,7 @@ describe("the reaper judges an agent by its output, not its age", () => {
     const wake = f.completions();
     expect(wake).toHaveLength(1);
     expect(wake[0]!.systemEvent).toContain("stopped after 20 minutes without any output");
-    expect(wake[0]!.systemEvent).toContain(`read_agent_result("${a.id}")`);
+    expect(wake[0]!.systemEvent).toContain(`read_agent_result(id: "${a.id}")`);
   });
 
   test("whoever settles first wins; the runner cannot revive a settled row", () => {
@@ -355,8 +355,13 @@ describe("a team reports once", () => {
   test("the daemon's reaper hands follow-ons the env an MCP child would get", () => {
     const src = readFileSync(join(root, "src/boot/wire-recovery.ts"), "utf8");
     expect(src).toMatch(
-      /reapStuckAgents\(agentStore, crons, config\.paths\.data_dir, \{\s*launchEnv: \(parentKey, parentSandbox\) => toolEnv\(config, parentKey, parentSandbox\),/,
+      /const agentLaunchEnv = \(parentKey: string, parentSandbox: string\) =>\s*toolEnv\(config, parentKey, parentSandbox\);/,
     );
+    // The reaper, and the two things beside it that can start or report a run.
+    expect(src).toMatch(
+      /reapStuckAgents\(agentStore, crons, config\.paths\.data_dir, \{\s*launchEnv: agentLaunchEnv,/,
+    );
+    expect(src.match(/launchEnv: agentLaunchEnv,/g)?.length).toBe(3);
   });
 
   test("a running teammate is not failed by a sibling's settle", () => {

@@ -1,9 +1,10 @@
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CONTROL_SENTINELS } from "../channels/sanitize-outbound.ts";
 import type { ChatDb } from "../imessage/db.ts";
 import { decodeMessageText } from "../imessage/decode.ts";
+import { readOpsLog } from "../util/log-files.ts";
 
 /**
  * The weekly review: a handful of numbers from the systems of record and a
@@ -15,7 +16,7 @@ import { decodeMessageText } from "../imessage/decode.ts";
  * that reading a weekly habit with the counts beside it.
  *
  * Read-only: chat.db, state.db and daemon.log. The sheet goes to
- * data/reviews/, which is private to this machine.
+ * data/evals/reviews/, which is private to this machine.
  */
 
 export type ReviewMsg = { fromMe: boolean; text: string; ms: number };
@@ -76,7 +77,7 @@ export function percentile(values: number[], p: number): number | null {
 }
 
 /** Counts of the log lines that mark background work failing or helping. */
-export const LOG_SIGNALS: Array<{ label: string; re: RegExp }> = [
+const LOG_SIGNALS: Array<{ label: string; re: RegExp }> = [
   { label: "scheduled job failed", re: /\[cron\] fire failed/ },
   { label: "scheduled job gave up after retries", re: /retries exhausted/ },
   { label: "memory note pass failed", re: /\[persona-maintainer\] model call failed/ },
@@ -100,7 +101,7 @@ export function countLogSignals(logText: string, sinceIso: string): Map<string, 
 type Chat = { sessionKey: string; chatGuid: string; isGroup: boolean };
 
 function listChats(dataDir: string): Chat[] {
-  const path = join(dataDir, "state.db");
+  const path = join(dataDir, "db", "state.db");
   if (!existsSync(path)) return [];
   const db = new Database(path, { readonly: true });
   try {
@@ -172,6 +173,8 @@ function minutes(ms: number | null): string {
 export function buildWeeklyReview(deps: {
   chatDb: ChatDb;
   dataDir: string;
+  /** Where the operational log and its earlier days are. */
+  logsDir: string;
   days: number;
   sample: number;
   nowMs?: number;
@@ -228,9 +231,11 @@ export function buildWeeklyReview(deps: {
   const groupShare = Math.min(groups.length, Math.floor(deps.sample / 2));
   const sample = [...pick(dms, deps.sample - groupShare), ...pick(groups, groupShare)].sort(byTime);
 
-  const logPath = join(deps.dataDir, "daemon.log");
-  const signals = existsSync(logPath)
-    ? countLogSignals(readFileSync(logPath, "utf8"), new Date(since).toISOString())
+  // The week's lines: the rotated days that hold them and today's file. This
+  // used to read the whole of daemon.log, 1.2 GB of it by November 2026.
+  const logText = readOpsLog(deps.logsDir, since);
+  const signals = logText
+    ? countLogSignals(logText, new Date(since).toISOString())
     : new Map<string, number>();
 
   const lines: string[] = [];
@@ -269,7 +274,7 @@ export function buildWeeklyReview(deps: {
 }
 
 export function writeWeeklyReview(dataDir: string, body: string, nowMs = Date.now()): string {
-  const dir = join(dataDir, "reviews");
+  const dir = join(dataDir, "evals", "reviews");
   mkdirSync(dir, { recursive: true });
   const path = join(dir, `${new Date(nowMs).toISOString().slice(0, 10)}.md`);
   writeFileSync(path, body, { mode: 0o600 });

@@ -24,7 +24,7 @@ import { type SearchHit, type VectorStore, normalize } from "./vector-store.ts";
  * live file is already in the session's system prompt; only `archive/`
  * chunks add anything the model can't already see).
  */
-export const RECALL_KINDS: Array<"message" | "artifact" | "person-file" | "summary"> = [
+const RECALL_KINDS: Array<"message" | "artifact" | "person-file" | "summary"> = [
   "message",
   "artifact",
   "person-file",
@@ -150,11 +150,19 @@ export type AutoRecallOptions = {
   timeScopedMinScore?: number;
   /** Most hits shown per named window. */
   timeScopedLimit?: number;
+  /** How long to wait for an index that is still loading before going
+   *  without recall. Default `RECALL_WARM_WAIT_MS`. */
+  warmWaitMs?: number;
   /** How a hit's sender is named on its line, as history lines name them:
    *  "You" for the assistant, the contact's name for a handle. Without it a
    *  handle prints raw. */
   speakerLabel?: (sender: string) => string;
 };
+
+/** How long a message waits for an index that is still loading. From its
+ *  snapshot the load takes a few seconds; from the index itself, most of a
+ *  minute, and no reply should wait for that. */
+const RECALL_WARM_WAIT_MS = 8_000;
 
 export type AutoRecallResult = {
   /** Group-only: hits scoped to the current sender within this chat. */
@@ -182,6 +190,10 @@ export type AutoRecallResult = {
   embedMs: number;
   /** Vector search duration (ms). 0 when no search ran. */
   searchMs: number;
+  /** True when the index was still loading and the wait for it ran out, so
+   *  this message went without recall. Not an error: the next one finds it
+   *  loaded. */
+  warming?: boolean;
   /** Set when recall could not run for this message. The result is still
    *  empty, because a reply never waits on recall, but it is not the same as
    *  nothing found: a broken embedder read as "no subject" in the log for
@@ -199,11 +211,12 @@ function describeError(error: unknown): string {
  * when the message had no subject to look up.
  */
 export function recallLogSegment(
-  result: Pick<AutoRecallResult, "embedMs" | "searchMs" | "error">,
+  result: Pick<AutoRecallResult, "embedMs" | "searchMs" | "error" | "warming">,
   total: number,
   lanes: string[],
 ): string {
   if (result.error) return "recall=ERR";
+  if (result.warming) return `recall=WARMING (${result.embedMs}+${result.searchMs}ms)`;
   if (total > 0) {
     return `recall=${total}[${lanes.join("/")}] (${result.embedMs}+${result.searchMs}ms)`;
   }
@@ -254,6 +267,15 @@ export async function autoRecall(
   }
   const embedMs = Date.now() - embedStart;
   const searchStart = Date.now();
+  // A process that has just started is still loading the index. Searching now
+  // would finish that load in one block on this thread: on 2026-11-26 the
+  // first message after a restart held the whole daemon for 26.9 s that way,
+  // and 29 starts in three days each did the same. The load yields as it
+  // goes, so wait for it instead, and only so long: a reply is not held for
+  // recall, and the wait counts in the search time the log shows.
+  if (!(await store.whenWarm(opts.warmWaitMs ?? RECALL_WARM_WAIT_MS))) {
+    return { ...EMPTY, embedMs, searchMs: Date.now() - searchStart, warming: true };
+  }
   // One BM25 lookup for every leg below: they all search this same text.
   let sparse: string[] | undefined;
   try {

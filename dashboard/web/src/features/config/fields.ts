@@ -82,6 +82,23 @@ export const SECTIONS: Section[] = [
       { key: "restart_on_hard_limit", label: "Restart on sustained hard limit", kind: "bool" },
     ],
   },
+  {
+    key: "logs",
+    label: "Logs",
+    description:
+      "How long logs are kept, how large they may grow, and how often resources are sampled.",
+    fields: [
+      { key: "retention_days", label: "Keep for (days)", kind: "number" },
+      { key: "compress_after_days", label: "Compress after (days)", kind: "number" },
+      { key: "max_total_mb", label: "Size cap (MiB)", kind: "number" },
+      { key: "capture_max_mb", label: "Captured log size before archiving (MiB)", kind: "number" },
+      {
+        key: "resource_sample_seconds",
+        label: "Resource sample interval (seconds, 0 = off)",
+        kind: "number",
+      },
+    ],
+  },
 
   // ===== Behavior =====
   {
@@ -116,7 +133,6 @@ export const SECTIONS: Section[] = [
       { key: "session_idle_hours", label: "Session idle hours", kind: "number" },
       { key: "transcribe_inbound_audio", label: "Transcribe inbound audio", kind: "bool" },
       { key: "auto_typing", label: "Auto typing indicator", kind: "bool" },
-      { key: "auto_typing_seconds", label: "Auto-typing duration (s)", kind: "number" },
       {
         key: "thread_break_minutes",
         label: "Thread-break minutes",
@@ -412,7 +428,7 @@ export const SECTIONS: Section[] = [
         key: "external_url",
         label: "External URL",
         kind: "text",
-        help: "Public base URL for annotation links (e.g. https://dash.example.com).",
+        help: "Public base URL for links sent to people (e.g. https://dash.example.com).",
       },
     ],
   },
@@ -421,18 +437,8 @@ export const SECTIONS: Section[] = [
   {
     key: "tools",
     label: "Tools",
-    description: "Image/TTS/STT defaults.",
-    fields: [
-      {
-        key: "image_provider",
-        label: "Image provider",
-        kind: "enum",
-        options: ["openai", "gemini"],
-      },
-      { key: "image_model", label: "Image model", kind: "text" },
-      { key: "tts_voice", label: "TTS voice", kind: "text" },
-      { key: "stt_model", label: "STT model", kind: "text" },
-    ],
+    description: "Speech-to-text defaults.",
+    fields: [{ key: "stt_model", label: "STT model", kind: "text" }],
   },
   {
     key: "openrouter",

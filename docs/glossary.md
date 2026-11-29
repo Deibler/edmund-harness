@@ -36,7 +36,7 @@ Terms as the code uses them. One sentence each.
 - **Operator**: the human who runs the daemon, reachable at `alerts.operator_handle`.
 - **Orchestrator**: a named persona with its own session namespace, persona overrides and sandbox.
 - **Outbox**: one undelivered reply per session, drained before any new model call for that session.
-- **Pending queue**: messages parked in `data/pending/` behind a turn in flight.
+- **Pending queue**: messages parked in `data/state/pending/` behind a turn in flight.
 - **Persona**: the `persona/` directory: identity, rules, venue behaviour and memory as markdown.
 - **Persona fingerprint**: a hash of the shared persona files; a change forces a fresh worker.
 - **Person file**: `persona/people/<slug>.md`, injected whole into that person's DM turns.
@@ -50,7 +50,7 @@ Terms as the code uses them. One sentence each.
 - **Sandbox**: `sandbox/<slug>/`, a session's working directory and only writable tree.
 - **Self-route poisoning**: IMCore relabelling a chat with the account's own address so sends land in the bot's own thread.
 - **Session**: one conversation's memory unit, keyed by session key, holding the provider thread id.
-- **Session key**: `imessage:dm:<handle>`, `imessage:group:<guid>`, or the `sms:`, `trading:`, `mirror:`, `agent:` and `orch:` equivalents.
+- **Session key**: `imessage:dm:<handle>`, `imessage:group:<guid>`, or the `sms:`, `mirror:` and `agent:` equivalents.
 - **Skill**: a markdown document with frontmatter under `skills/` that teaches the model a procedure on demand.
 - **SOUL**: `persona/SOUL.md`, the assistant's evolving character, present in every turn of every conversation.
 - **Tapback**: an iMessage reaction; surfaced to the model, never a turn of its own.

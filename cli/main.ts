@@ -20,11 +20,11 @@ import { configCommand } from "./commands/config.ts";
 import { creditsCommand } from "./commands/credits.ts";
 import { cronCommand } from "./commands/cron.ts";
 import { dashboardCommand } from "./commands/dashboard.ts";
+import { dataCommand } from "./commands/data.ts";
 import { installCommand } from "./commands/install.ts";
 import { killCommand } from "./commands/kill.ts";
 import { logsCommand } from "./commands/logs.ts";
 import { portalCommand } from "./commands/portal.ts";
-import { recoveryCommand } from "./commands/recovery.ts";
 import { restartCommand } from "./commands/restart.ts";
 import { reviewCommand } from "./commands/review.ts";
 import { sessionsCommand } from "./commands/sessions.ts";
@@ -32,6 +32,8 @@ import { skillsCommand } from "./commands/skills.ts";
 import { startCommand } from "./commands/start.ts";
 import { statusCommand } from "./commands/status.ts";
 import { stopCommand } from "./commands/stop.ts";
+import { lockdownCommand, watchCommand } from "./commands/watch.ts";
+import { serviceCommandRefusal } from "./services/target.ts";
 import { color, fail, print } from "./ui.ts";
 
 const HELP = `${color.bold("edmund")} — iMessage harness + dashboard controller
@@ -39,15 +41,18 @@ const HELP = `${color.bold("edmund")} — iMessage harness + dashboard controlle
 ${color.bold("Usage:")}  edmund <command> [flags]
 
 ${color.bold("Services")}
-  ${color.cyan("start")}        start harness and/or dashboard (launchd by default)
-  ${color.cyan("stop")}         stop them (launchd keep-alive will relaunch)
-  ${color.cyan("restart")}      bounce them
+  ${color.cyan("start")}        start what is not running, and wait until each service is ready
+  ${color.cyan("stop")}         stop them; they stay stopped until start (or the next login)
+  ${color.cyan("restart")}      restart them, and wait until each service is ready
   ${color.cyan("status")}       show launchd + local state for both services
   ${color.cyan("kill")}         uninstall both launchd jobs and kill local strays
 
 ${color.bold("Observe")}
   ${color.cyan("logs")}         what the model is doing, for whom (--follow, --session NAME, --all, --error/--warn, --grep RE, -n N)
-  ${color.cyan("recovery")}     operator channel (edmund-911) controls — logs [--follow]
+               logs channels | logs <channel> [--since 2h] [-f] | logs errors | logs traffic [--since 24h] | logs trace <turn|name> [--at 14:05] | logs tidy
+  ${color.cyan("data")}         what is in the data folder and who owns it: data audit | data clean [--apply]
+  ${color.cyan("watch")}        the security watch: watch [status] | incidents | ok <id> | undo <id> | resume [chat]
+  ${color.cyan("lockdown")}     close every quick tunnel and share, take the shell from workers, message only the operator: lockdown | lockdown off
   ${color.cyan("dashboard")}    dashboard URL, --pin, --logs [--follow]
   ${color.cyan("cron")}         list / delete scheduled jobs
   ${color.cyan("sessions")}     list / reset / heal / invoke / rerun / compact / wipe / brownnose
@@ -66,7 +71,6 @@ ${color.bold("Misc")}
 ${color.bold("Flags")}
   --harness           target only the iMessage daemon
   --dashboard         target only the web dashboard
-  --trading           target only the trading dashboard (Quant, :4848)
   --fishing           target only the fishing data API (:8087)
   --local             run in the foreground after uninstalling the launchd job
   --follow, -f        stream new output as it arrives
@@ -79,6 +83,14 @@ async function main() {
 
   if (!cmd || cmd === "help" || cmd === "--help" || cmd === "-h") {
     print(HELP);
+    return;
+  }
+
+  // Before any of them acts: `edmund restart --help` used to restart.
+  const refusal = serviceCommandRefusal(cmd, p);
+  if (refusal) {
+    print(refusal.text);
+    if (!refusal.help) process.exitCode = 2;
     return;
   }
 
@@ -101,8 +113,14 @@ async function main() {
     case "logs":
       await logsCommand(p);
       break;
-    case "recovery":
-      await recoveryCommand(p);
+    case "data":
+      await dataCommand(p);
+      break;
+    case "watch":
+      await watchCommand(p);
+      break;
+    case "lockdown":
+      await lockdownCommand(p);
       break;
     case "dashboard":
       await dashboardCommand(p);

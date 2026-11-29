@@ -57,7 +57,7 @@ export function LogsPage() {
     <div className="flex flex-col h-[calc(100vh-8rem)]">
       <PageHeader
         title="Logs"
-        description="Live tail of data/daemon.log + mcp + agent subprocess streams."
+        description="Live tail of logs/daemon.log + mcp + agent subprocess streams."
         actions={
           <label className="flex items-center gap-2 text-xs text-muted">
             <input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} />

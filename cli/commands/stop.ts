@@ -1,31 +1,37 @@
 /**
- * `edmund stop [--harness] [--dashboard]`
+ * `edmund stop [--harness] [--dashboard] [--fishing]`
  *
- * Sends SIGTERM via launchctl. Launchd KeepAlive means the job relaunches
- * after the throttle window — use `edmund kill` to persistently stop.
+ * Stops the services and leaves them stopped: each launchd job is unloaded,
+ * and this waits until its process is gone. They stay down until `edmund
+ * start`, or until the next login, when launchd loads them again; `edmund
+ * kill` removes the jobs so that a login does not.
+ *
+ * Until 2026-11-29 this sent SIGTERM to a job launchd keeps alive, and the
+ * service was running again before the command returned.
  */
 
 import type { Parsed } from "../args.ts";
-import * as ctl from "../services/launchctl.ts";
-import { prettyName, resolveTargets } from "../services/target.ts";
-import { fail, info, ok, section } from "../ui.ts";
+import { otherLoadedAgents } from "../services/launchctl.ts";
+import { runLifecycle, withKitchenHost } from "../services/lifecycle.ts";
+import { isEverything, resolveTargets } from "../services/target.ts";
+import { color, print } from "../ui.ts";
 
 export async function stopCommand(p: Parsed): Promise<void> {
-  for (const svc of resolveTargets(p)) {
-    section(`stop ${prettyName(svc)}`);
-    const st = ctl.svcState(svc);
-    if (!st.loaded) {
-      info(`${prettyName(svc)} is not loaded (nothing to stop globally).`);
-      const strays = ctl.killLocalPids(svc);
-      if (strays > 0) ok(`killed ${strays} local instance(s).`);
-      continue;
-    }
-    const r = ctl.stop(svc);
-    if (r.ok) {
-      ok(`SIGTERM sent.`);
-      info(`launchd will respawn after ~30s unless uninstalled — see  edmund kill`);
-    } else {
-      fail(r.out || "launchctl stop failed");
-    }
+  const units = withKitchenHost(resolveTargets(p), isEverything(p));
+  const reports = await runLifecycle("stop", units);
+  if (reports.some((r) => r.outcome === "fail")) return;
+  print(
+    color.dim(
+      "  Stopped until  edmund start  (or the next login).  edmund kill  keeps them off across a login.",
+    ),
+  );
+  const others = isEverything(p) ? otherLoadedAgents(units) : [];
+  if (others.length > 0) {
+    print(
+      color.dim(
+        `  Left running, not part of stop: ${others.map((l) => l.replace("com.edmund-harness.", "")).join(", ")}.`,
+      ),
+    );
   }
+  print("");
 }
