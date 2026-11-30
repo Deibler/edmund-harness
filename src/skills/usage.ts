@@ -28,6 +28,11 @@ export type UsageEvent = {
   /** Session that read it. Chat identity, for "used in N different rooms". */
   session: string;
   at_ms: number;
+  /**
+   * Which text of the skill was read (`skillVersion`). Absent on reads
+   * recorded before skills had versions.
+   */
+  v?: string;
 };
 
 export type UsageSummary = {
@@ -47,12 +52,12 @@ function usageLogPath(dataDir: string): string {
  * on. The cost of a lost line is a slightly low count; the cost of a thrown
  * error here is a broken `read_skill`.
  */
-export function recordSkillRead(dataDir: string, skill: string, session: string): void {
+export function recordSkillRead(dataDir: string, skill: string, session: string, v?: string): void {
   try {
     const p = usageLogPath(dataDir);
     mkdirSync(dirname(p), { recursive: true });
-    const line = `${JSON.stringify({ skill, session, at_ms: Date.now() } satisfies UsageEvent)}\n`;
-    appendFileSync(p, line);
+    const event: UsageEvent = { skill, session, at_ms: Date.now(), ...(v ? { v } : {}) };
+    appendFileSync(p, `${JSON.stringify(event)}\n`);
   } catch {
     // Telemetry is never load-bearing.
   }
@@ -68,7 +73,10 @@ export function readUsageEvents(dataDir: string, sinceMs = 0): UsageEvent[] {
       const e = JSON.parse(line) as UsageEvent;
       if (typeof e.skill !== "string" || typeof e.at_ms !== "number") continue;
       if (e.at_ms < sinceMs) continue;
-      out.push({ skill: e.skill, session: e.session ?? "", at_ms: e.at_ms });
+      // The whole line is kept, not a list of the fields known today:
+      // `pruneUsage` writes the file back from what this returns, and a
+      // field left out here is deleted from every line at the next prune.
+      out.push({ ...e, skill: e.skill, session: e.session ?? "", at_ms: e.at_ms });
     } catch {
       // A torn line from a crashed append. Skip it, keep the rest.
     }
@@ -112,4 +120,19 @@ export function pruneUsage(dataDir: string, keepDays: number, now = Date.now()):
   const kept = readUsageEvents(dataDir, cutoff);
   writeFileSync(p, kept.map((e) => `${JSON.stringify(e)}\n`).join(""));
   return kept.length;
+}
+
+/**
+ * How far back the usage log must be readable for a retirement decision to
+ * be sound.
+ *
+ * This is the trap the whole pass turns on. If usage retention is shorter
+ * than the grace period, a skill read once on day one looks unread on day
+ * forty, and the pass retires the skills that are working. Retention is
+ * therefore derived from the grace period rather than configured beside it —
+ * two independent numbers that must satisfy an inequality is a bug waiting
+ * for someone to tune one of them.
+ */
+export function usageRetentionDays(graceDays: number): number {
+  return Math.max(90, graceDays * 3);
 }

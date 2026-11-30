@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
 import type { Config } from "../../../src/config/config.ts";
 import { connectedEvent } from "../../../src/connections/connect.ts";
 import {
@@ -52,7 +52,7 @@ export function connectRoutes(deps: {
   const appName = appNameOf(deps.config);
   const limiter = new RateLimiter({ max: 60, windowMs: 60_000 });
 
-  type Ctx = Parameters<Parameters<Hono["get"]>[1]>[0];
+  type Ctx = Context;
   const clientIp = (c: Ctx): string =>
     c.req.header("cf-connecting-ip") ||
     c.req.header("x-forwarded-for")?.split(",")[0]?.trim() ||

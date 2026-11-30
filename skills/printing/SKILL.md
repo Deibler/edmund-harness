@@ -1,6 +1,7 @@
 ---
 name: printing
 description: Run the household's Bambu Lab P2S 3D printer like an expert. Designing for print, finding models on MakerWorld, slicing with the right settings, reading the preview and every slicer warning, filament and AMS planning, the approval rule, watching prints, reading Bambu errors, timelapses, and publishing to MakerWorld. Read before any print-related reply.
+when: anything for the 3D printer, from designing and slicing to starting, watching and errors
 ---
 
 # Printing on the P2S

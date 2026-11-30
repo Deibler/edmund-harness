@@ -288,6 +288,24 @@ export function collectIntegrationInstructions(access: AccessInput, config: Conf
  * which silently did nothing for any other integration, and had to be edited
  * in two places every time one was added.
  */
+/**
+ * For each tool an enabled integration declares, the skills that integration
+ * owns: its playbook. Read from the manifests (`tools[].provides` and
+ * `instructions.skills`), the same source that hides a skill when its
+ * integration is off, so the pairing cannot drift from either.
+ */
+export function integrationToolSkills(config: Config): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  for (const entry of getRegistry().enabled()) {
+    if (disabledByConfig(entry, config)) continue;
+    const skills = entry.manifest.instructions.skills ?? [];
+    if (skills.length === 0) continue;
+    for (const group of entry.manifest.tools)
+      for (const tool of group.provides) out.set(tool, [...skills]);
+  }
+  return out;
+}
+
 export function unavailableIntegrationSkills(config: Config): Set<string> {
   const hidden = new Set<string>();
   const registry = getRegistry();

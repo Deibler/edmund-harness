@@ -206,6 +206,13 @@ export type RunInput = {
   /** Per-session scratch dir path. */
   sandboxPath: string;
   /**
+   * The conversation's skill index for the system prompt (`skillIndexFor`,
+   * src/skills/index-text.ts). The caller builds it: the model runtime sits
+   * below skills in the layering. Required, so that a new place that starts
+   * a turn has to decide; "" for a turn that should name no skills.
+   */
+  skillIndex: string;
+  /**
    * Optional image paths to embed as multimodal content blocks on this
    * turn. Claude sees the pixels directly — no Read tool call required.
    * Used for inbound iMessage photos and for wake-ups that carry a

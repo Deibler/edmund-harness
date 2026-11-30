@@ -1,6 +1,7 @@
 ---
 name: voice-memo
 description: Reply with a spoken audio clip, or transcribe incoming voice notes.
+when: replying with a spoken clip, or transcribing a voice note
 ---
 
 # voice-memo

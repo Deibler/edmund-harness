@@ -1,23 +1,23 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { unavailableIntegrationSkills } from "../../integrations/host.ts";
 import { StateStore } from "../../sessions/store.ts";
 import { authorSkill, skillVisibleTo, updateAuthoredSkill } from "../../skills/author.ts";
+import { SKILLS_ROOT, skillManifestPath, visibleSkills } from "../../skills/catalog.ts";
 import { type ConsentDeps, consentState, recordDecision, serveAsk } from "../../skills/consent.ts";
+import { WHEN_MAX_CHARS } from "../../skills/index-text.ts";
 import { categoryOf, readDb } from "../../skills/installer.ts";
-import { skillDirectories, skillDirectoryForRecord } from "../../skills/paths.ts";
-import {
-  GROUP_BLURB,
-  SKILL_GROUPS,
-  type SkillGroup,
-  skillGroupOf,
-} from "../../skills/provenance.ts";
+import { skillDirectoryForRecord } from "../../skills/paths.ts";
+import { GROUP_BLURB, SKILL_GROUPS, type SkillGroup } from "../../skills/provenance.ts";
 import { publishSkill, unpublishSkill } from "../../skills/publish.ts";
 import { recordSkillRead } from "../../skills/usage.ts";
+import { skillVersion } from "../../skills/version.ts";
 import type { ToolContext } from "../context.ts";
+import { standingReader } from "../skill-standing.ts";
 import type { ToolDef } from "./types.ts";
+
+export { skillManifestPath };
 
 /**
  * Progressive skill discovery. Shipped and authored skills live in
@@ -27,16 +27,9 @@ import type { ToolDef } from "./types.ts";
  *   1. calls `list_skills(query?)` → one-line descriptions
  *   2. calls `read_skill(name)` → full SKILL.md when it decides to use one
  *
- * This keeps the system prompt small (no per-skill briefing) while letting the
- * catalog grow without re-deploying.
- *
- * SKILLS_ROOT is anchored to this file's location, not process.cwd(). Claude
- * Code spawns the MCP server inheriting cwd=sandbox, so a cwd-relative lookup
- * resolves to `<sandbox>/skills` and finds nothing. Going up three levels from
- * `src/mcp/tools/` lands at the project root where `skills/` actually lives.
+ * Which skills a conversation has is decided in `src/skills/catalog.ts`, for
+ * this list and for anything else that names skills to the model.
  */
-
-const SKILLS_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "skills");
 
 const ListInput = z.object({
   query: z
@@ -80,6 +73,13 @@ const CreateInput = z.object({
     .describe(
       "The SKILL.md body — the full playbook your future self follows: the steps, the tools to call, the format the user expects, the gotchas you learned. Write it like you'd want to find it cold.",
     ),
+  when: z
+    .string()
+    .max(WHEN_MAX_CHARS)
+    .optional()
+    .describe(
+      `The skill's line in the index every prompt carries: the ask it is for, in at most ${WHEN_MAX_CHARS} characters, written to follow the name and a dash (e.g. "someone wants a hike planned, or asks about a trail"). Without it the start of the description is shown.`,
+    ),
   extra_files: z
     .array(ExtraFile)
     .max(20)
@@ -97,6 +97,13 @@ const UpdateSkillInput = z.object({
   name: z.string().describe("Name of a self-authored skill to edit."),
   description: z.string().optional().describe("New catalog line. Omit to keep."),
   instructions: z.string().optional().describe("New full SKILL.md body. Omit to keep."),
+  when: z
+    .string()
+    .max(WHEN_MAX_CHARS)
+    .optional()
+    .describe(
+      `New line for the index every prompt carries: the ask the skill is for, at most ${WHEN_MAX_CHARS} characters. Omit to keep.`,
+    ),
   extra_files: z
     .array(ExtraFile)
     .max(20)
@@ -157,14 +164,7 @@ export function skillTools(ctx: ToolContext): ToolDef[] {
       inputSchema: ListInput,
       handler: (args) => {
         const q = (args.query ?? "").toLowerCase().trim();
-        const db = readDb(dbPath);
-        // Skills owned by an integration that is absent or switched off vanish
-        // too, so the model never routes work at tools it cannot call. The
-        // ownership comes from each manifest's `instructions.skills`.
-        const hidden = unavailableIntegrationSkills(ctx.config);
-        const entries = listSkills().filter(
-          (e) => skillVisibleTo(db.skills[e.name], ctx.sessionKey) && !hidden.has(e.name),
-        );
+        const entries = visibleSkills(ctx);
         // `query` is described as keywords, so treat it as keywords. The old
         // whole-string substring check made a real model search for
         // "radaromega weather fishing current conditions" return NOTHING —
@@ -180,9 +180,13 @@ export function skillTools(ctx: ToolContext): ToolDef[] {
               .map(({ entry }) => entry)
           : entries;
 
+        // Where this conversation stands with each: a list that says nothing of
+        // dates cannot answer "what is new", and a skill read last week reads
+        // the same in it as one rewritten since.
+        const standing = standingReader(ctx);
         const rows = matched.map((e) => {
-          const rec = db.skills[e.name];
-          const group = skillGroupOf(rec, ctx.sessionKey);
+          const rec = e.record;
+          const group = e.group;
           const flags: string[] = [];
           if (rec?.needs_approval) flags.push("needs-approval");
           // Say whose skill it is right here in the catalogue. The model
@@ -198,7 +202,25 @@ export function skillTools(ctx: ToolContext): ToolDef[] {
             );
           }
           const flag = flags.length ? ` [${flags.join(", ")}]` : "";
-          return { group, line: `• ${e.name}${flag} — ${e.description}` };
+          let dated = "";
+          let changed: string | null = null;
+          try {
+            const at = standing(e);
+            if (at) {
+              dated = ` (text from ${day(at.sinceMs)}`;
+              if (at.standing.state === "changed") {
+                dated += `; changed since you read it here on ${day(at.standing.readMs)}`;
+                changed = `${e.name} (${day(at.sinceMs)})`;
+              } else if (at.standing.state === "lapsed")
+                dated += `; read here ${day(at.standing.readMs)}, before your memory was last compacted`;
+              else if (at.standing.state === "current")
+                dated += "; read here, still in front of you";
+              dated += ")";
+            }
+          } catch {
+            // The date is a courtesy; the list is the answer.
+          }
+          return { group, changed, line: `• ${e.name}${flag}${dated} — ${e.description}` };
         });
 
         const wanted: SkillGroup[] = args.from ? [args.from] : SKILL_GROUPS;
@@ -220,7 +242,12 @@ export function skillTools(ctx: ToolContext): ToolDef[] {
           })
           .filter(Boolean)
           .join("\n\n");
-        return text(body);
+        const news = shown.flatMap((r) => (r.changed ? [r.changed] : []));
+        return text(
+          news.length
+            ? `Changed since this conversation last read them: ${news.join(", ")}.\n\n${body}`
+            : body,
+        );
       },
     },
     {
@@ -262,7 +289,7 @@ export function skillTools(ctx: ToolContext): ToolDef[] {
         // skills are earning their place in the catalogue, and the retirement
         // pass depends on it. Written after every gate, so a withheld body is
         // never counted as a use.
-        recordSkillRead(ctx.dataDir, args.name, ctx.sessionKey);
+        recordSkillRead(ctx.dataDir, args.name, ctx.sessionKey, skillVersion(dirname(path))?.v);
         if (rec?.needs_approval) {
           const banner = `[OPERATOR APPROVAL REQUIRED] This skill ships executable scripts and has NOT been approved.\nDo not run any script from this skill. Surface to the user that they need to run:\n  edmund skills approve ${args.name}\nYou may read the instructions below to understand what it does, but skip script execution steps.\n\n---\n\n`;
           return text(banner + body);
@@ -280,6 +307,7 @@ export function skillTools(ctx: ToolContext): ToolDef[] {
           name: args.name,
           description: args.description,
           instructions: args.instructions,
+          when: args.when,
           extraFiles: args.extra_files ?? [],
           scope: args.share === "everyone" ? null : ctx.sessionKey,
           // Always record where it was born, even when sharing with everyone:
@@ -305,13 +333,17 @@ export function skillTools(ctx: ToolContext): ToolDef[] {
         "Refine a skill you authored — sharpen the instructions after a run taught you something, fix a step that didn't work, add a template file. Only works on self-authored skills visible to this chat. If the update leaves the skill holding scripts, operator approval is required again before executing them.",
       inputSchema: UpdateSkillInput,
       handler: (args) => {
-        if (!args.description && !args.instructions && !args.extra_files?.length) {
-          return text("provide at least one of: description, instructions, extra_files", true);
+        if (!args.description && !args.instructions && !args.when && !args.extra_files?.length) {
+          return text(
+            "provide at least one of: description, instructions, when, extra_files",
+            true,
+          );
         }
         const result = updateAuthoredSkill({
           name: args.name,
           description: args.description,
           instructions: args.instructions,
+          when: args.when,
           extraFiles: args.extra_files ?? [],
           sessionKey: ctx.sessionKey,
           consentDbPath,
@@ -444,40 +476,8 @@ const SKILL_QUERY_STOP_WORDS = new Set([
   "with",
 ]);
 
-/**
- * The file the model reads for a skill. A gitignored `SKILL.local.md` beside
- * the tracked `SKILL.md` wins: it is where a deployment keeps the real names,
- * places and household detail that the publishable version cannot carry.
- * Publishing and editing still act on `SKILL.md`; the overlay is read only.
- */
-export function skillManifestPath(dir: string): string {
-  const local = join(dir, "SKILL.local.md");
-  return existsSync(local) ? local : join(dir, "SKILL.md");
-}
-
-function listSkills(): SkillEntry[] {
-  const out: SkillEntry[] = [];
-  for (const { name, dir } of skillDirectories(SKILLS_ROOT)) {
-    const manifest = skillManifestPath(dir);
-    if (!existsSync(manifest)) continue;
-    const description = parseDescription(readFileSync(manifest, "utf8")) ?? "(no description)";
-    out.push({ name, description });
-  }
-  return out.sort((a, b) => a.name.localeCompare(b.name));
-}
-
-function parseDescription(md: string): string | null {
-  // Frontmatter is between two `---` lines. Match `description:` value,
-  // supporting single-line strings (skills don't use multi-line descriptions).
-  const fm = md.match(/^---\n([\s\S]*?)\n---/);
-  if (!fm?.[1]) return null;
-  const line = fm[1].split("\n").find((l) => l.trim().toLowerCase().startsWith("description:"));
-  if (!line) return null;
-  return line
-    .replace(/^[^:]*:\s*/, "")
-    .trim()
-    .replace(/^["']|["']$/g, "");
-}
+const day = (ms: number) =>
+  new Date(ms).toLocaleDateString("en-US", { month: "short", day: "numeric" });
 
 function text(body: string, isError = false) {
   return { content: [{ type: "text" as const, text: body }], isError };

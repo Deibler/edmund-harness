@@ -43,7 +43,17 @@ import { MIN_CHATS, MIN_PEOPLE, chatMembers, hasUnrelatedPair, personKey } from 
 import { type InstallRecord, categoryOf, readDb, uninstallSkill, writeDb } from "./installer.ts";
 import { existingSkillRoot, skillDirectoryForRecord } from "./paths.ts";
 import { describeLeaks, findLeaks } from "./privacy.ts";
-import { type UsageSummary, pruneUsage, readUsageEvents, summarizeUsage } from "./usage.ts";
+import { pruneTold } from "./standing.ts";
+import {
+  type UsageSummary,
+  pruneUsage,
+  readUsageEvents,
+  summarizeUsage,
+  usageRetentionDays,
+} from "./usage.ts";
+import { pruneSightings } from "./version.ts";
+
+export { usageRetentionDays };
 
 const REVIEW_TIMEOUT_MS = 120_000;
 
@@ -69,21 +79,6 @@ export type LifecycleOutcome = {
 };
 
 export type Verdict = "keep" | "revise" | "retire";
-
-/**
- * How far back the usage log must be readable for a retirement decision to
- * be sound.
- *
- * This is the trap the whole pass turns on. If usage retention is shorter
- * than the grace period, a skill read once on day one looks unread on day
- * forty, and the pass retires the skills that are working. Retention is
- * therefore derived from the grace period rather than configured beside it —
- * two independent numbers that must satisfy an inequality is a bug waiting
- * for someone to tune one of them.
- */
-export function usageRetentionDays(graceDays: number): number {
-  return Math.max(90, graceDays * 3);
-}
 
 /**
  * Retire curated skills nobody has read.
@@ -498,6 +493,10 @@ function asksAroundReads(dataDir: string, reads: { session: string; at_ms: numbe
 export async function runLifecycle(deps: LifecycleDeps): Promise<LifecycleOutcome> {
   const retired = retireUnusedCurated(deps);
   const reviewed = await reviewUsedCurated(deps);
-  pruneUsage(deps.dataDir, usageRetentionDays(deps.config.skill_curator.retire_unused_after_days));
+  const keepDays = usageRetentionDays(deps.config.skill_curator.retire_unused_after_days);
+  pruneUsage(deps.dataDir, keepDays);
+  // The two records a read is held against are kept as long as the reads are.
+  pruneTold(deps.dataDir, keepDays);
+  pruneSightings(deps.dataDir, keepDays);
   return { retired, reviewed };
 }

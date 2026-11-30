@@ -611,6 +611,56 @@ link `node_modules`: 36 MB, a few seconds); the one test that fails there on
 its own asks `git` about an ignore rule. And do not run a suite in the
 background while editing what it reads.
 
+## A skill that was read is not a skill in view
+A conversation's copy of a skill lasts until its memory restarts (a
+compaction, or a new conversation), and active chats compact about once an
+hour of work. Measured 2026-11-30 from `skill-usage.jsonl` against
+`compaction_state`: of 71 chat and skill pairs, 68 had last read the skill
+before the chat's memory restarted, and in 41 a file of the skill had changed
+since the read. That day the printing skill gained eleven reference files and
+a required step, and two chats made 15 slices from memory of the old one, one
+of them two minutes after a compaction. Asked what was new, the assistant
+named only the new tool names: a changed argument and new reference files
+have no name to notice.
+
+Telling the model to look does not fix this. A paragraph in every prompt said
+"ALWAYS call list_skills first" from September 2026, and conversation turns that
+loaded a skill went 2.3%, 1.5%, 1.0% over the next three months. What is
+there now runs instead of asking: an index of every skill in the prompt
+(`src/skills/index-text.ts`), a version on every read
+(`src/skills/version.ts`), and one line on a tool's result when the tool's
+skill is not in front of the conversation (`src/mcp/skill-standing.ts`).
+
+Six things that are easy to get wrong:
+
+- **Nothing that moves goes in the index.** It is in every turn of every
+  conversation, so a date, a count or a chat's read state in it would
+  rewrite each conversation's cached prompt whenever it changed. Those are
+  said by `list_skills` and the note. It has a ceiling
+  (`SKILL_INDEX_BUDGET_CHARS`) and shortens every line before it drops a
+  skill, and `skillIndex` is a required field of `RunInput`, so a new place
+  that starts a turn fails the typecheck until it hands one in.
+- **Pair a tool with its skill in the keyed source.** An integration's
+  manifest lists its skills; a built-in tool has a `skill` field. Prose that
+  says "read the skill first" is the thing this replaced.
+- **The usage log is counted, so only reads go in it.** Curated skills are
+  retired on that count. Notes are kept in `skill-notes.jsonl`, and
+  `readUsageEvents` keeps fields it does not know, because `pruneUsage`
+  writes the file back from what it returns.
+- **A file time is not a version.** A checkout or a copy moves it. The
+  version is a hash of the folder with the frontmatter left out, so
+  rewording a skill's catalogue line does not tell every chat it changed.
+- **The note is a fact, not an order.** A skill's text is 900 to 9,000
+  tokens for the paired ones (fishing, printing, kitchen). The model decides
+  whether what it is doing needs it.
+- **A manifest that is rebuilt has to carry every field.** `update_skill`
+  writes SKILL.md again from its parts. It knew two (description and
+  instructions), so the `when:` line added that day would have been deleted
+  from a skill by its next edit.
+
+Not reached: a skill whose scripts run through the shell passes no tool of
+ours (instant-share and iterative-design are most of those runs).
+
 ## stdout is sacred in MCP servers
 `src/mcp/server.ts` speaks JSON-RPC over stdout. A stray `console.log` corrupts
 the stream. `protectStdout()` redirects the console to stderr; don't remove it.

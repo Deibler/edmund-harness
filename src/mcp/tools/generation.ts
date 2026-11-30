@@ -184,6 +184,7 @@ export function generationTools(ctx: ToolContext): ToolDef[] {
         "Generate OR EDIT an image via OpenRouter. Check `model_scorecard` first to pick a model with a good track record (success rate + user likes); then `list_image_models` for price. Pass `reference_images` (absolute paths, incl. received-images/) to do image-to-image, character consistency, or style transfer. When references are present, the harness auto-routes to an edit-optimized model (default: FLUX.2 Pro) that preserves faces/subjects far better than a text-to-image model would. Output saved to sandbox/images/ with a dated filename. Takes 20-90s — ALWAYS pass async:true so the session stays responsive; you'll wake up with the path and can send_attachment. When you see how the user reacts, call `rate_model_output`.",
       inputSchema: ImageInput,
       handler: (args) => dispatchOrRun("generate_image", args, ctx),
+      skill: "generation",
     },
     {
       name: "generate_video",
@@ -191,6 +192,7 @@ export function generationTools(ctx: ToolContext): ToolDef[] {
         "Generate a video via OpenRouter. Check `model_scorecard` first (video is slow + pricey — pick a proven model), then `list_video_models` for price. Supports text-to-video, image-to-video (pass `frame_images`), and reference-to-video (pass `reference_images`). Output mp4 saved to sandbox/videos/. Takes 1-10 MINUTES — ALWAYS pass async:true. You'll wake up with the path when rendering finishes; then send_attachment. When you see how the user reacts, call `rate_model_output`.",
       inputSchema: VideoInput,
       handler: (args) => dispatchOrRun("generate_video", args, ctx),
+      skill: "generation",
     },
     {
       name: "generate_audio",
@@ -198,6 +200,7 @@ export function generationTools(ctx: ToolContext): ToolDef[] {
         "Generate spoken audio (text → speech) via OpenRouter. Output saved to sandbox/voice-memos/. Takes 15-60s for TTS, longer for music models — ALWAYS pass async:true. Default model + voice from config; override with `list_audio_models` first.",
       inputSchema: AudioInput,
       handler: (args) => dispatchOrRun("generate_audio", args, ctx),
+      skill: "generation",
     },
     {
       name: "model_scorecard",

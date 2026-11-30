@@ -14,6 +14,7 @@ import { ContactBook } from "../sessions/contacts.ts";
 import type { EchoCache } from "../sessions/echo-cache.ts";
 import { type SessionKey, chatIdFromKey, isGroupSession } from "../sessions/key.ts";
 import type { StateStore } from "../sessions/store.ts";
+import { skillIndexFor } from "../skills/index-text.ts";
 import { recordSpend, resumedRunSpend } from "../spend/ledger.ts";
 import { humanMs, log, snippet } from "../util/log.ts";
 import {
@@ -295,6 +296,7 @@ async function fireImpl(
       senderLabel: "ghost",
       senderHandle: null,
       sandboxPath,
+      skillIndex: skillIndexFor({ config, dataDir: config.paths.data_dir, sessionKey }),
       onHeartbeat,
     },
     config,

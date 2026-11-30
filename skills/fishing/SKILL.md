@@ -1,6 +1,7 @@
 ---
 name: fishing
 description: Ground any PA, MD, NJ, or DE fishing question in the local fishing dataset—waters, bass and other species, stocking, catches, boat access, motor rules, depth, gages, observed conditions, charts, or maps. Use fishing_query and fishing_viz before relying on memory or general web results.
+when: any fishing question in PA, MD, NJ or DE, such as waters, species, stocking, access or conditions
 ---
 
 # Mid-Atlantic fishing data

@@ -1346,6 +1346,14 @@ export function printerTools(ctx: ToolContext): ToolDef[] {
             hour: "numeric",
             minute: "2-digit",
           });
+        // How a grant was made. Without it a grant made any other way than by
+        // a text looks, to whoever reads the list, like one nobody made.
+        const grantedHow = (by: string) =>
+          !by
+            ? ""
+            : /^\+?\d|@/.test(by)
+              ? `, turned on by a yes in Messages from ${by}`
+              : `, turned on by ${by}`;
         if (args.action === "list") {
           // Read Messages for an answer now rather than on the runtime's next tick.
           if (configured) await access().checkApprovals();
@@ -1354,7 +1362,7 @@ export function printerTools(ctx: ToolContext): ToolDef[] {
             all
               .map((p) =>
                 p.grantedMs !== null
-                  ? `${p.name || p.handle} (${p.handle}): approves their own prints since ${day(p.grantedMs)}.`
+                  ? `${p.name || p.handle} (${p.handle}): approves their own prints since ${day(p.grantedMs)}${grantedHow(p.grantedBy)}.`
                   : `${p.name || p.handle} (${p.handle}): asked ${day(p.askedMs)}, no yes from ${approver} yet, so not allowed.`,
               )
               .join("\n") ||

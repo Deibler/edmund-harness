@@ -83,3 +83,5 @@ instructions:
     those are different questions, and answering the second as if it were the
     first is what turns a shopping list into noise. Anything in its suggestion
     tray is a question for a human, never a line to add on their behalf.
+  skills:
+    - kitchen

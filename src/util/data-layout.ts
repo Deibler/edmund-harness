@@ -238,6 +238,16 @@ export const DATA_LAYOUT: DataEntry[] = [
     "Which skills were read, for the curator.",
   ),
   state(
+    "state/skill-versions.jsonl",
+    "src/skills/version.ts",
+    "When each text of a skill was first seen.",
+  ),
+  state(
+    "state/skill-notes.jsonl",
+    "src/skills/standing.ts",
+    "Which conversations were told a skill is no longer in front of them.",
+  ),
+  state(
     "state/addressing.jsonl",
     "src/gating/address-check.ts",
     "Group addressing decisions, for calibration.",

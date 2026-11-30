@@ -1,6 +1,7 @@
 ---
 name: hike
 description: Build a hike brief with a real topographic map, the traced route from OpenStreetMap, trailhead coordinates, and verified conditions. Use whenever Alex asks for a hike, a trail, a walk, "somewhere to explore", or asks about a trail he's already on. Never recommend a trail without running this.
+when: someone asks for a hike, a trail, a walk or somewhere to explore, or about a trail they are on
 ---
 
 # Hike

@@ -13,6 +13,7 @@ import type { EchoCache } from "../sessions/echo-cache.ts";
 import { type SessionKey, chatIdFromKey, isGroupSession } from "../sessions/key.ts";
 import type { SessionLocks } from "../sessions/locks.ts";
 import type { StateStore } from "../sessions/store.ts";
+import { skillIndexFor } from "../skills/index-text.ts";
 import { humanMs, log } from "../util/log.ts";
 
 /**
@@ -178,6 +179,11 @@ export async function runRecoveryTurn(
         senderLabel: ctx.unanswered[0]?.fromHandle || "user",
         senderHandle: ctx.unanswered[0]?.fromHandle || null,
         sandboxPath,
+        skillIndex: skillIndexFor({
+          config: deps.config,
+          dataDir: deps.config.paths.data_dir,
+          sessionKey,
+        }),
         onHeartbeat: () => deps.locks.touch(sessionKey),
       },
       deps.config,

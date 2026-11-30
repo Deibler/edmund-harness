@@ -1,6 +1,7 @@
 ---
 name: generation
 description: Comprehensive multimodal generation via OpenRouter — images (with reference photos), videos (text/image/reference-to-video), and spoken audio. Picks models based on task + budget.
+when: making an image, a video or spoken audio, with or without reference photos
 ---
 
 # Generation (OpenRouter)

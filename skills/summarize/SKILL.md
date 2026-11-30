@@ -1,6 +1,7 @@
 ---
 name: summarize
 description: TL;DR a URL, YouTube video, or local PDF/file via the `summarize` CLI (Gemini Flash). Use when the user sends a link and asks what it's about, drops a YouTube URL and wants the gist, or has a PDF in the sandbox they haven't opened.
+when: someone sends a link, a YouTube video or a PDF and wants the gist
 ---
 
 # summarize

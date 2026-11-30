@@ -211,6 +211,27 @@ describe("the tool surface", () => {
     );
   });
 
+  test("the list says how each grant was made, so one nobody texted about is not a mystery", async () => {
+    const s = new PrinterStore(dir);
+    s.proposeSelfApprover("+15555550101", "Kay", null);
+    s.confirmSelfApprover("+15555550101", "the operator, at the terminal", null);
+    s.proposeSelfApprover("+15555550111", "Sam One", null);
+    s.confirmSelfApprover("+15555550111", "+15555550100", null);
+    s.close();
+    const alex = tools("imessage:dm:+15555550100", NO_PRINTER);
+    const list = textOf(await alex.print_approvers!.handler({ action: "list" }));
+    expect(list).toMatch(
+      /Kay \(\+15555550101\): approves their own prints since .*, turned on by the operator, at the terminal\./,
+    );
+    expect(list).toMatch(
+      /Sam One \(\+15555550111\): .*, turned on by a yes in Messages from \+15555550100\./,
+    );
+    const after = new PrinterStore(dir);
+    after.revokeSelfApprover("+15555550101");
+    after.revokeSelfApprover("+15555550111");
+    after.close();
+  });
+
   test("the tool cannot turn self-approval on: allow only sends the approver the question", () => {
     const src = readFileSync(join(import.meta.dir, "..", "tools.ts"), "utf8");
     const tool = src.slice(

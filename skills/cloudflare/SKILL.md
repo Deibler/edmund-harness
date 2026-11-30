@@ -1,6 +1,7 @@
 ---
 name: cloudflare
 description: Headless browser automation via Cloudflare Browser Run — screenshot pages, render PDFs, extract markdown/HTML/links, scrape DOM elements with CSS selectors, or AI-extract structured JSON. Runs real Chrome on Cloudflare's global network; handles JavaScript-heavy SPAs. All outputs are saved to the sandbox under cloudflare/<type>/.
+when: a screenshot, PDF, markdown or scraped data is needed from a page, JavaScript-heavy ones included
 ---
 
 # cloudflare — Browser Run

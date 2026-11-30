@@ -1,6 +1,7 @@
 ---
 name: gifgrep
 description: Search Tenor/Giphy and send a GIF into the chat. Use when the user asks for a gif or wants a reaction image — "send me a gif of X", "react with a gif", "post a reaction", etc.
+when: someone asks for a GIF or a reaction image
 ---
 
 # gifgrep

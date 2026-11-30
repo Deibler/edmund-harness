@@ -55,6 +55,7 @@ export function videoTools(ctx: ToolContext): ToolDef[] {
       description:
         "Watch a video: returns its frames on contact sheets (images you look at yourself) plus a transcript of what is said. Use when someone sends a video or you need to check one you made — the built-in Read tool can't open video. Takes a few seconds. Pass dense:true for motion or exact moments.",
       inputSchema: AnalyzeVideoInput,
+      skill: "video",
       handler: async (args) => {
         try {
           assertPathSafe(args.file_path);

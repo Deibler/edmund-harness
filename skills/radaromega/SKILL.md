@@ -1,6 +1,7 @@
 ---
 name: radaromega
 description: THE weather source — all weather questions route here, from "is it gonna rain" to severe outbreaks. RadarOmega MCP for radar, satellite, model, MRMS and NDFD analysis, the convective-signs ladder that gives real lead time, alert watches, and meteorologist-grade annotated images and loop videos.
+when: any weather question, from will it rain to severe storms; read together with radaromega-pro
 ---
 
 # radaromega

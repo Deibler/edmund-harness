@@ -1,6 +1,7 @@
 ---
 name: history
 description: Research past messages and shared files in the current iMessage conversation.
+when: looking up past messages or shared files in this conversation
 ---
 
 # history

@@ -148,6 +148,7 @@ const BY_CHANNEL: Partial<Record<Channel, string[]>> = {
     "persona-archive",
     "persona-consolidate",
     "skill-curator",
+    "skills",
     "reaper",
     "sandbox-reaper",
     "evals",

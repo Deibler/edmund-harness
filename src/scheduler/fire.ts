@@ -25,6 +25,7 @@ import type { EchoCache } from "../sessions/echo-cache.ts";
 import { chatIdFromKey, isGroupSession } from "../sessions/key.ts";
 import type { SessionLocks } from "../sessions/locks.ts";
 import type { StateStore } from "../sessions/store.ts";
+import { skillIndexFor } from "../skills/index-text.ts";
 import { recordSpend, resumedRunSpend } from "../spend/ledger.ts";
 import { envelopeStamp } from "../util/clock.ts";
 import { beginTurn, endTurn, withLogContext } from "../util/log-context.ts";
@@ -310,6 +311,11 @@ async function runAndDeliver(
       senderLabel: "scheduler",
       senderHandle: null,
       sandboxPath,
+      skillIndex: skillIndexFor({
+        config,
+        dataDir: config.paths.data_dir,
+        sessionKey: job.sessionKey,
+      }),
       // Wake-ups that carry generated images embed them as
       // content blocks so the model can SEE the result on this turn
       // instead of having to Read the path first.

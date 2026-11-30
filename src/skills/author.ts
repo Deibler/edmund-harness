@@ -38,6 +38,8 @@ export type AuthorInput = {
   description: string;
   /** Markdown body of SKILL.md (everything below the frontmatter). */
   instructions: string;
+  /** The skill's line in the prompt's index: the ask it is for. Optional. */
+  when?: string | null;
   /** Extra files shipped alongside SKILL.md (templates, reference data, scripts). */
   extraFiles: SkillFile[];
   /** Session key this skill is private to, or null for everyone. */
@@ -50,10 +52,17 @@ export type AuthorInput = {
 
 export type AuthorResult = { ok: true; record: InstallRecord } | { ok: false; reason: string };
 
-export function buildSkillMd(name: string, description: string, instructions: string): string {
-  // Keep the frontmatter single-line-safe: description feeds list_skills.
+export function buildSkillMd(
+  name: string,
+  description: string,
+  instructions: string,
+  when?: string | null,
+): string {
+  // Keep the frontmatter single-line-safe: description feeds list_skills,
+  // and `when` is the skill's line in the prompt's index.
   const desc = description.replace(/\s+/g, " ").trim();
-  return `---\nname: ${name}\ndescription: ${desc}\n---\n\n${instructions.trim()}\n`;
+  const trigger = (when ?? "").replace(/\s+/g, " ").trim();
+  return `---\nname: ${name}\ndescription: ${desc}\n${trigger ? `when: ${trigger}\n` : ""}---\n\n${instructions.trim()}\n`;
 }
 
 export function authorSkill(input: AuthorInput): AuthorResult {
@@ -69,7 +78,7 @@ export function authorSkill(input: AuthorInput): AuthorResult {
   }
 
   const files: SkillFile[] = [
-    { path: "SKILL.md", content: buildSkillMd(name, description, instructions) },
+    { path: "SKILL.md", content: buildSkillMd(name, description, instructions, input.when) },
     ...extraFiles,
   ];
 
@@ -98,6 +107,8 @@ export type UpdateInput = {
   description?: string;
   /** New SKILL.md body; omit to keep current. */
   instructions?: string;
+  /** New line for the prompt's index; omit to keep current. */
+  when?: string;
   /** Files to add or overwrite by path. Existing files not named here are kept. */
   extraFiles: SkillFile[];
   /** Caller's session key — must match the skill's scope unless scope is null. */
@@ -155,6 +166,9 @@ export function updateAuthoredSkill(input: UpdateInput): AuthorResult {
   const current = parseSkillMd(readFileSync(manifestPath, "utf8"));
   const description = input.description?.trim() || current.description;
   const instructions = input.instructions?.trim() || current.instructions;
+  // The manifest is written again from its parts, so every part it has is
+  // carried: a field left out here is deleted from the skill by any edit.
+  const when = input.when?.trim() || current.when;
   if (input.extraFiles.some((f) => f.path === "SKILL.md")) {
     return {
       ok: false,
@@ -163,7 +177,7 @@ export function updateAuthoredSkill(input: UpdateInput): AuthorResult {
   }
 
   const files: SkillFile[] = [
-    { path: "SKILL.md", content: buildSkillMd(name, description, instructions) },
+    { path: "SKILL.md", content: buildSkillMd(name, description, instructions, when) },
     ...input.extraFiles,
   ];
   const vet = vetFiles(files);
@@ -197,17 +211,21 @@ export function skillVisibleTo(record: InstallRecord | undefined, sessionKey: st
   return !record.scope || record.scope === sessionKey;
 }
 
-function parseSkillMd(md: string): { description: string; instructions: string } {
+function parseSkillMd(md: string): {
+  description: string;
+  instructions: string;
+  when: string | null;
+} {
   const fm = md.match(/^---\n([\s\S]*?)\n---\n?/);
-  let description = "";
-  if (fm?.[1]) {
-    const line = fm[1].split("\n").find((l) => l.trim().toLowerCase().startsWith("description:"));
-    if (line)
-      description = line
-        .replace(/^[^:]*:\s*/, "")
-        .trim()
-        .replace(/^["']|["']$/g, "");
-  }
+  const value = (key: string): string => {
+    const line = fm?.[1]?.split("\n").find((l) => l.trim().toLowerCase().startsWith(`${key}:`));
+    return line
+      ? line
+          .replace(/^[^:]*:\s*/, "")
+          .trim()
+          .replace(/^["']|["']$/g, "")
+      : "";
+  };
   const instructions = fm ? md.slice(fm[0].length).trim() : md.trim();
-  return { description, instructions };
+  return { description: value("description"), instructions, when: value("when") || null };
 }
