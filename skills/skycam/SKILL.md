@@ -1,6 +1,7 @@
 ---
 name: skycam
 description: The sky camera over the house (openskycam, camera sky01, Lancaster County PA), through the `mcp__openskycam__*` tools. Use when someone asks what the sky looks like, to see the camera, for a picture of the sky at some moment, for recorded footage, for what the detection models found (planes, birds, meteors), or to build and run a detection workflow. Photos come from recorded video, one to three minutes behind live.
+when: someone asks what the sky looks like, for camera footage, or what the sky detectors found
 ---
 
 # skycam

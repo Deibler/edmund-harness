@@ -25,6 +25,8 @@ export type PlateInfo = {
   needs: Need[];
   supportUsed: boolean;
   objects: string[];
+  /** The nozzle diameter the plate was sliced for ("0.4"); empty when the file does not say. */
+  nozzle: string;
 };
 
 const attr = (tag: string, name: string) =>
@@ -51,6 +53,7 @@ export function parseSliceInfo(xml: string): PlateInfo[] {
       weightG: Number(meta("weight")) || 0,
       needs,
       supportUsed: meta("support_used") === "true",
+      nozzle: meta("nozzle_diameters").split(/[\s,;]+/)[0] ?? "",
       objects: (block.match(/<object [^>]*\/>/g) ?? []).map((t) => attr(t, "name")),
     });
   }

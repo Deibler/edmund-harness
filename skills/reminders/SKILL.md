@@ -1,6 +1,7 @@
 ---
 name: reminders
 description: Schedule future events that wake you up in the same iMessage conversation.
+when: someone wants to be reminded of something, or you need to wake up later in this conversation
 ---
 
 # reminders

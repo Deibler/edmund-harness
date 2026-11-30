@@ -1,6 +1,7 @@
 ---
 name: agents
 description: Delegate long-running work (research, deep summaries, multi-step analysis) to detached sub-agents. Edmund orchestrates; the sub-agent does the task in the background. MANDATORY for any task >30s — spawning releases the session lock so new messages are processed immediately.
+when: work that will run past about 30 seconds or takes many steps, to hand to a background agent
 ---
 
 # agents

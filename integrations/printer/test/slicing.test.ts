@@ -198,7 +198,7 @@ describe("the slicer's words", () => {
   });
 
   test("slice info gives each filament's grams and the plate's time", () => {
-    const xml = `<config><plate><metadata key="index" value="1"/><metadata key="prediction" value="935"/><metadata key="weight" value="3.66"/><metadata key="support_used" value="false"/><object identify_id="15" name="cube.stl" skipped="false" /><filament id="1" tray_info_idx="GFA00" type="PLA" color="#00AE42" used_m="1.21" used_g="3.66"/></plate></config>`;
+    const xml = `<config><plate><metadata key="index" value="1"/><metadata key="nozzle_diameters" value="0.4"/><metadata key="prediction" value="935"/><metadata key="weight" value="3.66"/><metadata key="support_used" value="false"/><object identify_id="15" name="cube.stl" skipped="false" /><filament id="1" tray_info_idx="GFA00" type="PLA" color="#00AE42" used_m="1.21" used_g="3.66"/></plate></config>`;
     const [p] = parseSliceInfo(xml);
     expect(p).toEqual({
       index: 1,
@@ -207,7 +207,12 @@ describe("the slicer's words", () => {
       needs: [{ index: 1, type: "PLA", color: "#00AE42", grams: 3.66, infoIdx: "GFA00" }],
       supportUsed: false,
       objects: ["cube.stl"],
+      nozzle: "0.4",
     });
+    // A file that does not say which nozzle it was sliced for is not guessed at.
+    expect(
+      parseSliceInfo(xml.replace(/<metadata key="nozzle_diameters"[^>]*>/, ""))[0]?.nozzle,
+    ).toBe("");
   });
 
   test("names are safe on the printer and on disk", () => {

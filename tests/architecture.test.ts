@@ -40,6 +40,7 @@ const LAYERS: { name: string; modules: string[] }[] = [
     name: "transports and registries",
     modules: [
       "announce",
+      "connections",
       "grok",
       "guests",
       "imessage",

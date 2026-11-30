@@ -1,6 +1,7 @@
 ---
 name: image-gen
 description: Generate an image and send it as an iMessage attachment.
+when: one quick image to generate and send as an attachment
 ---
 
 # image-gen

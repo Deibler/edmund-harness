@@ -1,6 +1,7 @@
 ---
 name: teams
 description: Coordinate multiple sub-agents as one unit — parallel investigation, multi-stage pipelines, or side-by-side comparisons. One `spawn_team` call replaces N `spawn_agent` calls, shares a scratch dir between members, and fires ONE wake-up event when everyone's done (not one per member).
+when: a job splits across several sub-agents, such as parallel research, a pipeline or a comparison
 ---
 
 # teams

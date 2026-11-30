@@ -1,6 +1,7 @@
 ---
 name: video
 description: Work with video files — understand what's in a clip, pull frames you can actually look at, edit (trim/join/retime/overlay/re-encode), verify a cut is clean, and deliver it over iMessage. Use whenever someone sends a video, asks for edits to one, or you're producing/forwarding a clip.
+when: someone sends a video, wants one edited, or you are making or forwarding a clip
 ---
 
 # video

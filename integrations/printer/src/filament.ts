@@ -137,6 +137,15 @@ export function swapInstructions(plan: Plan): string {
   return lines.join("\n");
 }
 
+/**
+ * Which filament a plan prints from which tray, and what those trays hold:
+ * equal for two plans only when a person would load and see the same thing.
+ */
+export function planFingerprint(plan: Plan): string {
+  const from = plan.assignments.map((a) => `${a.need.index}>${a.tray.trayId}`).join(",");
+  return `${from}|${trayFingerprint(plan.assignments.map((a) => a.tray))}`;
+}
+
 /** A stable fingerprint of what is loaded where, to tell whether the AMS changed since a yes. */
 export function trayFingerprint(trays: Tray[], ids?: number[]): string {
   const keep = ids ? trays.filter((t) => ids.includes(t.trayId)) : trays;

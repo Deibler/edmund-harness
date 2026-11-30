@@ -10,6 +10,7 @@ import { Database } from "bun:sqlite";
 import { existsSync, readdirSync, realpathSync, rmSync, statSync, unlinkSync } from "node:fs";
 import { extname, join, relative, resolve } from "node:path";
 import type { Config } from "../../../src/config/config.ts";
+import { ConnectionStore } from "../../../src/connections/store.ts";
 import type { CronStore } from "../../../src/cron/store.ts";
 import type { GhostPrefsStore } from "../../../src/ghost/prefs.ts";
 import { eraseIdeations } from "../../../src/ideation/portal.ts";
@@ -394,7 +395,23 @@ export function eraseAll(args: {
     detail.push("pages made for you: failed");
   }
 
-  // 7. Fresh conversation thread.
+  // 7. Accounts they connected, with the logins saved for them. Only where a
+  //    connection was ever made: opening the store creates its database.
+  try {
+    if (existsSync(join(args.config.paths.data_dir, "db", "connections.db"))) {
+      const store = new ConnectionStore(args.config.paths.data_dir);
+      try {
+        const n = store.deleteForSession(sessionKey);
+        if (n > 0) detail.push(`${n} connected account${n === 1 ? "" : "s"}`);
+      } finally {
+        store.close();
+      }
+    }
+  } catch {
+    detail.push("connected accounts: failed");
+  }
+
+  // 8. Fresh conversation thread.
   args.state.setClaudeSessionId(sessionKey, null);
   detail.push("conversation memory reset");
 

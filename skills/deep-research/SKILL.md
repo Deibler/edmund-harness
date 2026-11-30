@@ -1,6 +1,7 @@
 ---
 name: deep-research
 description: Multi-agent deep-research orchestrator. Plans 2-6 sub-queries, fans out parallel researchers, synthesizer merges into a brief + 3-bullet iMessage summary. Use when one-shot web_search won't cover the angles.
+when: a question needs several angles researched at once and one web search will not cover it
 ---
 
 # Deep Research

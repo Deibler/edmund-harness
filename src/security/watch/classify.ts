@@ -370,6 +370,15 @@ function bashMeaning(command: string, downloaded: readonly string[]): Meaning {
 // --- the other tools -----------------------------------------------------------
 
 const HARNESS = "mcp__edmund-harness__";
+/** Tools of a person's own connected server; the prefix is SERVER_PREFIX in src/connections/remote.ts. */
+const PERSONAL = "mcp__acct-";
+
+/** Every string anywhere in a call's arguments. */
+function stringsIn(value: unknown, depth = 0): string[] {
+  if (typeof value === "string") return [value];
+  if (depth > 6 || value === null || typeof value !== "object") return [];
+  return Object.values(value as Record<string, unknown>).flatMap((v) => stringsIn(v, depth + 1));
+}
 
 /** Tools whose answer is a page from the web. */
 const WEB_READS = new Set([
@@ -479,6 +488,16 @@ export function meaningOf(
   }
 
   if (tool.startsWith(HARNESS)) return harnessMeaning(tool.slice(HARNESS.length), input, context);
+
+  // A server a person connected for themselves (src/connections/): `acct-` is
+  // a prefix only those have. What it answers was written by someone else,
+  // and what it is called with leaves this machine.
+  if (tool.startsWith(PERSONAL)) {
+    const m = empty(`${tool.slice("mcp__".length)} ${clip(JSON.stringify(input), 100)}`);
+    m.readsUntrusted = true;
+    m.outbound = stringsIn(input).join(" ");
+    return m;
+  }
 
   return empty(`${tool} ${clip(JSON.stringify(input), 120)}`);
 }

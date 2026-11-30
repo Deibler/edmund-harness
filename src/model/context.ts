@@ -14,6 +14,8 @@ type PromptInput = {
   senderLabel: string;
   senderHandle: string | null;
   sandboxPath: string;
+  /** The conversation's skill index, built by whoever starts the turn. */
+  skillIndex?: string;
   guest?: {
     tier: "keyed-guest" | "vouched";
     campaignContextPath: string | null;
@@ -41,6 +43,9 @@ export function buildRunSystemPrompt(input: PromptInput, config: Config): string
           config,
         ),
     radarOmegaEnabled: intSettings.radaromega(config).enabled,
+    // A guest on the reduced loadout has no skill tools, so it is told of no
+    // skills, whatever the caller built. Decided here, where it is used.
+    skillIndex: isGuest ? "" : (input.skillIndex ?? ""),
     guestTier: input.guest?.tier ?? null,
     guestLoadout: input.guest?.loadout ?? null,
     campaignContextPath: input.guest?.campaignContextPath ?? null,

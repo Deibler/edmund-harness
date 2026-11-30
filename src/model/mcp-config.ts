@@ -1,8 +1,19 @@
-import { chmodSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Config } from "../config/config.ts";
+import { allowsPrivateHosts, appNameOf, mayConnect } from "../connections/policy.ts";
+import { SERVER_PREFIX } from "../connections/remote.ts";
+import { sessionServers, sharedStore } from "../connections/servers.ts";
 import * as intSettings from "../integrations/settings.ts";
 import { type SessionTier, hostAccess, tierForSessionKey } from "../security/policy.ts";
 import { log } from "../util/log.ts";
@@ -89,7 +100,9 @@ function configuredMcpServers(
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [name, srv] of Object.entries(config.mcp_servers ?? {})) {
-    if (RESERVED_SERVER_NAMES.has(name)) {
+    // `acct-` names are the servers people connect for themselves; a shared
+    // server under one would be replaced in that person's turns by theirs.
+    if (RESERVED_SERVER_NAMES.has(name) || name.startsWith(SERVER_PREFIX)) {
       log.warn("mcp-config", "configured MCP server skipped: the name is reserved", { name });
       continue;
     }
@@ -132,6 +145,51 @@ export function pickMcpConfig(
 ): string {
   if (opts.tier === "contact") return opts.browser ? paths.contactWithBrowser : paths.contact;
   return opts.browser ? paths.withBrowser : paths.default;
+}
+
+/**
+ * The loadout for one non-guest conversation: the tier's file, and beside it
+ * the servers this person connected for themselves (src/connections/), when
+ * there are any. Those are in no shared file: a personal connection is one
+ * person's login, and only the turns of the conversation it was made in may
+ * load it. `connections` goes in the warm worker's rebind key, so the turn
+ * after a sign-in starts a worker that has the new server.
+ *
+ * A conversation with no connections gets the shared file itself, so nothing
+ * changes for it. A store that cannot be read does the same: a connection
+ * must never be why a turn fails to start.
+ */
+export function sessionMcpConfig(
+  config: Config,
+  paths: McpConfigPaths,
+  opts: { tier: SessionTier; browser: boolean; sessionKey: string },
+): { path: string; connections: string } {
+  const base = pickMcpConfig(paths, opts);
+  if (!mayConnect(config, opts.tier, opts.sessionKey)) return { path: base, connections: "" };
+  try {
+    const dataDir = resolve(config.paths.data_dir);
+    const { servers, fingerprint } = sessionServers(sharedStore(dataDir), opts.sessionKey, {
+      dataDir,
+      bun: findBin("bun") ?? "bun",
+      allowPrivate: allowsPrivateHosts(config),
+      clientName: appNameOf(config),
+      keyed: config.connections?.keyed ?? {},
+    });
+    if (!fingerprint) return { path: base, connections: "" };
+    const shared = JSON.parse(readFileSync(base, "utf8")) as {
+      mcpServers: Record<string, unknown>;
+    };
+    const tag = createHash("sha256").update(opts.sessionKey).digest("hex").slice(0, 16);
+    const path = join(dataDir, "run", `mcp-session-${tag}${opts.browser ? "-browser" : ""}.json`);
+    writePrivate(path, { ...shared.mcpServers, ...servers });
+    return { path, connections: fingerprint };
+  } catch (err) {
+    log.warn("mcp-config", "personal connections left out of this turn", {
+      session: opts.sessionKey,
+      error: (err as Error).message,
+    });
+    return { path: base, connections: "" };
+  }
 }
 
 export function ensureMcpConfig(config: Config): McpConfigPaths {

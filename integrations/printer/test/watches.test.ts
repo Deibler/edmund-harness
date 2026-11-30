@@ -6,7 +6,7 @@ import { trayFingerprint } from "../src/filament.ts";
 import { loadErrorDb } from "../src/hms.ts";
 import { type PrinterState, normalize } from "../src/report.ts";
 import { PrinterStore, type Watch } from "../src/store.ts";
-import { allTrays, evaluateWatch, formatMinutes, statusLine } from "../src/watches.ts";
+import { allTrays, errorKeys, evaluateWatch, formatMinutes, statusLine } from "../src/watches.ts";
 
 const db = loadErrorDb();
 const st = (patch: Record<string, unknown>): PrinterState =>
@@ -95,25 +95,49 @@ describe("wake-ups", () => {
     const state = watch({ kind: "state", repeat: true, auto: true, printKey: "P1" });
     const error = watch({ kind: "error", repeat: true, auto: true, printKey: "P1" });
     const err = { attr: 0x05000200, code: 0x0003000a };
-    // Its own print, its own end included.
-    expect(evaluateWatch(state, st({}), st({ gcode_state: "FINISH" }), ctx())).toContain(
-      "printing to finished",
+    expect(evaluateWatch(state, st({}), st({ gcode_state: "PAUSE" }), ctx())).toContain(
+      "printing to paused",
     );
     expect(evaluateWatch(error, st({}), st({ hms: [err] }), ctx())).not.toBeNull();
     // Idle afterwards, and the next print.
     expect(evaluateWatch(error, st({}), st({ hms: [err] }), ctx(""))).toBeNull();
-    expect(
-      evaluateWatch(
-        state,
-        st({ gcode_state: "FINISH" }),
-        st({ gcode_state: "PREPARE" }),
-        ctx("P2"),
-      ),
-    ).toBeNull();
-    expect(evaluateWatch(state, st({}), st({ gcode_state: "FINISH" }), ctx("P2"))).toBeNull();
+    expect(evaluateWatch(state, st({}), st({ gcode_state: "PAUSE" }), ctx("P2"))).toBeNull();
     // One set by hand with no print covers every print.
     const any = watch({ kind: "state", repeat: true });
     expect(evaluateWatch(any, st({}), st({ gcode_state: "FINISH" }), ctx("P2"))).not.toBeNull();
+  });
+
+  // A start used to set three wake-ups that all fired when a print stopped:
+  // the state changed, the print "finished", an error appeared. The runtime
+  // tells a followed print's end itself, once, with the reason.
+  test("the wake-ups a start sets leave the end of the print to the runtime's one report", () => {
+    const state = watch({ kind: "state", repeat: true, auto: true, printKey: "P1" });
+    const error = watch({ kind: "error", repeat: true, auto: true, printKey: "P1" });
+    const finish = watch({ kind: "finish", auto: true, printKey: "P1" });
+    const running = st({});
+    for (const end of ["FINISH", "FAILED"]) {
+      expect(evaluateWatch(state, running, st({ gcode_state: end }), ctx())).toBeNull();
+      expect(evaluateWatch(finish, running, st({ gcode_state: end }), ctx())).toBeNull();
+    }
+    // The reason arrives after the stop, as a print error on a printer that is no longer printing.
+    const stopped = st({ gcode_state: "FAILED" });
+    const named = st({ gcode_state: "FAILED", print_error: 0x0300400c });
+    expect(evaluateWatch(error, stopped, named, ctx())).toBeNull();
+    // Getting going is not news either.
+    expect(evaluateWatch(state, st({ gcode_state: "PREPARE" }), running, ctx())).toBeNull();
+    // Pauses and resumes are, and so is an error while it runs.
+    expect(evaluateWatch(state, running, st({ gcode_state: "PAUSE" }), ctx())).toContain("paused");
+    expect(evaluateWatch(state, st({ gcode_state: "PAUSE" }), running, ctx())).toContain(
+      "paused to printing",
+    );
+    expect(evaluateWatch(error, running, st({ print_error: 0x07008003 }), ctx())).not.toBeNull();
+    // Wake-ups someone asked for by hand keep their meaning: every end, every error.
+    const asked = watch({ kind: "finish", printKey: "P1" });
+    expect(evaluateWatch(asked, running, st({ gcode_state: "FAILED" }), ctx())).toContain(
+      "stopped before finishing",
+    );
+    const anyError = watch({ kind: "error", repeat: true });
+    expect(evaluateWatch(anyError, stopped, named, ctx())).toContain("The task was canceled");
   });
 
   test("a new print retires the watches bound to earlier ones", () => {
@@ -155,6 +179,42 @@ describe("wake-ups", () => {
     expect(evaluateWatch(w, st({ hms: [err] }), st({ hms: [err] }), ctx())).toBeNull();
     expect(evaluateWatch(w, st({}), st({ print_error: 0x0300400c }), ctx())).toContain(
       "The task was canceled.",
+    );
+  });
+
+  // The first report after a restart has no earlier report to compare with.
+  // Every standing error used to read as new, so each restart during a print
+  // woke that print's conversation about an error it already knew of.
+  test("after a restart, an error the watch had already seen is not new, and one it had not seen is", () => {
+    const known = { attr: 0x05000200, code: 0x0003000a };
+    const other = { attr: 0x03000000, code: 0x00030001 };
+    const standing = st({ hms: [known] });
+    const seen = watch({ kind: "error", repeat: true, baseline: errorKeys(standing) });
+    expect(evaluateWatch(seen, null, standing, ctx())).toBeNull();
+    const more = evaluateWatch(seen, null, st({ hms: [known, other] }), ctx());
+    expect(more).toContain("0300_0000_0003_0001");
+    expect(more).not.toContain("0500_0200_0003_000A");
+    // A watch that has seen nothing takes whatever is there as new.
+    expect(evaluateWatch(watch({ kind: "error", repeat: true }), null, standing, ctx())).toContain(
+      "0500_0200_0003_000A",
+    );
+    // A print error is remembered the same way.
+    const failed = st({ print_error: 0x0300400c });
+    const sawIt = watch({ kind: "error", repeat: true, baseline: errorKeys(failed) });
+    expect(evaluateWatch(sawIt, null, failed, ctx())).toBeNull();
+    // With an earlier report in hand, that report is the comparison, not the memory.
+    expect(evaluateWatch(seen, st({}), standing, ctx())).toContain("0500_0200_0003_000A");
+  });
+
+  // The first start with a first-layer look set none: the printer was still
+  // reporting layer 326 of the print before while it got ready.
+  test("a layer wake-up waits for the print to be running: a print getting ready shows the last one's layers", () => {
+    const first = watch({ kind: "layer", threshold: 2, auto: true, printKey: "P1" });
+    const gettingReady = st({ gcode_state: "PREPARE", layer_num: 326, total_layer_num: 326 });
+    expect(evaluateWatch(first, null, gettingReady, ctx())).toBeNull();
+    expect(evaluateWatch(first, gettingReady, st({ layer_num: 1 }), ctx())).toBeNull();
+    expect(evaluateWatch(first, st({ layer_num: 1 }), st({ layer_num: 2 }), ctx())).toContain(
+      "layer 2 of 100",
     );
   });
 

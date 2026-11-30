@@ -1,6 +1,7 @@
 ---
 name: instant-share
 description: Share interactive web artifacts via secure, verified public URLs. Build React apps, multiplayer games, dashboards, reports. Features auth tokens, admin panel, auto-expire, and link verification. Uses free Cloudflare Quick Tunnels.
+when: sharing a web page, app, game, dashboard or report you built as a public link
 ---
 
 # Instant Share

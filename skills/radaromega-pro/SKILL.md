@@ -1,6 +1,7 @@
 ---
 name: radaromega-pro
 description: GLOBAL RadarOmega playbook — read WITH the base radaromega skill before any weather work in any chat. Verified tool-reliability table, the full satellite/NDFD/MRMS/model product inventories, execute_js recipes for everything the tools can't reach (sector, model run, mode, fronts), data-source routing, and a meteorologist's guide to which visual answers which question.
+when: any weather work; read together with radaromega, it holds the product lists and recipes
 ---
 
 # radaromega-pro

@@ -1,0 +1,572 @@
+key	default	kind	label	values_or_unit	help
+accel_to_decel_enable	0	process	Enable accel_to_decel		Klipper's max_accel_to_decel will be adjusted automatically
+accel_to_decel_factor	50%	process	accel_to_decel	%	Klipper's max_accel_to_decel will be adjusted to this percent of acceleration
+activate_air_filtration	0	filament	Activate air filtration		Activate for better air filtration
+additional_cooling_fan_speed	70	filament	Fan speed	%	Speed of auxiliary part cooling fan. Auxiliary fan will run at this speed during printing except the first several layers which are defined by no cooling layers
+additional_fan_full_speed_layer	0	filament	Full fan speed at layer		Auxiliary fan speed will be ramped up linearly from layer "For the first" to maximum at layer "Full fan speed at layer". "Full fan speed at layer" will be ignored if lower than "For the first", in which case the fan will be running at maximum allowed speed at layer "For the first" + 1.
+alternate_extra_wall	0	process	Alternate extra wall		Add an extra wall on alternating layers to improve layer bonding and part strength without the full cost of a permanent extra wall.
+ams_filament_load_time_ams	0	machine	AMS filament load time	s	Filament load time when printing with an AMS. For statistics only
+ams_filament_load_time_ams_lite	0	machine	AMS Lite filament load time	s	Filament load time when printing with an AMS Lite. For statistics only
+ams_filament_load_time_n3f_s	0	machine	N3F/N3S filament load time	s	Filament load time when printing with an N3F or N3S. For statistics only
+ams_filament_unload_time_ams	0	machine	AMS filament unload time	s	Filament unload time when printing with an AMS. For statistics only
+ams_filament_unload_time_ams_lite	0	machine	AMS Lite filament unload time	s	Filament unload time when printing with an AMS Lite. For statistics only
+ams_filament_unload_time_n3f_s	0	machine	N3F/N3S filament unload time	s	Filament unload time when printing with an N3F or N3S. For statistics only
+apply_scarf_seam_on_circles	1	process	Scarf Seam On Compensation Circles		Scarf seam will be applied on circles for better dimensional accuracy.
+auxiliary_fan	1	machine	Auxiliary part cooling fan		Enable this option if machine has auxiliary part cooling fan
+avoid_crossing_wall_includes_support	0	process	Avoid crossing wall - Includes support		Including support while avoiding crossing wall.
+bed_custom_model		machine	Bed custom model		
+bed_custom_texture		machine	Bed custom texture		
+bed_exclude_area		machine	Bed exclude area		Unprintable area in XY plane. For example, X1 Series printers use the front left corner to cut filament during filament change. The area is expressed as polygon by points in following format: "XxY, XxY, ..."
+bed_heat_soak_area		machine			
+bed_temperature_formula	by_first_filament	machine	Bed temperature type	by_first_filament | by_highest_temp	This option determines how the bed temperature is set during slicing: based on the temperature of the first filament or the highest temperature of the printed filaments.
+before_layer_change_gcode		machine	Before layer change G-code		This G-code is inserted at every layer change before lifting z
+best_object_pos	0.5,0.5	machine	Best object position		Best auto arranging position in range [0,1] w.r.t. bed shape.
+bottom_color_penetration_layers	3	process	Bottom paint penetration layers		This is the number of layers of bottom paint penetration.
+bottom_shell_layers	3	process	Bottom shell layers		This is the number of solid layers of bottom shell, including the bottom surface layer. When the thickness calculated by this value is thinner than bottom shell thickness, the bottom shell layers will be increased
+bottom_shell_thickness	0	process	Bottom shell thickness	mm	The number of bottom solid layers is increased when slicing if the thickness calculated by bottom shells layers is thinner than this value. This can avoid having too thin shell when layer height is small. 0 means that this setting is disabled and thickness of bottom shell is absolutely determained by bottom shell layers
+bottom_surface_density	100%	process	Bottom surface density	%	Density of bottom surface infill, 100% means a fully solid filled top layer.Lower values create a textured bottom surface, Intended for aesthetic or functional purposes, not to fix issues such as over-extrusion.WARNING: Lowering this value may negatively affect bed adhesion.
+bottom_surface_pattern	monotonic	process	Bottom surface pattern		Line pattern of bottom surface infill, not bridge infill
+bridge_angle	0	process	Bridge direction	°	Bridging angle override. If left to zero, the bridging angle will be calculated automatically. Otherwise the provided angle will be used for external bridges. Use 180°for zero angle.
+bridge_flow	1	process	Bridge flow		Decrease this value slightly(for example 0.9) to reduce the amount of material for bridge, to improve sag
+bridge_no_support	0	process	Don't support bridges		Don't support the whole bridge area which makes support very large. Bridge usually can be printing directly without support if not very long
+bridge_speed	50	process	Bridge	mm/s	Speed of bridge and completely overhang wall
+brim_object_gap	0.1	process	Brim-object gap	mm	A gap between innermost brim line and object can make brim be removed more easily
+brim_type	auto_brim	process	Brim type	auto_brim | brim_ears | outer_only | inner_only | outer_and_inner | no_brim	This controls the generation of the brim at outer and/or inner side of models. Auto means the brim width is analysed and calculated automatically.
+brim_width	5	process	Brim width	mm	Distance from model to the outermost brim line
+chamber_temperatures	0	filament	Chamber temperature	°C	Higher chamber temperature can help suppress or reduce warping and potentially lead to higher interlayer bonding strength for high temperature materials like ABS, ASA, PC, PA and so on.At the same time, the air filtration of ABS and ASA will get worse.While for PLA, PETG, TPU, PVA and other low temperature materials,the actual chamber temperature should not be high to avoid cloggings, so 0 which stands for turning off is highly recommended
+change_filament_gcode	;======== P2S filament_change gcode ==========\n;===== 2026/... (6766 characters)	machine	Change filament G-code		This gcode is inserted when change filament, including T command to trigger tool change
+circle_compensation_manual_offset	0	process	User Customized Offset	mm	If you want to have tighter or looser assemble, you can set this value. When it is positive, it indicates tightening, otherwise, it indicates loosening
+circle_compensation_speed	200	filament	Circle Compensation Speed	mm/s	circle_compensation_speed
+close_additional_fan_first_x_layers	1	filament	For the first	layers	Set special auxiliary cooling fan for the first certain layers.
+close_fan_the_first_x_layers	1	filament	For the first	layers	Set special cooling fan for the first certain layers.The part cooling fan of the first layer used to be closed to get better build plate adhesion and used for auto cooling function
+compatible_printers_condition		process	Compatible machine condition		A boolean expression using the configuration values of an active printer profile.
+complete_print_exhaust_fan_speed	70	filament	Fan speed	%	Speed of exhuast fan after printing completes
+cool_plate_temp	35	filament	Other layers	°C	Bed temperature for layers except the initial one. Value 0 means the filament does not support to print on the Cool Plate
+cool_plate_temp_initial_layer	35	filament	Initial layer	°C	Bed temperature of the initial layer. Value 0 means the filament does not support to print on the Cool Plate
+cooling_filter_enabled	0	machine	Use cooling filter		Enable this if printer support cooling filter
+cooling_perimeter_transition_distance	10	filament	Perimeter transition distance	mm	Distance in millimeters before the end of slowed perimeters where the original print speed is gradually restored. This reduces quality issues when transitioning from slowed features to fast external perimeter printing. Only applies when 'Consistent surface' cooling logic is selected. Recommended value: 5-10mm. Set to 0 to disable.
+cooling_slowdown_logic	uniform_cooling	filament	Cooling slowdown logic	uniform_cooling | consistent_surface	Determines how the printer slows down when minimum layer time isn't reached. 'Uniform cooling' slows down all print features equally (current default behavior). 'Consistent surface' prioritizes slowing infill and internal perimeters first, preserving external perimeter speed for better surface finish on glossy filaments. This helps reduce VFA (Vertical Fine Artifacts) and maintains consistent surface shine.
+counter_coef_1	0	filament	Counter Coef 1		counter_coef_1
+counter_coef_2	0.008	filament	Contour Coef 2		counter_coef_2
+counter_coef_3	-0.041	filament	Contour Coef 3	mm	counter_coef_3
+counter_limit_max	0.033	filament	Contour limit max	mm	counter_limit_max
+counter_limit_min	-0.035	filament	Contour limit min	mm	counter_limit_min
+counterbore_hole_bridging	none	process	Bridge counterbore holes	none | partiallybridge | sacrificiallayer	This option creates bridges for counterbore holes, allowing them to be printed without support. Available modes include: 1. None: No bridge is created 2. Partially Bridged: Only a part of the unsupported area will be bridged 3. Sacrificial Layer: A full sacrificial bridge layer is created
+curr_bed_type	Textured PEI Plate	project	Bed type	Cool Plate | Engineering Plate | High Temp Plate | Textured PEI Plate | Supertack Plate	Bed types supported by the printer
+default_acceleration	10000	process	Normal printing	mm/s²	The default acceleration of both normal printing and travel except initial layer
+default_ams_type	-1	machine	Default AMS type		The default AMS type used to estimate filament load/unload time, stored as the AMS timing type enum value. It comes from the printer preset and does not reflect the AMS currently attached to the machine.
+default_filament_colour	""	filament	Default color		Default filament color
+default_filament_profile	"Bambu PLA Basic @BBL P2S"	machine	Default filament profile		Default filament profile when switch to this machine profile
+default_jerk	0	process	Default	mm/s	Default jerk
+default_nozzle_volume_type	Standard	machine	Default Nozzle Volume Type		Default Nozzle volume type for extruders in this printer
+default_print_profile	0.20mm Standard @BBL P2S	machine	Default process profile		Default process profile when switch to this machine profile
+deretraction_speed	30	machine	Deretraction Speed	mm/s	Speed for reloading filament into extruder. Zero means the same speed as retraction
+detect_floating_vertical_shell	1	process	Detect floating vertical shells		Detect overhang paths in vertical shells and slow them by bridge speed.
+detect_narrow_internal_solid_infill	1	process	Detect narrow internal solid infill		This option will auto detect narrow internal solid infill area. If enabled, concentric pattern will be used for the area to speed printing up. Otherwise, rectilinear pattern is used defaultly.
+detect_overhang_wall	1	process	Detect overhang wall		Detect the overhang percentage relative to line width and use different speed to print. For 100 percent overhang, bridge speed is used.
+detect_thin_wall	0	process	Detect thin wall		Detect thin wall which can't contain two line width. And use single line to print. Maybe printed not very well, because it's not closed loop
+diameter_limit	50	filament	Diameter limit	mm	diameter_limit
+different_settings_to_system	;;	internal			
+draft_shield	disabled	process	Draft shield	disabled | limited | enabled	With draft shield active, the skirt will be printed skirt_distance from the object, possibly intersecting brim.
+during_print_exhaust_fan_speed	70	filament	Fan speed	%	Speed of exhaust fan during printing.This speed will overwrite the speed in filament custom gcode
+elefant_foot_compensation	0.15	process	Elephant foot compensation	mm	Shrink the initial layer on build plate to compensate for elephant foot effect
+embedding_wall_into_infill	0	process	Embedding the wall into the infill		Embedding the wall into parts where the wall loops are absent ensures that the wall connects seamlessly to the infill.
+enable_arc_fitting	1	process	Arc fitting		Enable this to get a G-code file which has G2 and G3 moves. And the fitting tolerance is the same as resolution
+enable_circle_compensation	0	process	Auto circle contour-hole compensation		Expirment feature to compensate the circle holes and circle contour. This feature is used to improve the accuracy of the circle holes and contour within the diameter below 50mm. Only support PLA Basic, PLA CF, PET CF, PETG CF and PETG HF.
+enable_filament_dynamic_map	0	project	Enable filament dynamic map		Support filament map to different nozzle
+enable_height_slowdown	0	process	Slow down by height		Enable this option to slow printing down by height
+enable_long_retraction_when_cut	2	machine			
+enable_mixed_color_sublayer	0	process	Mixed color sublayer		Enable mixed color sublayer splitting. When enabled, layers containing mixed color filaments will be split into sub-layers to achieve color mixing effects.
+enable_order_independent_overlap_carving	0	process	Order-independent overlap carving		When enabled, overlapping model parts are carved by bounding-box size so smaller embedded parts are not removed by larger parts due to volume order.
+enable_overhang_bridge_fan	1	filament	Force cooling for overhang and bridge		Enable this option to optimize part cooling fan speed for overhang and bridge to get better cooling
+enable_overhang_speed	1	process	Slow down for overhang		Enable this option to slow printing down for different overhang degree
+enable_pre_heating	0	machine			
+enable_pressure_advance	0	filament	Enable pressure advance		Enable pressure advance, auto calibration result will be overwritten once enabled. Useless for Bambu Printer
+enable_prime_tower	1	process	Enable		The wiping tower can be used to clean up the residue on the nozzle and stabilize the chamber pressure inside the nozzle, in order to avoid appearance defects when printing objects.
+enable_support	0	process	Enable support		Enable support generation.
+enable_support_ironing	0	process	Enable ironing support interface		Ironing is using small flow to print on same height of surface again to make flat surface more smooth. This setting controls whether support interface or raft interface will be ironned.Support ironing could only works on solid interface,that is, support_interface_spacing was zero and support_interface_pattern was't grid
+enable_tower_interface_features	0	process	Enable tower interface features		When enabled, use dedicated temperature, pre-extrusion and purge settings for prime tower interface layers (where different materials meet), to improve multi-material tool change quality.
+enable_wrapping_detection	0	process	Enable clumping detection		Enable clumping detection
+enforce_support_layers	0	process	Enforce support for the first	layers	Generate support material for the specified number of layers counting from bottom,
+eng_plate_temp	55	filament	Other layers	°C	Bed temperature for layers except the initial one. Value 0 means the filament does not support to print on the Engineering Plate
+eng_plate_temp_initial_layer	55	filament	Initial layer	°C	Bed temperature of the initial layer. Value 0 means the filament does not support to print on the Engineering Plate
+ensure_vertical_shell_thickness	enabled	process	Ensure vertical shell thickness	disabled | partial | enabled	Add solid infill near sloping surfaces to guarantee the vertical shell thickness (top+bottom solid layers)
+exclude_object	1	process	Exclude objects		Enable this option to add EXCLUDE OBJECT command in g-code for klipper firmware printer
+extruder_ams_count		internal	Extruder ams count		Ams counts of per extruder
+extruder_clearance_dist_to_rod	36.5	machine	Distance to rod	mm	Horizontal distance of the nozzle tip to the rod's farther edge. Used for collision avoidance in by-object printing.
+extruder_clearance_height_to_lid	141.5	machine	Height to lid	mm	Distance of the nozzle tip to the lid. Used for collision avoidance in by-object printing.
+extruder_clearance_height_to_rod	32.5	machine	Height to rod	mm	Distance of the nozzle tip to the lower rod. Used for collision avoidance in by-object printing.
+extruder_clearance_max_radius	72	machine	Max Radius	mm	Max clearance radius around extruder. Used for collision avoidance in by-object printing.
+extruder_colour	#018001	machine	Extruder Color		Only used as a visual help on UI
+extruder_max_nozzle_count	1	machine			
+extruder_nozzle_stats		project			
+extruder_offset	0x0	machine	Extruder offset	mm	If your firmware doesn't handle the extruder displacement you need the G-code
+extruder_printable_area		machine	Extruder printable area		
+extruder_type	Direct Drive	machine	Type	Direct Drive | Bowden	This setting is only used for initial value of manual calibration of pressure advance. Bowden extruder usually has larger pa value. This setting doesn't influence normal slicing
+extruder_variant_list	"Direct Drive Standard,Direct Drive High Flow,Direct Drive E3D High Flow"	machine	Extruder variant list		Extruder variant list
+fan_cooling_layer_time	100	filament	Layer time	s	Part cooling fan will be enabled for layers of which estimated time is shorter than this value. Fan speed is interpolated between the minimum and maximum fan speeds according to layer printing time
+fan_direction	right	machine	Fan direction	undefine | left | right | both	Cooling fan direction of the printer
+fan_max_speed	100	filament	Fan speed	%	Part cooling fan speed may be increased when auto cooling is enabled. This is the maximum speed limitation of part cooling fan
+fan_min_speed	100	filament	Fan speed	%	Minimum speed for part cooling fan
+farthest_point_timelapse	1	machine	Farthest point timelapse		When enabled, the timelapse snapshot is taken at the farthest point from camera instead of traveling to the wipe tower or excess chute. Only effective in traditional timelapse mode on non-I3 printers.
+filament_adaptive_volumetric_speed	0	filament	Adaptive volumetric speed		When enabled, the extrusion flow is limited by the smaller of the fitted value (calculated from line width and layer height) and the user-defined maximum flow. When disabled, only the user-defined maximum flow is applied.
+filament_adhesiveness_category	100	filament	Adhesiveness Category		Filament category
+filament_bridge_speed	25	filament			
+filament_change_length	10	filament	Extruder change	mm	When changing the extruder, it is recommended to extrude a certain length of filament from the original extruder. This helps minimize nozzle oozing.
+filament_change_length_nc	10	filament	Hotend change	mm	When changing the hotend, it is recommended to extrude a certain length of filament from the original nozzle. This helps minimize nozzle oozing.
+filament_colour	#FFFFFF	project	Color		Only used as a visual help on UI
+filament_cooling_before_tower	10	filament	Wipe tower cooling	°C	Temperature drop before entering filament tower
+filament_cost	20	filament	Price	money/kg	Filament price. For statistics only
+filament_density	1.24	filament	Density	g/cm³	Filament density. For statistics only
+filament_deretraction_speed	nil	filament			
+filament_dev_ams_drying_ams_limitations	1	filament			
+filament_dev_ams_drying_heat_distortion_temperature	45	filament			
+filament_dev_ams_drying_temperature	45	filament			
+filament_dev_ams_drying_time	12	filament			
+filament_dev_chamber_drying_bed_temperature	70	filament			
+filament_dev_chamber_drying_time	12	filament			
+filament_dev_drying_cooling_temperature	45	filament			
+filament_dev_drying_softening_temperature	50	filament			
+filament_diameter	1.75	filament	Diameter	mm	Filament diameter is used to calculate extrusion in gcode, so it's important and should be accurate
+filament_enable_overhang_speed	1	filament			
+filament_end_gcode	"; filament end gcode \n\n"	filament	End G-code		End G-code when finish the printing of this filament
+filament_extruder_compatibility	0	filament	Filament-extruder compatibility		A single 32-bit int encoding the compatibility level of a filament across all extruders (up to 10). Every 3 bits represent one extruder (bits [3*i, 3*i+2] for extruder i). 0: printable, 1: error, 2: critical warning, 3: warning, 4-7: reserved
+filament_extruder_variant	"Direct Drive Standard"	filament	Filament's extruder variant		Filament's extruder variant
+filament_flow_ratio	0.98	filament	Flow ratio		The material may have volumetric change after switching between molten state and crystalline state. This setting changes all extrusion flow of this filament in gcode proportionally. Recommended value range is between 0.95 and 1.05. Maybe you can tune this value to get nice flat surface when there has slight overflow or underflow
+filament_flush_temp	0	filament	Flush temperature	°C	temperature when flushing filament. 0 indicates the upper bound of the recommended nozzle temperature range
+filament_flush_temp_fast	0	filament	Flush temperature	°C	Flush temperature used in fast purge mode.
+filament_flush_volumetric_speed	0	filament	Flush volumetric speed	mm³/s	Volumetric speed when flushing filament. 0 indicates the max volumetric speed
+filament_ids	GFL99	internal			
+filament_is_mixed	0	project	Is mixed filament		Whether this filament slot is a mixed filament composed of multiple physical filaments
+filament_is_support	0	filament	Support material		Support material is commonly used to print support and support interface
+filament_long_retractions_when_cut	nil	filament			
+filament_map	1	project	Filament map to extruder		Filament map to extruder
+filament_map_2	0	internal	Filament map plus for multi nozzle		Filament map to the index identified by extruder and nozzle_volume_type
+filament_map_mode	Auto For Flush	project	filament mapping mode	Auto For Flush | Auto For Match | Manual | Nozzle Manual | Default	filament mapping mode used as plate param
+filament_max_volumetric_speed	12	filament	Max volumetric speed	mm³/s	This setting stands for how much volume of filament can be melted and extruded per second. Printing speed is limited by max volumetric speed, in case of too high and unreasonable speed setting. Can't be zero
+filament_metal_stickiness	None	filament	Metal stickiness	None | Low | Medium | High	Indicates how strongly the filament tends to stick to the metal nozzle and leave residue. "None" means untested or custom filament, behaves the same as Low. Low: e.g. PLA - retraction can be safely skipped in infill areas. Medium: moderate stickiness - use with caution. High: e.g. PETG - retraction should not be skipped to avoid oozing artifacts on outer walls.
+filament_minimal_purge_on_wipe_tower	15	filament	Minimal purge on wipe tower	mm³	After a tool change, the exact position of the newly loaded filament inside
+filament_mixed_components	""	project	Mixed filament components		Comma-separated 1-based indices of component filaments, e.g. "1,3"
+filament_mixed_gradient	0	project	Mixed filament gradient		Enable Z-direction gradient mode for mixed filament sub-layers. When enabled, the sub-layer ratios vary linearly across layers.
+filament_mixed_gradient_curve	""	project	Mixed filament gradient curve		Optional Photoshop-style custom curve mapping Z progress to the first component ratio. Encoded as pipe-separated control points, either "x,y" (legacy) or "x,y,m_in,m_out" when a tangent override is needed (empty token or "nan" means use PCHIP default). x in [0,1]; y is clamped to the configured ratio range, e.g. "0,0.15|0.5,0.50|1,0.85". When empty, the linear gradient_range is used instead.
+filament_mixed_gradient_per_part	0	project	Mixed filament per-part gradient		When gradient mode is enabled, apply the gradient to each part of an assembly independently rather than treating the whole assembly as one Z range.
+filament_mixed_gradient_range	""	project	Mixed filament gradient range		Start and end ratios for the first component in gradient mode. Comma-separated pair, e.g. "0.10,0.90" means 10% to 90%.
+filament_mixed_sublayer_ratios	""	project	Mixed filament sublayer ratios		Comma-separated ratio values summing to 1.0, e.g. "0.7,0.3"
+filament_notes		filament	Filament notes		You can put your notes regarding the filament here.
+filament_nozzle_map	0	project			
+filament_overhang_1_4_speed	0	filament			
+filament_overhang_2_4_speed	50	filament			
+filament_overhang_3_4_speed	30	filament			
+filament_overhang_4_4_speed	10	filament			
+filament_overhang_totally_speed	10	filament			
+filament_pre_cooling_temperature	0	filament	Extruder change	-1	To prevent oozing, the nozzle temperature will be cooled during ramming. Therefore, the ramming time must be greater than the cooldown time. 0 means disabled.
+filament_pre_cooling_temperature_nc	0	filament	Hotend change	°C	To prevent oozing, the nozzle temperature will be cooled during ramming. Note: only a cooldown command and fan activation are triggered, reaching the target temperature is not guaranteed. 0 means disabled.
+filament_preheat_temperature_delta	10	filament	Preheat temperature delta	°C	Temperature delta applied during pre-heating before tool change.
+filament_prime_volume	45	filament	Filament change	mm³	The volume of material to prime extruder on tower.
+filament_prime_volume_nc	60	filament	Hotend change	mm³	The volume of material required to prime the extruder for a hotend change on the tower.
+filament_printable	3	filament	Filament printable		The filament is printable in extruder
+filament_ramming_travel_time	0	filament	Extruder change	s	To prevent oozing, the nozzle will perform a reverse travel movement for a certain period after the ramming is complete. The setting define the travel time.
+filament_ramming_travel_time_nc	0	filament	Hotend change	s	To prevent oozing, the nozzle will perform a reverse travel movement for a certain period after the ramming is complete. The setting define the travel time.
+filament_ramming_volumetric_speed	-1	filament	Extruder change	mm³/s	The maximum volumetric speed for ramming before extruder change, where -1 means using the maximum volumetric speed.
+filament_ramming_volumetric_speed_nc	-1	filament	Hotend change	mm³/s	The maximum volumetric speed for ramming before a hotend change, where -1 means using the maximum volumetric speed.
+filament_retract_before_wipe	nil	filament			
+filament_retract_length_nc	14	filament	length when change hotend	mm	When this retraction value is modified, it will be used as the amount of filament retracted inside the hotend before changing hotends.
+filament_retract_restart_extra	nil	filament			
+filament_retract_when_changing_layer	nil	filament			
+filament_retraction_distances_when_cut	nil	filament			
+filament_retraction_length	nil	filament			
+filament_retraction_minimum_travel	nil	filament			
+filament_retraction_speed	nil	filament			
+filament_scarf_gap	15%	filament	Scarf slope gap	mm/%	In order to reduce the visiblity of the seam in closed loop, the inner wall and outer wall are shortened by a specified amount.
+filament_scarf_height	10%	filament	Scarf start height	mm/%	This amount can be specified in millimeters or as a percentage of the current layer height.
+filament_scarf_length	10	filament	Scarf length	mm	Length of the scarf. Setting this parameter to zero effectively disables the scarf.
+filament_scarf_seam_type	none	filament	Scarf seam type	none | external | all	Set scarf seam type for this filament. This setting could minimize seam visibiliy.
+filament_self_index	1	internal	Filament self index		Filament self index
+filament_settings_id	"Generic PLA @BBL P2S"	filament			
+filament_shrink	100%	filament	Shrinkage	%	Enter the shrinkage percentage that the filament will get after cooling (94% if you measure 94mm instead of 100mm). The part will be scaled in xy to compensate. Only the filament used for the perimeter is taken into account. Be sure to allow enough space between objects, as this compensation is done after the checks.
+filament_soluble	0	filament	Soluble material		Soluble material is commonly used to print support and support interface
+filament_start_gcode	"; filament start gcode\n"	filament	Start G-code		Start G-code when start the printing of this filament
+filament_tower_interface_pre_extrusion_dist	10	filament	Interface layer pre-extrusion distance	mm	Pre-extrusion distance for prime tower interface layer (where different materials meet).
+filament_tower_interface_pre_extrusion_length	0	filament	Interface layer pre-extrusion length	mm	Pre-extrusion length for prime tower interface layer (where different materials meet).
+filament_tower_interface_print_temp	-1	filament	Interface layer print temperature	°C	Print temperature for prime tower interface layer (where different materials meet). If set to -1, use max recommended nozzle temperature.
+filament_tower_interface_purge_volume	20	filament	Interface layer purge length	mm	Purge length for prime tower interface layer (where different materials meet).
+filament_tower_ironing_area	4	filament	Tower ironing area	mm²	Ironing area for prime tower interface layer (where different materials meet).
+filament_type	PLA	filament	Type	PLA | ABS | ASA | ASA-CF | PETG | PCTG | TPU | TPU-AMS | PC | PA | PA-CF | PA-GF | PA6-CF | PLA-CF | PET-CF | PETG-CF | PVA | HIPS | PLA-AERO | PPS | PPS-CF | PPA-CF | PPA-GF | ABS-GF | ASA-AERO | PE | PP | EVA | PHA | BVOH | PE-CF | PP-CF | PP-GF	The material type of filament
+filament_velocity_adaptation_factor	1	filament	Velocity Adaptation Factor		This parameter reflects the speed at which a material transitions from one state to another. It, along with the smooth coefficient, determines the final length of the transition zone. A larger value: requires a shorter transition zone. A smaller value: requires a longer transition zone to avoid flow instability.
+filament_vendor	Generic	filament	Vendor		Vendor of filament. For show only
+filament_volume_map	0	project			
+filament_wipe	nil	filament			
+filament_wipe_distance	nil	filament			
+filament_z_hop	nil	filament			
+filament_z_hop_types	nil	filament			
+filename_format	{input_filename_base}_{filament_type[0]}_{print_time}.gcode	process	Filename format		User can self-define the project file name when export
+fill_multiline	1	process	Fill multiline		Using multiple lines for the infill pattern, if supported by infill pattern.
+filter_out_gap_fill	0	process	Filter out tiny gaps	mm	Filter out gaps smaller than the threshold specified. Gaps smaller than this threshold will be ignored
+first_layer_print_sequence	0	internal	First layer print sequence		
+first_x_layer_fan_speed	40	filament	Fan speed	%	Special auxiliary cooling fan speed, effective only for the first x layers
+first_x_layer_part_fan_speed	0	filament	Fan speed	%	Part cooling fan speed for the first few layers. Set to 0 to disable the part cooling fan on the initial layers for better bed adhesion
+flush_into_infill	0	process	Flush into objects' infill		Purging after filament change will be done inside objects' infills. This may lower the amount of waste and decrease the print time. If the walls are printed with transparent filament, the mixed color infill will be seen outside. It will not take effect, unless the prime tower is enabled.
+flush_into_objects	0	process	Flush into this object		This object will be used to purge the nozzle after a filament change to save filament and decrease the print time. Colours of the objects will be mixed as a result. It will not take effect, unless the prime tower is enabled.
+flush_into_support	1	process	Flush into objects' support		Purging after filament change will be done inside objects' support. This may lower the amount of waste and decrease the print time. It will not take effect, unless the prime tower is enabled.
+flush_multiplier	1	project	Flush multiplier		The actual flushing volumes is equal to the flush multiplier multiplied by the flushing volumes in the table.
+flush_multiplier_fast	1.2	project	Flush multiplier (Fast mode)		The flush multiplier used in fast purge mode.
+flush_volumes_matrix	0	project	Purging volumes		This matrix describes volumes (in cubic milimetres) required to purge the
+flush_volumes_vector	140,140,140,140,140,140,140,140	project	Purging volumes - load/unload volumes		This vector saves required volumes to change from/to each tool used on the
+full_fan_speed_layer	0	filament	Full fan speed at layer		Fan speed will be ramped up linearly from zero at layer "close_fan_the_first_x_layers"
+fuzzy_skin	none	process	Fuzzy Skin	none | external | all | allwalls | disabled_fuzzy	Randomly jitter while printing the wall, so that the surface has a rough look. This setting controls the fuzzy position
+fuzzy_skin_first_layer	0	process	Apply fuzzy skin to first layer		Whether to apply fuzzy skin on the first layer.
+fuzzy_skin_mode	displacement	process	Fuzzy skin generator mode	displacement | extrusion | combined	Displacement: Pattern is formed by shifting the nozzle sideways from the original path. Extrusion: Pattern is formed by varying the amount of extruded plastic (nozzle path stays straight). Combined: Displacement + Extrusion. Similar look to Displacement but fills gaps between perimeters. Note: Extrusion and Combined only work when fuzzy skin thickness is not greater than the printed line width.
+fuzzy_skin_noise_type	classic	process	Fuzzy skin noise type	classic | perlin | billow | ridgedmulti | voronoi	Noise type to use for fuzzy skin generation: Classic: Classic uniform random noise. Perlin: Perlin noise, which gives a more consistent texture. Billow: Similar to perlin noise, but clumpier. Ridged Multifractal: Ridged noise with sharp, jagged features. Creates marble-like textures. Voronoi: Divides the surface into voronoi cells, and displaces each one by a random amount. Creates a patchwork texture.
+fuzzy_skin_octaves	4	process	Fuzzy skin noise octaves		The number of octaves of coherent noise to use. Higher values increase the detail of the noise, but also increase computation time.
+fuzzy_skin_persistence	0.5	process	Fuzzy skin noise persistence		The decay rate for higher octaves of the coherent noise. Lower values will result in smoother noise.
+fuzzy_skin_point_distance	0.8	process	Fuzzy skin point distance	mm	The average distance between the random points introduced on each line segment
+fuzzy_skin_scale	1	process	Fuzzy skin feature size	mm	The base size of the coherent noise features, in mm. Higher values will result in larger features.
+fuzzy_skin_thickness	0.3	process	Fuzzy skin thickness	mm	The width within which to jitter. It's adversed to be below outer wall line width
+gap_infill_speed	250	process	Gap infill	mm/s	Speed of gap infill. Gap usually has irregular line width and should be printed more slowly
+gcode_add_line_number	0	process	Add line number		Enable this to add line number(Nx) at the beginning of each G-Code line
+gcode_flavor	marlin	machine	G-code flavor	marlin | klipper | reprap | reprapfirmware | repetier | teacup | makerware | marlin2 | sailfish | mach3 | machinekit | smoothie | no-extrusion	What kind of gcode the printer is compatible with
+grab_length	0	machine	Grab length	mm	
+group_algo_with_time	0	machine			
+has_filament_switcher	0	project	Has filament switcher		Whether a filament switcher is connected to the printer
+has_scarf_joint_seam	0	internal		mm/s	
+head_wrap_detect_zone		machine	Head wrap detect zone		
+hole_coef_1	0	filament	Hole Coef 1		hole_coef_1
+hole_coef_2	-0.008	filament	Hole Coef 2		hole_coef_2
+hole_coef_3	0.23415	filament	Hole Coef 3	mm	hole_coef_3
+hole_limit_max	0.22	filament	Hole limit max	mm	hole_limit_max
+hole_limit_min	0.088	filament	Hole limit min	mm	hole_limit_min
+hot_plate_temp	55	filament	Other layers	°C	Bed temperature for layers except the initial one. Value 0 means the filament does not support to print on the High Temp Plate
+hot_plate_temp_initial_layer	55	filament	Initial layer	°C	Bed temperature of the initial layer. Value 0 means the filament does not support to print on the High Temp Plate
+hotend_cooling_rate	2	machine			
+hotend_heating_rate	2	machine			
+impact_strength_z	10	filament	Impact Strength Z		
+independent_support_layer_height	1	process	Independent support layer height		Support layer uses layer height independent with object layer. This is to support customizing z-gap and save print time.This option will be invalid when the prime tower is enabled.
+infill_combination	0	process	Infill combination		Automatically Combine sparse infill of several layers to print together to reduce time. Wall is still printed with original layer height.
+infill_direction	45	process	Infill direction	°	Angle for sparse infill pattern, which controls the start or main direction of line
+infill_instead_top_bottom_surfaces	0	process	Use infill instead of top and bottom surfaces		Using infill instead of top and bottom surfaces.
+infill_jerk	9	process	Infill	mm/s	Jerk of infill
+infill_lock_depth	1	process	Infill lock depth	mm	The parameter sets the overlapping depth between the interior and skin.
+infill_rotate_step	0	process	Infill rotate step	°	This parameter adds a slight rotation to each layer of infill to create a cross texture.
+infill_shift_step	0.4	process	Infill shift step	mm	This parameter adds a slight displacement to each layer of infill to create a cross texture.
+infill_wall_overlap	15%	process	Infill/Wall overlap	%	Infill area is enlarged slightly to overlap with wall for better bonding. The percentage value is relative to line width of sparse infill
+inherits_group	;;	internal			
+initial_layer_acceleration	500	process	Initial layer	mm/s²	Acceleration of initial layer. Using a lower value can improve build plate adhensive
+initial_layer_flow_ratio	1	process	Initial layer flow ratio		This factor affects the amount of material for the initial layer
+initial_layer_infill_speed	105	process	Initial layer infill	mm/s	Speed of solid infill part of initial layer
+initial_layer_jerk	9	process	First layer	mm/s	Jerk of first layer
+initial_layer_line_width	0.5	process	Initial layer	mm	Line width of initial layer
+initial_layer_print_height	0.2	process	Initial layer height	mm	Height of initial layer. Making initial layer height thick slightly can improve build plate adhension
+initial_layer_speed	50	process	Initial layer	mm/s	Speed of initial layer except the solid infill part
+initial_layer_travel_acceleration	6000	process	Initial layer travel	mm/s²	The acceleration of travel of initial layer
+inner_wall_acceleration	0	process	Inner wall	mm/s²	Acceleration of inner walls. 0 means using normal printing acceleration
+inner_wall_jerk	9	process	Inner wall	mm/s	Jerk of inner walls
+inner_wall_line_width	0.45	process	Inner wall	mm	Line width of inner wall
+inner_wall_speed	300	process	Inner wall	mm/s	Speed of inner wall
+interface_shells	0	process	Interface shells		Force the generation of solid shells between adjacent materials/volumes. Useful for multi-extruder prints with translucent materials or manual soluble support material
+interlocking_beam	0	process	Use beam interlocking		Generate interlocking beam structure at the locations where different filaments touch. This improves the adhesion between filaments, especially models printed in different materials.
+interlocking_beam_layer_count	2	process	Interlocking beam layers		The height of the beams of the interlocking structure, measured in number of layers. Less layers is stronger, but more prone to defects.
+interlocking_beam_width	0.8	process	Interlocking beam width	mm	The width of the interlocking structure beams.
+interlocking_boundary_avoidance	2	process	Interlocking boundary avoidance		The distance from the outside of a model where interlocking structures will not be generated, measured in cells.
+interlocking_depth	2	process	Interlocking depth		The distance from the boundary between filaments to generate interlocking structure, measured in cells. Too few cells will result in poor adhesion.
+interlocking_orientation	22.5	process	Interlocking direction	°	Orientation of interlock beams.
+internal_bridge_support_thickness	0.8	process	Internal bridge support thickness	mm	When sparse infill density is low, the internal solid infill or internal bridge may have no archor at the end of line. This causes falling and bad quality when printing internal solid infill. When enable this feature, loop paths will be added to the sparse fill of the lower layers for specific thickness, so that better archor can be provided for internal bridge. 0 means disable this feature
+internal_solid_infill_line_width	0.42	process	Internal solid infill	mm	Line width of internal solid infill
+internal_solid_infill_pattern	zig-zag	process	Internal solid infill pattern		Line pattern of internal solid infill. if the detect narrow internal solid infill be enabled, the concentric pattern will be used for the small area.
+internal_solid_infill_speed	250	process	Internal solid infill	mm/s	Speed of internal solid infill, not the top and bottom surface
+ironing_direction	45	process	ironing direction	°	Angle for ironing, which controls the relative angle between the top surface and ironing
+ironing_fan_speed	-1	filament	Ironing fan speed	%	This part cooling fan speed is applied when ironing. Setting this parameter to a lower than regular speed reduces possible nozzle clogging due to the low volumetric flow rate, making the interface smoother. Set to -1 to disable it.
+ironing_flow	10%	process	Ironing flow	%	The amount of material to extrude during ironing. Relative to flow of normal layer height. Too high value results in overextrusion on the surface
+ironing_inset	0.21	process	Ironing inset	mm	The distance to keep the from the edges of ironing line. 0 means not apply.
+ironing_pattern	zig-zag	process	Ironing Pattern	concentric | zig-zag	
+ironing_spacing	0.15	process	Ironing line spacing	mm	The distance between the lines of ironing
+ironing_speed	30	process	Ironing speed	mm/s	Print speed of ironing lines
+ironing_type	no ironing	process	Ironing Type	no ironing | top | topmost | solid	Ironing is using small flow to print on same height of surface again to make flat surface more smooth. This setting controls which layer being ironed
+is_infill_first	0	process	Print infill first		Order of wall/infill. false means print wall first.
+layer_change_gcode	;======== P2S layer_change gcode ==========\n;===== 2026/05/... (3035 characters)	machine	Layer change G-code		This gcode part is inserted at every layer change after lift z
+layer_height	0.2	process	Layer height	mm	Slicing height for each layer. Smaller layer height means more accurate and more printing time
+line_width	0.42	process	Default	mm	Default line width if some line width is set to be zero
+locked_skeleton_infill_pattern	zigzag	process	Skeleton infill pattern	concentric | zig-zag | grid | line | cubic | triangles | tri-hexagon | gyroid | honeycomb | alignedrectilinear | 3dhoneycomb | hilbertcurve | archimedeanchords | octagramspiral | crosshatch | zigzag | crosszag	Line pattern for skeleton
+locked_skin_infill_pattern	crosszag	process	Skin infill pattern	concentric | zig-zag | grid | line | cubic | triangles | tri-hexagon | gyroid | honeycomb | alignedrectilinear | 3dhoneycomb | hilbertcurve | archimedeanchords | octagramspiral | crosshatch | zigzag | crosszag	Line pattern for skin
+long_retractions_when_cut	0	machine	Long retraction when cut(experimental)		Experimental feature.Retracting and cutting off the filament at a longer distance during changes to minimize purge.While this reduces flush significantly, it may also raise the risk of nozzle clogs or other printing problems.
+long_retractions_when_ec	0	filament	Long retraction when extruder change		
+machine_end_gcode	;======== P2S end gcode ==========\n;===== 2026/05/18 =====\... (2448 characters)	machine	End G-code		End G-code when finish the whole printing
+machine_hotend_change_time	0	machine	Hotend change time	s	Time to change hotend.
+machine_load_filament_time	26	machine	Filament load time	s	Time to load new filament when switch filament. For statistics only
+machine_max_acceleration_e	5000,5000	machine			
+machine_max_acceleration_extruding	20000,20000	machine	Maximum acceleration for extruding	mm/s²	Maximum acceleration for extruding (M204 P)
+machine_max_acceleration_retracting	5000,5000	machine	Maximum acceleration for retracting	mm/s²	Maximum acceleration for retracting (M204 R)
+machine_max_acceleration_travel	10000,10000	machine	Maximum acceleration for travel	mm/s²	Maximum acceleration for travel (M204 T)
+machine_max_acceleration_x	20000,20000	machine			
+machine_max_acceleration_y	20000,20000	machine			
+machine_max_acceleration_z	500,500	machine			
+machine_max_jerk_e	2.5,2.5	machine			
+machine_max_jerk_x	9,9	machine			
+machine_max_jerk_y	9,9	machine			
+machine_max_jerk_z	3,3	machine			
+machine_max_printed_mass	0	machine	The allowed max printed mass	g	The allowed max printed mass on a plate
+machine_max_speed_e	30,30	machine			
+machine_max_speed_x	600,600	machine			
+machine_max_speed_y	600,600	machine			
+machine_max_speed_z	20,20	machine			
+machine_min_extruding_rate	0	machine	Minimum speed for extruding	mm/s	Minimum speed for extruding (M205 S)
+machine_min_travel_rate	0	machine	Minimum travel speed	mm/s	Minimum travel speed (M205 T)
+machine_pause_gcode	M400 U1	machine	Pause G-code		This G-code will be used as a code for the pause print. User can insert pause G-code in gcode viewer
+machine_prepare_compensation_time	370	machine			
+machine_start_gcode	;M1002 set_flag extrude_cali_flag=1\n;M1002 set_flag g29_bef... (11955 characters)	machine	Start G-code		Start G-code when start the whole printing
+machine_switch_extruder_time	0	machine	Extruder switch time	s	Time to switch extruder. For statistics only
+machine_unload_filament_time	31	machine	Filament unload time	s	Time to unload old filament when switch filament. For statistics only
+master_extruder_id	1	machine	Master extruder id		Default extruder id to place filament
+max_bridge_length	0	process	Max bridge length	mm	Max length of bridges that don't need support. Set it to 0 if you want all bridges to be supported, and set it to a very large value if you don't want any bridges to be supported.
+max_layer_height	0.28	machine	Max	mm	The largest printable layer height for extruder. Used to limit the maximum layer height when enable adaptive layer height
+max_travel_detour_distance	0	process	Avoid crossing wall - Max detour length	mm or %	Maximum detour distance for avoiding crossing wall. Don't detour if the detour distance is larger than this value. Detour length could be specified either as an absolute value or as percentage (for example 50%) of a direct travel path. Zero to disable
+min_bead_width	85%	process	Minimum wall width	%	Width of the wall that will replace thin features (according to the Minimum feature size) of the model. If the Minimum wall width is thinner than the thickness of the feature, the wall will become as thick as the feature itself. It's expressed as a percentage over nozzle diameter
+min_feature_size	25%	process	Minimum feature size	%	Minimum thickness of thin features. Model features that are thinner than this value will not be printed, while features thicker than the Minimum feature size will be widened to the Minimum wall width. It's expressed as a percentage over nozzle diameter
+min_layer_height	0.08	machine	Min	mm	The lowest printable layer height for extruder. Used to limit the minimum layer height when enable adaptive layer height
+minimum_sparse_infill_area	15	process	Minimum sparse infill threshold	mm²	Sparse infill area which is smaller than threshold value is replaced by internal solid infill
+mmu_segmented_region_interlocking_depth	0	process	Interlocking depth of a segmented region	mm	Interlocking depth of a segmented region. It will be ignored if
+mmu_segmented_region_max_width	0	process	Maximum width of a segmented region	mm	Maximum width of a segmented region. Zero disables this feature.
+monotonic_travel_into_wall	45%	process	Monotonic line travel extend	%	Enable this option to extend the travel distance between lines, improving the adhesion between the monotonic line infill and the walls.(percent to line width)
+no_slow_down_for_cooling_on_outwalls	0	filament	Don't slow down outer walls		If enabled, this setting will ensure external perimeters are not slowed down to meet the minimum layer time. This is particularly helpful in the below scenarios: 1. To avoid changes in shine when printing glossy filaments 2. To avoid changes in external wall speed which may create slight wall artifacts that appear like Z banding 3. To avoid printing at speeds which cause VFAs (fine artifacts) on the external walls
+nozzle_diameter	0.4	machine	Nozzle diameter	mm	Diameter of nozzle
+nozzle_flush_dataset	0	machine			
+nozzle_height	4.2	machine	Nozzle height	mm	The height of nozzle tip.
+nozzle_temperature	220	filament	Other layers	°C	Nozzle temperature for layers after the initial one
+nozzle_temperature_initial_layer	220	filament	Initial layer	°C	Nozzle temperature to print initial layer when using this filament
+nozzle_temperature_range_high	240	filament	Max	°C	
+nozzle_temperature_range_low	190	filament	Min	°C	
+nozzle_type	hardened_steel	machine	Nozzle type	undefine | hardened_steel | stainless_steel | tungsten_carbide | brass	The metallic material of nozzle. This determines the abrasive resistance of nozzle, and what kind of filament can be printed
+nozzle_volume	110	machine	Nozzle volume	mm³	Volume of nozzle between the cutter and the end of nozzle
+nozzle_volume_type	Standard	project	Nozzle Volume Type		Nozzle volume type
+only_one_wall_first_layer	0	process	Only one wall on first layer		Use only one wall on the first layer of model
+ooze_prevention	0	process	Enable		This option will drop the temperature of the inactive extruders to prevent oozing.
+other_layers_print_sequence	0	internal	Other layers print sequence		
+other_layers_print_sequence_nums	0	internal	The number of other layers print sequence		
+outer_wall_acceleration	6000	process	Outer wall	mm/s²	Acceleration of outer wall. Using a lower value can improve quality
+outer_wall_jerk	9	process	Outer wall	mm/s	Jerk of outer walls
+outer_wall_line_width	0.42	process	Outer wall	mm	Line width of outer wall
+outer_wall_speed	200	process	Outer wall	mm/s	Speed of outer wall which is outermost and visible. It's used to be slower than inner wall speed to get better quality.
+overhang_1_4_speed	0	process	10%	mm/s	Speed for line of wall which has degree of overhang between 10% and 25% line width.
+overhang_2_4_speed	50	process	25%	mm/s	Speed for line of wall which has degree of overhang between 25% and 50% line width.
+overhang_3_4_speed	30	process	50%	mm/s	Speed for line of wall which has degree of overhang between 50% and 75% line width. 0 means using original wall speed
+overhang_4_4_speed	10	process	75%	mm/s	Speed for line of wall which has degree of overhang between 75% and 100% line width. 0 means using original wall speed
+overhang_fan_speed	100	filament	Fan speed for overhang	%	Force part cooling fan to be at this speed when printing bridge or overhang wall which has large overhang degree. Forcing cooling for overhang and bridge can get better quality for these part
+overhang_fan_threshold	50%	filament	Cooling overhang threshold	0% | 10% | 25% | 50% | 75% | 95%	Force cooling fan to be specific speed when overhang degree of printed part exceeds this value. Expressed as percentage which indicides how much width of the line without support from lower layer. 0% means forcing cooling for all outer wall no matter how much overhang degree
+overhang_threshold_participating_cooling	95%	filament	Overhang threshold for participating cooling	0% | 10% | 25% | 50% | 75% | 100%	Decide which overhang part join the cooling function to slow down the speed.Expressed as percentage which indicides how much width of the line without support from lower layer. 100% means forcing cooling for all outer wall no matter how much overhang degree
+overhang_totally_speed	10	process	100%	mm/s	Speed of 100%% overhang wall which has 0 overlap with the lower layer.
+override_filament_scarf_seam_setting	0	process	Override filament scarf seam setting		Overrider filament scarf seam setting and could control settings by modifier.
+override_process_overhang_speed	0	filament	Override overhang speed		Override the overhang speed in process page
+physical_extruder_map	0	machine	Map the logical extruder to physical extruder		Map the logical extruder to physical extruder
+post_process		process	Post-processing Scripts		If you want to process the output G-code through custom scripts, just list their absolute paths here. Separate multiple scripts with a semicolon. Scripts will be passed the absolute path to the G-code file as the first argument, and variables of settings also can be read
+pre_start_fan_time	0	filament	Pre start fan time	s	Force fan start early(0-5 second) when encountering overhangs. This is because the fan needs time to physically increase its speed.
+precise_outer_wall	0	process	Precise wall		Improve shell precision by adjusting outer wall spacing. This also improves layer consistency.
+precise_z_height	0	process	Precise Z height		Enable this to get precise z height of object after slicing. It will get the precise object height by fine-tuning the layer heights of the last few layers. Note that this is an experimental parameter.
+pressure_advance	0.02	filament	Pressure advance		Pressure advance(Klipper) AKA Linear advance factor(Marlin). Useless for Bambu Printer
+prime_tower_brim_width	3	process	Brim width	-1	Brim width of prime tower, negative number means auto calculated width based on the height of prime tower.
+prime_tower_enable_framework	0	process	Internal ribs		Enable internal ribs to increase the stability of the prime tower.
+prime_tower_extra_rib_length	0	process	Extra rib length	mm	Positive values can increase the size of the rib wall, while negative values can reduce the size.However, the size of the rib wall can not be smaller than that determined by the cleaning volume.
+prime_tower_fillet_wall	1	process	Fillet wall		The wall of prime tower will fillet
+prime_tower_flat_ironing	1	process			
+prime_tower_infill_gap	150%	process	Infill gap	%	Infill gap
+prime_tower_lift_height	-1	process			
+prime_tower_lift_speed	90	process			
+prime_tower_max_speed	90	process	Max speed	mm/s	The maximum printing speed on the prime tower excluding ramming.
+prime_tower_rib_wall	1	process	Rib wall		The wall of prime tower will add four ribs and make its cross-section as close to a square as possible, so the width will be fixed.
+prime_tower_rib_width	8	process	Rib width	mm	Rib width is always less than half the prime tower side length.
+prime_tower_skip_points	1	process	Skip points		The wall of prime tower will skip the start points of wipe path
+prime_tower_width	35	process	Width	mm	Width of prime tower
+prime_volume_mode	Default	project		Default | Saving | Fast	
+print_compatible_printers	"Bambu Lab P2S 0.4 nozzle"	internal			
+print_extruder_id	1	process	Print extruder id		Print extruder id
+print_extruder_variant	"Direct Drive Standard"	process	Print's extruder variant		Print's extruder variant
+print_flow_ratio	1	process	Object flow ratio		The flow ratio set by object, the meaning is the same as flow ratio.
+print_in_clockwise	1	machine	Print loops in clockwise		Print in clockwise when enabled, or counterclockwise when not enabled, not work for spiral vase mode
+print_sequence	by layer	process	Print sequence	by layer | by object	Print sequence, layer by layer or object by object
+print_settings_id	0.20mm Standard @BBL P2S	process			
+printable_area	0x0,256x0,256x256,0x256	machine	Printable area		
+printable_height	256	machine	Printable height	mm	Maximum printable height which is limited by mechanism of printer
+printer_extruder_id	1	machine	Printer extruder id		Printer extruder id
+printer_extruder_variant	"Direct Drive Standard"	machine	Printer's extruder variant		Printer's extruder variant
+printer_model	Bambu Lab P2S	machine	Printer type		Type of the printer
+printer_notes		machine	Printer notes		You can put your notes regarding the printer here.
+printer_settings_id	Bambu Lab P2S 0.4 nozzle	machine			
+printer_structure	corexy	machine	Printer structure	undefine | corexy | i3 | hbot | delta	The physical arrangement and components of a printing device
+printer_technology	FFF	machine	Printer technology	FFF | SLA	Printer technology
+printer_variant	0.4	machine	Printer variant		Name of the printer variant. For example, the printer variants may be differentiated by a nozzle diameter.
+printing_by_object_gcode		machine	Between Object Gcode		Insert Gcode between objects. This parameter will only come into effect when you print your models object by object
+process_notes		process	Process notes		You can put your notes regarding the process here.
+raft_contact_distance	0.1	process	Raft contact Z distance	mm	Z gap between object and raft. Ignored for soluble interface
+raft_expansion	1.5	process	Raft expansion	mm	Expand all raft layers in XY plane
+raft_first_layer_density	90%	process	Initial layer density	%	Density of the first raft or support layer
+raft_first_layer_expansion	-1	process	Initial layer expansion	mm	Expand the first raft or support layer to improve bed plate adhesion, -1 means auto
+raft_layers	0	process	Raft layers	layers	Object will be raised by this number of support layers. Use this function to avoid warping when print ABS
+reduce_crossing_wall	0	process	Avoid crossing wall		Detour and avoid traveling across wall which may cause blob on surface (when travel length greater than Travel distance threshold)
+reduce_fan_stop_start_freq	1	filament	Keep fan always on		If enable this setting, part cooling fan will never be stopped and will run at least at minimum speed to reduce the frequency of starting and stopping
+reduce_infill_retraction_mode	Auto	process	Reduce infill retraction	Disabled | Auto | Enabled	Controls whether retraction is skipped when traveling within the infill area. "Auto" enables this optimization for filaments with low metal stickiness (e.g. PLA) and disables it for medium/high metal stickiness filaments (e.g. PETG) to avoid oozing artifacts. "Enabled" always skips retraction in infill areas regardless of filament type. "Disabled" always retracts normally.
+resolution	0.012	process	Resolution	mm	G-code path is generated after simplifying the contour of model to avoid too many points and gcode lines in the gcode file. Smaller value means higher resolution and more time to slice
+retract_before_wipe	0%	machine	Retract amount before wipe	%	The length of fast retraction before wipe, relative to retraction length
+retract_length_toolchange	2	machine	Length	mm	When retraction is triggered before changing tool, filament is pulled back
+retract_lift_above	0	machine	Z hop lower boundary	mm	Z hop will only come into effect when Z is above this value and is below the parameter: "Z hop upper boundary"
+retract_lift_below	249	machine	Z hop upper boundary	mm	If this value is positive, Z hop will only come into effect when Z is above the parameter: "Z hop lower boundary" and is below this value
+retract_restart_extra	0	machine	Extra length on restart	mm	When the retraction is compensated after the travel move, the extruder will push this additional amount of filament. This setting is rarely needed.
+retract_restart_extra_toolchange	0	machine	Extra length on restart	mm	When the retraction is compensated after changing tool, the extruder will push this additional amount of filament.
+retract_when_changing_layer	1	machine	Retract when change layer		Force a retraction when changes layer
+retraction_distances_when_cut	18	machine	Retraction distance when cut		Experimental feature.Retraction length before cutting off during filament change
+retraction_distances_when_ec	0	filament	Retraction distance when extruder change	mm	
+retraction_length	0.8	machine	Length	mm	Some amount of material in extruder is pulled back to avoid ooze during long travel. Set zero to disable retraction
+retraction_minimum_travel	1	machine	Travel distance threshold	mm	Only trigger retraction when the travel distance is longer than this threshold
+retraction_speed	30	machine	Retraction Speed	mm/s	Speed of retractions
+role_base_wipe_speed	1	process	Role-based wipe speed		The wipe speed is determined by speed of current extrusion role. e.g if a wipe action is executed immediately following an outer wall extrusion, the speed of the outer wall extrusion will be utilized for the wipe action.
+scan_first_layer	0	machine	Scan first layer		Enable this to enable the camera on printer to check the quality of first layer
+scarf_angle_threshold	155	process	Scarf application angle threshold	°	This option sets the threshold angle for applying a conditional scarf joint seam. If the seam angle within the perimeter loop exceeds this value (indicating the absence of sharp corners), a scarf joint seam will be used. The default value is 155°.
+seam_gap	15%	process	Seam gap	%	In order to reduce the visibility of the seam in a closed loop extrusion, the loop is interrupted and shortened by a specified amount. This amount as a percentage of the current extruder diameter. The default value for this parameter is 15
+seam_placement_away_from_overhangs	0	process	Seam placement away from overhangs(experimental)		Ensure seam placement away from overhangs for alignment and backing modes.
+seam_position	aligned	process	Seam position	nearest | aligned | back | random	The start position to print each part of outer wall
+seam_slope_conditional	1	process	Smart scarf seam application		Apply scarf joints only to smooth perimeters where traditional seams do not conceal the seams at sharp corners effectively.
+seam_slope_entire_loop	0	process	Scarf around entire wall		The scarf extends to the entire length of the wall.
+seam_slope_gap	0	process	Scarf slope gap	mm/%	In order to reduce the visiblity of the seam in closed loop, the inner wall and outer wall are shortened by a specified amount.
+seam_slope_inner_walls	1	process	Scarf joint for inner walls		Use scarf joint for inner walls as well.
+seam_slope_min_length	10	process	Scarf length	mm	Length of the scarf. Setting this parameter to zero effectively disables the scarf.
+seam_slope_start_height	10%	process	Scarf start height	mm/%	This amount can be specified in millimeters or as a percentage of the current layer height.
+seam_slope_steps	10	process	Scarf steps		Minimum number of segments of each scarf.
+seam_slope_type	none	process	Scarf seam type	none | external | all	Set scarf seam type for this filament. This setting could minimize seam visibiliy.
+silent_mode	0	machine	Supports silent mode		Whether the machine supports silent mode in which machine use lower acceleration to print
+single_extruder_multi_material	1	machine	Single Extruder Multi Material		Use single nozzle to print multi filament
+skeleton_infill_density	15%	process	Skeleton infill density	%	The remaining part of the model contour after removing a certain depth from the surface is called the skeleton. This parameter is used to adjust the density of this section.When two regions have the same sparse infill settings but different skeleton densities, their skeleton areas will develop overlapping sections.default is as same as infill density.
+skeleton_infill_line_width	0.45	process	Skeleton line width	mm	Adjust the line width of the selected skeleton paths.
+skin_infill_density	15%	process	Skin infill density	%	The portion of the model's outer surface within a certain depth range is called the skin. This parameter is used to adjust the density of this section.When two regions have the same sparse infill settings but different skin densities, This area will not be split into two separate regions.default is as same as infill density.
+skin_infill_depth	2	process	Skin infill depth	mm	The parameter sets the depth of skin.
+skin_infill_line_width	0.45	process	Skin line width	mm	Adjust the line width of the selected skin paths.
+skirt_distance	2	process	Skirt distance	mm	Distance from skirt to brim or object
+skirt_height	1	process	Skirt height	layers	How many layers of skirt. Usually only one layer
+skirt_loops	0	process	Skirt loops		Number of loops for the skirt. Zero means disabling skirt
+skirt_per_object	1	process	Skirt per object		Generate independent skirt around each object in sequential printing mode. When disabled, a single skirt is drawn around all objects.
+slice_closing_radius	0.049	process	Slice gap closing radius	mm	Cracks smaller than 2x gap closing radius are being filled during the triangle mesh slicing. The gap closing operation may reduce the final print resolution, therefore it is advisable to keep the value reasonably low.
+slicing_mode	regular	process	Slicing Mode	regular | even_odd | close_holes	Use "Even-odd" for 3DLabPrint airplane models. Use "Close holes" to close all holes in the model.
+slow_down_for_layer_cooling	1	filament	Slow printing down for better layer cooling		Enable this option to slow printing speed down to make the final layer time not shorter than the layer time threshold in "Max fan speed threshold", so that layer can be cooled for a longer time. This can improve the cooling quality for needle and small details
+slow_down_layer_time	8	filament	Layer time	s	The printing speed in exported gcode will be slowed down, when the estimated layer time is shorter than this value, to get better cooling for these layers
+slow_down_min_speed	20	filament	Min print speed	mm/s	The minimum printing speed when slow down for cooling
+slowdown_end_acc	100000	process	Acceleration at ending height	mm/s²	
+slowdown_end_height	400	process	Ending height	mm	The height finishes slowing down, Ending height should be larger than Starting height, or the slowing down will not work!
+slowdown_end_speed	1000	process	Speed at ending height	mm/s	
+slowdown_start_acc	100000	process	Acceleration at starting height	mm/s²	
+slowdown_start_height	0	process	Starting height	mm	The height starts to slow down
+slowdown_start_speed	1000	process	Speed at starting height	mm/s	
+small_perimeter_speed	50%	process	Small perimeters	mm/s or %	This setting will affect the speed of perimeters having radius <= small perimeter threshold(usually holes). If expressed as percentage (for example: 80%) it will be calculated onthe outer wall speed setting above. Set to zero for auto.
+small_perimeter_threshold	0	process	Small perimeter threshold	mm	This sets the threshold for small perimeter length. Default threshold is 0mm
+smooth_coefficient	4	process	Smooth coefficient		The smaller the number, the longer the speed transition path. 0 means not apply.
+smooth_speed_discontinuity_area	1	process	Smooth speed discontinuity area		Add the speed transition between discontinuity area.
+solid_infill_filament	0	process	Solid infill		Filament to print solid infill
+sparse_infill_acceleration	100%	process	Sparse infill	mm/s² or %	Acceleration of sparse infill. If the value is expressed as a percentage (e.g. 100%), it will be calculated based on the default acceleration.
+sparse_infill_anchor	400%	process	Length of sparse infill anchor	0 | 1 | 2 | 5 | 10 | 1000	Connect a sparse infill line to an internal perimeter with a short segment of an additional perimeter. If expressed as percentage (example: 15%) it is calculated over sparse infill line width. Slicer tries to connect two close infill lines to a short perimeter segment. If no such perimeter segment shorter than infill_anchor_max is found, the infill line is connected to a perimeter segment at just one side and the length of the perimeter segment taken is limited to this parameter, but no longer than anchor_length_max. Set this parameter to zero to disable anchoring perimeters connected to a single infill line.
+sparse_infill_anchor_max	20	process	Maximum length of sparse infill anchor	0 | 1 | 2 | 5 | 10 | 1000	Connect a sparse infill line to an internal perimeter with a short segment of an additional perimeter. If expressed as percentage (example: 15%) it is calculated over sparse infill line width. Slicer tries to connect two close infill lines to a short perimeter segment. If no such perimeter segment shorter than this parameter is found, the infill line is connected to a perimeter segment at just one side and the length of the perimeter segment taken is limited to infill_anchor, but no longer than this parameter. Set this parameter to zero to disable anchoring.
+sparse_infill_density	15%	process	Sparse infill density	%	Density of internal sparse infill, 100% means solid throughout
+sparse_infill_filament	0	process	Sparse infill filament		Filament to print internal sparse infill.
+sparse_infill_lattice_angle_1	-45	process	Lattice angle 1	°	The angle of the first set of 2D lattice elements in the Z direction. Zero is vertical.
+sparse_infill_lattice_angle_2	45	process	Lattice angle 2	°	The angle of the second set of 2D lattice elements in the Z direction. Zero is vertical.
+sparse_infill_line_width	0.45	process	Sparse infill	mm	Line width of internal sparse infill
+sparse_infill_pattern	grid	process	Sparse infill pattern	concentric | zig-zag | grid | line | cubic | triangles | tri-hexagon | gyroid | honeycomb | adaptivecubic | alignedrectilinear | 3dhoneycomb | hilbertcurve | archimedeanchords | octagramspiral | supportcubic | lightning | crosshatch | zigzag | crosszag | lockedzag | 2dlattice	Line pattern for internal sparse infill
+sparse_infill_speed	270	process	Sparse infill	mm/s	Speed of internal sparse infill
+spiral_mode	0	process	Spiral vase		Spiralize smooths out the z moves of the outer contour. And turns a solid model into a single walled print with solid bottom layers. The final generated model has no seam
+spiral_mode_max_xy_smoothing	200%	process	Max XY Smoothing	mm or %	Maximum distance to move points in XY to try to achieve a smooth spiralIf expressed as a %, it will be computed over nozzle diameter
+spiral_mode_smooth	0	process	Smooth Spiral		Smooth Spiral smoothes out X and Y moves as wellresulting in no visible seam at all, even in the XY directions on walls that are not vertical
+standby_temperature_delta	-5	process	Temperature variation	∆°C	Temperature difference to be applied when an extruder is not active.
+start_end_points	30x-3,54x245	internal	Start end points		The start and end points which are from cutter area to garbage can.
+supertack_plate_temp	45	filament	Other layers	°C	Bed temperature for layers except the initial one. Value 0 means the filament does not support to print on the Cool Plate
+supertack_plate_temp_initial_layer	45	filament	Initial layer	°C	Bed temperature of the initial layer. Value 0 means the filament does not support to print on the Bambu Cool Plate SuperTack
+support_air_filtration	0	machine	Air filtration enhancement		Enable this if printer support air filtration enhancement.
+support_angle	0	process	Pattern angle	°	Use this setting to rotate the support pattern on the horizontal plane.
+support_base_pattern	default	process	Base pattern	default | rectilinear | rectilinear-grid | honeycomb | lightning | hollow	Line pattern of support
+support_base_pattern_spacing	2.5	process	Base pattern spacing	mm	Spacing between support lines
+support_bottom_interface_spacing	0.5	process	Bottom interface spacing	mm	Spacing of bottom interface lines. Zero means solid interface
+support_bottom_z_distance	0.2	process	Bottom Z distance	mm	The z gap between the bottom support interface and object
+support_chamber_temp_control	0	machine	Support control chamber temperature		This option is enabled if machine support controlling chamber temperature
+support_cooling_filter	0	machine			
+support_critical_regions_only	0	process	Support critical regions only		Only create support for critical regions including sharp tail, cantilever, etc.
+support_expansion	0	process	Normal Support expansion	mm	Expand (+) or shrink (-) the horizontal span of normal support
+support_fast_purge_mode	0	machine	Support fast purge mode		Whether this printer supports fast purge mode with optimized temperature and multiplier.
+support_filament	0	process	Support/raft base		Filament to print support base and raft. "Default" means no specific filament for support and current filament is used
+support_interface_bottom_layers	2	process	Bottom interface layers	-1	Number of bottom interface layers
+support_interface_filament	0	process	Support/raft interface		Filament to print support interface. "Default" means no specific filament for support interface and current filament is used
+support_interface_loop_pattern	0	process	Interface use loop pattern		Cover the top contact layer of the supports with loops. Disabled by default.
+support_interface_not_for_body	1	process	Avoid interface filament for base		Avoid using support interface filament to print support base if possible.
+support_interface_pattern	auto	process	Interface pattern	auto | rectilinear | concentric | rectilinear_interlaced | grid	Line pattern of support interface. Default pattern for support interface is Rectilinear Interlaced
+support_interface_spacing	0.5	process	Top interface spacing	mm	Spacing of interface lines. Zero means solid interface.And zero spacing is required to access the enable_support_ironing option
+support_interface_speed	80	process	Support interface	mm/s	Speed of support interface
+support_interface_top_layers	2	process	Top interface layers	0 | 1 | 2 | 3	Number of top interface layers
+support_ironing_direction	0	process	Support ironing direction	°	Angle for ironing, which controls the relative angle between the top surface and ironing
+support_ironing_flow	10%	process	Support ironing flow	%	The amount of material to extrude during ironing. Relative to flow of normal layer height. Too high value results in overextrusion on the surface
+support_ironing_inset	0	process	Support ironing inset	mm	The distance to keep the from the edges of ironing line. 0 means not apply.
+support_ironing_pattern	zig-zag	process	Support ironing pattern	concentric | zig-zag	
+support_ironing_spacing	0.15	process	Support ironing line spacing	mm	The distance between the lines of ironing
+support_ironing_speed	30	process	Support ironing speed	mm/s	Print speed of ironing lines
+support_line_width	0.42	process	Support	mm	Line width of support
+support_object_first_layer_gap	0.2	process	Support/object first layer gap	mm	XY separation between an object and its support at the first layer.
+support_object_skip_flush	1	machine			
+support_object_xy_distance	0.35	process	Support/object xy distance	mm	XY separation between an object and its support
+support_on_build_plate_only	0	process	On build plate only		Don't create support on model surface, only on build plate
+support_remove_small_overhang	1	process	Remove small overhangs		Remove small overhangs that possibly need no supports.
+support_speed	150	process	Support	mm/s	Speed of support
+support_style	default	process	Style	default | grid | snug | tree_slim | tree_strong | tree_hybrid | tree_organic	Style and shape of the support. For normal support, projecting the supports into a regular grid will create more stable supports (default), while snug support towers will save material and reduce object scarring. For tree support, slim style will merge branches more aggressively and save a lot of material, strong style will make larger and stronger support structure and use more materials, while hybrid style is the combination of slim tree and normal support with normal nodes under large flat overhangs. Organic style will produce more organic shaped tree structure and less interfaces which makes it easer to be removed. The default style is organic tree for most cases, and hybrid tree if adaptive layer height or soluble interface is enabled.
+support_threshold_angle	30	process	Threshold angle	°	Support will be generated for overhangs whose slope angle is below the threshold.
+support_top_z_distance	0.2	process	Top Z distance	0 | 0.1 | 0.2	The z gap between the top support interface and object
+support_type	tree(auto)	process	Type	normal(auto) | tree(auto) | normal(manual) | tree(manual)	normal(auto) and tree(auto) is used to generate support automatically. If normal(manual) or tree(manual) is selected, only support enforcers are generated
+symmetric_infill_y_axis	0	process	Symmetric infill y axis		If the model has two parts that are symmetric about the y-axis, and you want these parts to have symmetric textures, please click this option on one of the parts.
+temperature_vitrification	45	filament	Softening temperature		The material softens at this temperature, so when the bed temperature is equal to or greater than it, it's highly recommended to open the front door and/or remove the upper glass to avoid cloggings.
+template_custom_gcode		machine	Custom G-code		This G-code will be used as a custom code
+textured_plate_temp	55	filament	Other layers	°C	Bed temperature for layers except the initial one. Value 0 means the filament does not support to print on the Textured PEI Plate
+textured_plate_temp_initial_layer	55	filament	Initial layer	°C	Bed temperature of the initial layer. Value 0 means the filament does not support to print on the Textured PEI Plate
+thick_bridges	0	process	Thick bridges		If enabled, bridges are more reliable, can bridge longer distances, but may look worse. If disabled, bridges look better but are reliable just for shorter bridged distances.
+thumbnail_size	50x50	machine	Thumbnail size		Decides the size of thumbnail stored in gcode files
+time_lapse_gcode	;======== P2S timelapes gcode ==========\n;===== 2025/06/16 ... (608 characters)	machine	Time lapse G-code		
+timelapse_type	0	process	Timelapse	0 | 1	If smooth or traditional mode is selected, a timelapse video will be generated for each print. After each layer is printed, a snapshot is taken with the chamber camera. All of these snapshots are composed into a timelapse video when printing completes. If smooth mode is selected, the toolhead will move to the excess chute after each layer is printed and then take a snapshot. Since the melt filament may leak from the nozzle during the process of taking a snapshot, prime tower is required for smooth mode to wipe nozzle.
+top_area_threshold	200%	process	Top area threshold	%	The min width of top areas in percentage of perimeter line width.
+top_color_penetration_layers	5	process	Top paint penetration layers		This is the number of layers of top paint penetration.
+top_one_wall_type	all top	process	Only one wall on top surfaces	not apply | all top | topmost	Use only one wall on flat top surface, to give more space to the top infill pattern. Could be applied on topmost surface or all top surface.
+top_shell_layers	5	process	Top shell layers		This is the number of solid layers of top shell, including the top surface layer. When the thickness calculated by this value is thinner than top shell thickness, the top shell layers will be increased
+top_shell_thickness	1	process	Top shell thickness	mm	The number of top solid layers is increased when slicing if the thickness calculated by top shell layers is thinner than this value. This can avoid having too thin shell when layer height is small. 0 means that this setting is disabled and thickness of top shell is absolutely determained by top shell layers
+top_solid_infill_flow_ratio	1	process	Top surface flow ratio		This factor affects the amount of material for top solid infill. You can decrease it slightly to have smooth surface finish
+top_surface_acceleration	2000	process	Top surface	mm/s²	Acceleration of top surface infill. Using a lower value may improve top surface quality
+top_surface_density	100%	process	Top surface density	%	Density of top surface infill, 100% means a fully solid filled top layer.Lower values create a textured top surface, at 0%, only the walls are created on the top layer.Intended for aesthetic or functional purposes, not to fix issues such as over-extrusion.
+top_surface_jerk	9	process	Top surface	mm/s	Jerk of top surface
+top_surface_line_width	0.42	process	Top surface	mm	Line width for top surfaces
+top_surface_pattern	monotonicline	process	Top surface pattern	concentric | zig-zag | monotonic | monotonicline | alignedrectilinear | hilbertcurve | archimedeanchords | octagramspiral	Line pattern of top surface infill
+top_surface_speed	200	process	Top surface	mm/s	Speed of top surface infill which is solid
+top_z_overrides_xy_distance	0	process	Z overrides X/Y		When top z distance overrides support/object xy distance, give priority to ensuring that supports are generated beneath overhangs, and a gap of the same size as top z distance is leaved with the model. Whereas in the opposite case, the gap between supports and the model follows support/object xy distance all the time. Only recommended to enable when using HybridTree.
+travel_acceleration	10000	process	Travel	mm/s²	The acceleration of travel except initial layer
+travel_jerk	9	process	Travel	mm/s	Jerk of travel
+travel_short_distance_acceleration	250	process	Short travel	mm/s²	Acceleration used for short travel moves near external perimeters. Short travels are moves shorter than the 'Retraction minimum travel' distance. Lower values (e.g., 250-500 mm/s²) reduce ringing artifacts on sharp corners without significantly impacting print time. Set to 0 to disable (uses normal travel acceleration).
+travel_speed	600	process	Travel	mm/s	Speed of travel which is faster and without extrusion
+travel_speed_z	0	process	Z travel	mm/s	Speed of vertical travel along z axis.
+tree_support_branch_angle	45	process	Branch angle	°	This setting determines the maximum overhang angle that t he branches of tree support allowed to make.If the angle is increased, the branches can be printed more horizontally, allowing them to reach farther.
+tree_support_branch_diameter	2	process	Branch diameter	mm	This setting determines the initial diameter of support nodes.
+tree_support_branch_diameter_angle	5	process	Branch diameter angle	°	The angle of the branches' diameter as they gradually become thicker towards the bottom. An angle of 0 will cause the branches to have uniform thickness over their length. A bit of an angle can increase stability of the tree support.
+tree_support_branch_distance	5	process	Branch distance	mm	This setting determines the distance between neighboring tree support nodes.
+tree_support_wall_count	-1	process	Support wall loops		This setting specifies the count of support walls in the range of [-1,2]. -1 means auto, and 0 means allowing infill-only mode where support is thick enough.
+upward_compatible_machine	"Bambu Lab A1 0.4 nozzle";"Bambu Lab H2S 0.4 nozzle";"Bambu ... (191 characters)	machine	upward compatible machine		
+use_firmware_retraction	0	machine	Use firmware retraction		Convert the retraction moves to G10 and G11 gcode
+use_relative_e_distances	1	machine	Use relative E distances		If your firmware requires relative E values, check this, otherwise leave it unchecked. Must use relative e distance for Bambu printer
+vertical_shell_speed	80%	process	Vertical shell speed	mm/s or %	Speed for vertical shells with overhang regions. If expressed as percentage (for example: 80%) it will be calculated onthe internal solid infill speed above
+volumetric_speed_coefficients	"0 0 0 0 0 0"	filament	Max volumetric speed multinomial coefficients		
+wall_distribution_count	1	process	Wall distribution count		The number of walls, counted from the center, over which the variation needs to be spread. Lower values mean that the outer walls don't change in width
+wall_filament	0	process	Walls		Filament to print walls
+wall_generator	classic	process	Wall generator	classic | arachne	Classic wall generator produces walls with constant extrusion width and for very thin areas is used gap-fill. Arachne engine produces walls with variable extrusion width
+wall_loops	2	process	Wall loops		Number of walls of every layer
+wall_sequence	inner wall/outer wall	process	Order of walls	inner wall/outer wall | outer wall/inner wall | inner-outer-inner wall	Print sequence of inner wall and outer wall.
+wall_transition_angle	10	process	Wall transitioning threshold angle	°	When to create transitions between even and odd numbers of walls. A wedge shape with an angle greater than this setting will not have transitions and no walls will be printed in the center to fill the remaining space. Reducing this setting reduces the number and length of these center walls, but may leave gaps or overextrude
+wall_transition_filter_deviation	25%	process	Wall transitioning filter margin	%	Prevent transitioning back and forth between one extra wall and one less. This margin extends the range of extrusion widths which follow to [Minimum wall width - margin, 2 * Minimum wall width + margin]. Increasing this margin reduces the number of transitions, which reduces the number of extrusion starts/stops and travel time. However, large extrusion width variation can lead to under- or overextrusion problems. It's expressed as a percentage over nozzle diameter
+wall_transition_length	100%	process	Wall transition length	%	When transitioning between different numbers of walls as the part becomes thinner, a certain amount of space is allotted to split or join the wall segments. It's expressed as a percentage over nozzle diameter
+wipe	1	machine	Wipe while retracting		Move nozzle along the last extrusion path when retracting to clean leaked material on nozzle. This can minimize blob when printing new part after travel
+wipe_distance	2	machine	Wipe Distance	mm	Describe how long the nozzle will move along the last path when retracting
+wipe_speed	80%	process	Wipe speed	%	The wipe speed is determined by the speed setting specified in this configuration.If the value is expressed as a percentage (e.g. 80%), it will be calculated based on the travel speed setting above.The default value for this parameter is 80%
+wipe_tower_no_sparse_layers	0	process	No sparse layers (experimental)		If enabled, the wipe tower will not be printed on layers with no toolchanges. On layers with a toolchange, extruder will travel downward to print the wipe tower. User is responsible for ensuring there is no collision with the print.
+wipe_tower_rotation_angle	0	project	Wipe tower rotation angle	°	Wipe tower rotation angle with respect to x-axis.
+wipe_tower_x	15	project	Position X	mm	X coordinate of the left front corner of a wipe tower
+wipe_tower_y	220	project	Position Y	mm	Y coordinate of the left front corner of a wipe tower
+wrapping_detection_gcode	;======== P2S 20250822 clumping ========\n{if !spiral_mode}\... (665 characters)	machine	Clumping detection G-code		
+wrapping_detection_layers	20	machine	Clumping detection layers		Clumping detection layers.
+wrapping_exclude_area	153x256,216x256,216x235,153x235	machine	Probing exclude area of clumping		Probing exclude area of clumping.
+xy_contour_compensation	0	process	X-Y contour compensation	mm	Contour of object will be grown or shrunk in XY plane by the configured value. Positive value makes contour bigger. Negative value makes contour smaller. This function is used to adjust size slightly when the object has assembling issue
+xy_hole_compensation	0	process	X-Y hole compensation	mm	Holes of object will be grown or shrunk in XY plane by the configured value. Positive value makes holes bigger. Negative value makes holes smaller. This function is used to adjust size slightly when the object has assembling issue
+z_direction_outwall_speed_continuous	0	process	Smoothing wall speed along Z(experimental)		Smoothing outwall speed in z direction to get better surface quality. Print time will increases. This does not work on spiral vase mode.
+z_hop	0.4	machine	Z hop when retract	mm	Whenever the retraction is done, the nozzle is lifted a little to create clearance between nozzle and the print. It prevents nozzle from hitting the print when travel moves. Using spiral line to lift z can prevent stringing
+z_hop_types	Auto Lift	machine	Z Hop Type	Auto Lift | Normal Lift | Slope Lift | Spiral Lift	

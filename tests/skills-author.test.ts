@@ -169,6 +169,80 @@ describe("self-authored skills", () => {
     if (!u.ok) expect(u.reason).toMatch(/only self-authored/);
   });
 
+  test("a skill's when-line is written, kept by an edit that does not name it, and replaced by one that does", () => {
+    const made = authorSkill({
+      name: "trail-plan",
+      description: "Plan a hike with a map.",
+      instructions: "Step one.",
+      when: "someone wants a hike planned,\n or asks about a trail",
+      extraFiles: [],
+      scope: DM_A,
+      opts,
+    });
+    expect(made.ok).toBe(true);
+    const manifest = () => readFileSync(join(opts.skillsRoot, "trail-plan", "SKILL.md"), "utf8");
+    // One line, whatever was passed.
+    expect(manifest()).toContain(
+      "\nwhen: someone wants a hike planned, or asks about a trail\n---\n",
+    );
+
+    // The manifest is rebuilt from its parts on every edit; this part is one of them.
+    expect(
+      updateAuthoredSkill({
+        name: "trail-plan",
+        instructions: "Step one. Step two.",
+        extraFiles: [],
+        sessionKey: DM_A,
+        opts,
+      }).ok,
+    ).toBe(true);
+    expect(manifest()).toContain("when: someone wants a hike planned, or asks about a trail");
+    expect(manifest()).toContain("Step two.");
+
+    expect(
+      updateAuthoredSkill({
+        name: "trail-plan",
+        when: "a walk needs a route",
+        extraFiles: [],
+        sessionKey: DM_A,
+        opts,
+      }).ok,
+    ).toBe(true);
+    expect(manifest()).toContain("when: a walk needs a route\n");
+    expect(manifest()).not.toContain("someone wants a hike");
+    expect(manifest()).toContain("description: Plan a hike with a map.");
+  });
+
+  test("a when-line added to a manifest by hand survives the skill's next edit", () => {
+    authorSkill({
+      name: "odds",
+      description: "Price a bet.",
+      instructions: "Look it up.",
+      extraFiles: [],
+      scope: DM_A,
+      opts,
+    });
+    const path = join(opts.skillsRoot, "odds", "SKILL.md");
+    expect(readFileSync(path, "utf8")).not.toContain("when:");
+    writeFileSync(
+      path,
+      readFileSync(path, "utf8").replace(
+        "\n---\n\n",
+        "\nwhen: someone asks what the odds are\n---\n\n",
+      ),
+    );
+    updateAuthoredSkill({
+      name: "odds",
+      description: "Price a bet, live.",
+      extraFiles: [],
+      sessionKey: DM_A,
+      opts,
+    });
+    const after = readFileSync(path, "utf8");
+    expect(after).toContain("description: Price a bet, live.");
+    expect(after).toContain("when: someone asks what the odds are");
+  });
+
   test("buildSkillMd flattens multi-line descriptions for the catalog", () => {
     const md = buildSkillMd("n", "line one\nline two", "body");
     expect(md).toContain("description: line one line two");

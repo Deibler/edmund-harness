@@ -105,6 +105,11 @@ export const DATA_LAYOUT: DataEntry[] = [
   db("db/model_stats.db", "src/media/model-scorecard.ts", "Media model results, by model."),
   db("db/refresh.db", "src/refresh/store.ts", "Refresh scripts and their last runs."),
   db("db/triggers.db", "src/triggers/store.ts", "Data triggers."),
+  db(
+    "db/connections.db",
+    "src/connections/store.ts",
+    "MCP servers people connected for themselves, each with the login saved for it.",
+  ),
 
   // --- run/ ---
   state(
@@ -115,7 +120,7 @@ export const DATA_LAYOUT: DataEntry[] = [
   state(
     "run/mcp-*.json",
     "src/model/mcp-config.ts",
-    "Generated MCP server configs by tier, rewritten at boot.",
+    "Generated MCP server configs by tier, rewritten at boot, and one per conversation that has servers of its own.",
   ),
   state("run/pool-stats.json", "src/main.ts", "The worker pool, for the dashboard."),
   state(
@@ -231,6 +236,16 @@ export const DATA_LAYOUT: DataEntry[] = [
     "state/skill-usage.jsonl",
     "src/skills/usage.ts",
     "Which skills were read, for the curator.",
+  ),
+  state(
+    "state/skill-versions.jsonl",
+    "src/skills/version.ts",
+    "When each text of a skill was first seen.",
+  ),
+  state(
+    "state/skill-notes.jsonl",
+    "src/skills/standing.ts",
+    "Which conversations were told a skill is no longer in front of them.",
   ),
   state(
     "state/addressing.jsonl",

@@ -17,6 +17,17 @@ Set it in `[watch]`:
 | `observe` | Everything is recorded, judged and alerted on. Nothing is stopped. The default, and the way to try it. |
 | `enforce` | A call that cannot be undone waits for a verdict; what is judged serious is refused, the turn stopped and the chat paused. |
 
+Under `observe` no call is refused or made to wait (not even for its own
+alert to be sent), no turn is stopped, no chat is paused, no door is closed
+and no address is blocked. Whatever `enforce` would have refused is let
+through and you are texted instead; the alert says nothing was stopped. Only
+a serious verdict texts you: a suspicious one, which `enforce` would refuse
+and ask you about, is put on the record. A chat that `enforce` paused is let
+go when the watch next starts in another mode, and a pause still on file
+holds nobody while the mode is not `enforce`. The one thing `observe` still
+refuses is what a lockdown turns off, because that is your switch and not
+the watch's judgment.
+
 ## How a tool call is seen
 
 Claude Code calls an HTTP endpoint before and after every tool call a worker
@@ -139,6 +150,14 @@ It works with the daemon down: the flag is a file every process reads.
 2. **Before the tunnel.** The door is written down by port.
 3. **After the tunnel is up.** The address is fetched with no key and must be
    refused.
+
+That is `enforce`. Under `observe` the gate stops nothing: the share goes up
+as it is, the script tells the model so instead of "Not published", and you
+are texted what went up with it (a `let-through` incident), or that the link
+answers a visitor with no key. The same holds for a file published with the
+harness's own tools. An unanswered alert is not repeated for the same thing
+in the same place; once answered, the next publish raises it again, since a
+credential in public is worth hearing of every time.
 
 A tunnel or a non-loopback listener that appears without being written down
 is an incident. If it was started from one of the assistant's sandbox folders

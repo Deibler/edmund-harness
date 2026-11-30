@@ -22,8 +22,11 @@ describe("skill overlay", () => {
     const src = readFileSync(resolve(import.meta.dir, "../src/mcp/tools/skills.ts"), "utf8");
     const read = src.slice(src.indexOf('name: "read_skill"'), src.indexOf('name: "create_skill"'));
     expect(read).toContain("skillManifestPath(");
-    const list = src.slice(src.indexOf("function listSkills()"));
+    // The list is built in the catalog, which every listing of skills goes through.
+    const catalog = readFileSync(resolve(import.meta.dir, "../src/skills/catalog.ts"), "utf8");
+    const list = catalog.slice(catalog.indexOf("export function listSkills("));
     expect(list).toContain("skillManifestPath(dir)");
+    expect(src).toContain("visibleSkills(ctx)");
     const publish = src.slice(
       src.indexOf('name: "publish_skill"'),
       src.indexOf('name: "unpublish_skill"'),

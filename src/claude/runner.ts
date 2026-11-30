@@ -12,7 +12,7 @@ import { type InlineImage, prepareInlineImages } from "../model/inline-images.ts
 import {
   ensureMcpConfig,
   envelopeNeedsBrowser,
-  pickMcpConfig,
+  sessionMcpConfig,
   toolEnv,
 } from "../model/mcp-config.ts";
 import { personaFingerprint } from "../model/persona.ts";
@@ -205,6 +205,13 @@ export type RunInput = {
   senderHandle: string | null;
   /** Per-session scratch dir path. */
   sandboxPath: string;
+  /**
+   * The conversation's skill index for the system prompt (`skillIndexFor`,
+   * src/skills/index-text.ts). The caller builds it: the model runtime sits
+   * below skills in the layering. Required, so that a new place that starts
+   * a turn has to decide; "" for a turn that should name no skills.
+   */
+  skillIndex: string;
   /**
    * Optional image paths to embed as multimodal content blocks on this
    * turn. Claude sees the pixels directly — no Read tool call required.
@@ -411,12 +418,16 @@ export async function runClaude(
   // envelope looks like — their mcp config is the core server alone.
   const isGuest = input.guest != null && input.guest.loadout !== "allowlisted";
   if (isGuest) needsBrowser = false;
-  const mcpConfigPath = isGuest
-    ? mcpConfigs.guest
-    : pickMcpConfig(mcpConfigs, {
+  // The tier's shared loadout, plus whatever this person connected for
+  // themselves; nobody else's turns load those (sessionMcpConfig).
+  const loadout = isGuest
+    ? { path: mcpConfigs.guest, connections: "" }
+    : sessionMcpConfig(config, mcpConfigs, {
         tier: tierForSessionKey(config, input.sessionKey),
         browser: needsBrowser,
+        sessionKey: input.sessionKey,
       });
+  const mcpConfigPath = loadout.path;
   const profile = modelProfileForSession(input.sessionKey, config);
 
   // Prep multimodal attachments first — if any succeed, switch the Claude
@@ -569,6 +580,7 @@ export async function runClaude(
       stdinPayload,
       useStreamJsonInput,
       needsBrowser,
+      connections: loadout.connections,
       derivedId,
       existingSessionId: resumeId,
     });
@@ -717,6 +729,8 @@ async function runViaPool(args: {
   stdinPayload: string;
   useStreamJsonInput: boolean;
   needsBrowser: boolean;
+  /** Which of the person's own servers the mcp-config holds (sessionMcpConfig). */
+  connections: string;
   derivedId: string;
   existingSessionId: string | null;
 }): Promise<RunResult> {
@@ -729,6 +743,7 @@ async function runViaPool(args: {
     stdinPayload,
     useStreamJsonInput,
     needsBrowser,
+    connections,
     derivedId,
   } = args;
   // Forward typing signals directly. The pool path may attempt multiple
@@ -797,6 +812,10 @@ async function runViaPool(args: {
     // Chrome connection (the real win); non-browser turns will rebind to the
     // lighter config, which is a one-time cost.
     `browser=${needsBrowser ? "1" : "0"}`,
+    // The person's own connected servers are in the spawn-time mcp-config
+    // too. A sign-in that just landed changes this, so the next turn gets a
+    // worker that has the new server instead of a warm one that does not.
+    `conn=${connections}`,
     // Guest tier + campaign are spawn-time properties (mcp config, tool
     // env, system prompt). A handle promoted guest→allowlisted — or a
     // campaign swap — must recycle the worker, not inherit the old loadout.

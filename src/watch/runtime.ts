@@ -98,9 +98,30 @@ function cwdOf(pid: number): string {
 const dmHandle = (session: string): string | null =>
   /^(?:imessage|sms):dm:/.test(session) ? chatIdFromKey(session) : null;
 
+/**
+ * A pause belongs to a watch that enforces. Started in any other mode, the
+ * watch lets go of the pauses an enforcing one left on file, so that what
+ * `edmund watch` shows as paused is what is paused. Returns the chats let go.
+ */
+export function releasePauses(dataDir: string, mode: Config["watch"]["mode"]): string[] {
+  if (mode === "enforce") return [];
+  const paused = Object.keys(readWatchState(dataDir).paused);
+  if (paused.length === 0) return [];
+  updateWatchState(dataDir, (s) => {
+    s.paused = {};
+  });
+  return paused;
+}
+
 export function startWatch(deps: WatchRuntimeDeps): WatchRuntime {
   const { config, dataDir, repoRoot } = deps;
   const mode = config.watch.mode;
+  const released = releasePauses(dataDir, mode);
+  if (released.length > 0) {
+    log.info("watch", `released chats paused under enforce: the watch is in ${mode} mode`, {
+      chats: released.length,
+    });
+  }
   if (mode !== "off") {
     const made = plantCanaries(dataDir, repoRoot);
     if (made.length > 0) log.info("watch", "canaries planted", { count: made.length });
@@ -386,12 +407,21 @@ export function startWatch(deps: WatchRuntimeDeps): WatchRuntime {
           verdict: "rule",
           judged: "",
           pattern,
-          did: ["did not start it"],
+          // The gate refuses the share only when the watch enforces.
+          did: mode === "enforce" ? ["did not start it"] : [],
           undo: [],
           status: "open",
         };
         await watch.record(asked);
         return { ok: true, id: asked.id };
+      }
+      case "let-through": {
+        // The publish gate found something and, with the watch only
+        // observing, published anyway (scripts/publish-gate.ts).
+        const where = String(body.where ?? "");
+        const what = String(body.what ?? "");
+        if (!where || !what) return { ok: false, error: "let-through needs where and what" };
+        return { ok: true, id: (await watch.letThrough(where, what)).id };
       }
       case "drill":
         return { ok: true, mode, results: await drill(String(body.by ?? "the command line")) };

@@ -33,6 +33,10 @@ const HEDGE = /\b(but|first|after|once|until|when|if|unless|before|instead)\b|\?
 const PLATE_YES =
   /\b(all clear|it'?s clear|looks clear|clear|empty|clean|all good|good to go|nothing on it)\b/g;
 const PLATE_NO = /\b(not|isn'?t|aren'?t|something|stuff|still|there'?s an?)\b/;
+/** For a filament check: saying the spools are right and loaded is the yes; anything missing or wrong is the no. */
+const FILAMENT_YES =
+  /\b(all loaded|it'?s loaded|they'?re loaded|loaded|correct|that'?s right|all set|all good|good to go|ready)\b/g;
+const FILAMENT_NO = /\b(not|isn'?t|aren'?t|wrong|empty|out of|ran out|missing|different)\b/;
 
 /** A plain yes or no to the ask, or null when the reply is not a decision. */
 export function classifyReply(text: string, action: ApprovalAction): Verdict | null {
@@ -41,13 +45,17 @@ export function classifyReply(text: string, action: ApprovalAction): Verdict | n
   if (t.split(/\s+/).length > 12) return null;
   if (HEDGE.test(t)) return null;
   if (action === "plate" && PLATE_NO.test(t)) return "decline";
-  // For a cancel, "cancel it" and "stop" are the yes; for a plate check, "clear".
+  if (action === "filament" && FILAMENT_NO.test(t)) return "decline";
+  // For a cancel, "cancel it" and "stop" are the yes; for a plate check, "clear";
+  // for a filament check, "loaded".
   const stripped =
     action === "cancel"
       ? t.replace(/\b(cancel|stop|kill)( it| the print)?\b/g, " yes ")
       : action === "plate"
         ? t.replace(PLATE_YES, " yes ")
-        : t;
+        : action === "filament"
+          ? t.replace(FILAMENT_YES, " yes ")
+          : t;
   const yes = APPROVE.test(stripped);
   const no = DECLINE.test(stripped);
   if (yes && !no) return "approve";

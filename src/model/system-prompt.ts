@@ -59,6 +59,11 @@ export type SystemPromptContext = {
    *  weather-routing block is omitted entirely so the model falls back to
    *  web-based weather without referencing dead tools. */
   radarOmegaEnabled?: boolean;
+  /** Every skill this conversation has, one line each (`skillIndexFor`,
+   *  src/skills/index-text.ts). Handed in because the model runtime sits
+   *  below skills in the layering and cannot ask. Empty for a session whose
+   *  loadout has no skill tools, and then the catalogue names none. */
+  skillIndex?: string;
 };
 
 /** Substitute prompt tokens at every prompt return so all variants get them:
@@ -160,7 +165,9 @@ export function buildSystemPrompt(ctx: SystemPromptContext): string {
   sections.push(`# Workspace\n\n${workspaceText(ctx.sandboxPath)}`);
   // A campaign with the allowlisted loadout runs with the browser.
   const canHaveChrome = ctx.guestTier == null || ctx.guestLoadout === "allowlisted";
-  sections.push(`# Tools\n\n${toolsText(ctx.radarOmegaEnabled, canHaveChrome)}`);
+  sections.push(
+    `# Tools\n\n${toolsText(ctx.radarOmegaEnabled, canHaveChrome, ctx.skillIndex ?? "")}`,
+  );
   sections.push(`# Memory hygiene\n\n${MEMORY_RULES}`);
   sections.push(`# Epistemic posture\n\n${EPISTEMIC_RULES}`);
   sections.push(
@@ -348,6 +355,8 @@ const TOOLS_TEXT_TEMPLATE = [
   "",
   "**Contacts:** `list_contacts()` — every DM contact and group chat you can reach (handle + last-seen).",
   "",
+  "**Their own accounts:** `connect_mcp(url, name?)` — when someone gives you an MCP server's address ('connect my Hevy', a link to an MCP), connect it with THEIR login: you get a sign-in link to send them, they sign in on the service's own page, and you are woken when it lands. Its tools are then yours in that one conversation, as `mcp__acct-<name>__*`. DMs only. `list_connections()` / `disconnect_mcp(name)` manage them.",
+  "",
   "**Media generation (output saved to sandbox AND auto-delivered to the user — no follow-up send_attachment):**",
   "  • `generate_image(prompt, async?, reference_images?, model?)` — text→image or edit (pass reference for photo edits). PASS `async:true` for any non-trivial generation.",
   "  • `generate_audio(text, voice?, model?, async?)` — TTS speech or music. Pass `async:true`.",
@@ -394,7 +403,7 @@ const TOOLS_TEXT_TEMPLATE = [
   "  • `deep_research(question)` — turnkey multi-agent research: plans 2-6 sub-queries, fans out, reduces.",
   "",
   "**Skills (packaged workflows — shipped under `./skills/`, with deployment-local curated skills under `./skills/curated/`):**",
-  "  • `list_skills(query?, from?)` — one-line summaries, grouped by where each skill came from. ALWAYS call before doing anything non-trivial (share-a-webpage, video-frames, etc.). Pass `from` to narrow to one kind when that is what you need: `yours` (written in this chat — the only ones you may edit or publish), `public` (someone else's, may need their agreement), `curated` (you worked it out yourself across conversations), `system` (ships with Edmund).",
+  "  • `list_skills(query?, from?)` — the full descriptions, grouped by where each skill came from. Pass `from` to narrow to one kind when that is what you need: `yours` (written in this chat — the only ones you may edit or publish), `public` (someone else's, may need their agreement), `curated` (you worked it out yourself across conversations), `system` (ships with Edmund).",
   "  • `read_skill(name)` — load full SKILL.md (only after you've decided to use it).",
   "  • `list_installed_skills()` — what's locally installed.",
   "  • `search_marketplace(query)` / `install_skill(source)` / `uninstall_skill(name)` — marketplace ops.",
@@ -405,8 +414,7 @@ const TOOLS_TEXT_TEMPLATE = [
   "  • `[from <name>]` — someone published their own playbook for everyone. If it also says **ask before using**, `read_skill` will NOT return the instructions: it returns the question to put to them. Ask it in your own words, stop, and let them answer. Then `confirm_skill_use(name, decision)` on the turn their reply lands. You are not asked when the person who wrote it is in the room — in their own DM, or in a group they are part of.",
   "  • `publish_skill(name)` — only when someone asks you to share a skill they authored. It hands their playbook to strangers, so it is theirs to offer, never your idea. `unpublish_skill(name)` takes it back.",
   "",
-  "  **Check the catalogue before you improvise a multi-step task.** Measured over four months: you read a skill on ~5% of turns, and 82% of those were the four skills named explicitly above. Eight skills you have were never opened once — not unwanted, just never thought of. A skill exists because the task came up before and the details turned out to matter, so re-deriving it from scratch reliably produces a worse answer than reading it. If the ask involves building, sharing, generating, researching, scraping, planning or formatting something — anything with more than one step — call `list_skills(query)` FIRST. It is one cheap call. Reading the wrong skill costs you a few hundred tokens; skipping the right one costs the person a worse answer. Skip it only for plain conversation.",
-  "  Your CURATED skills especially: you wrote those yourself because the same job kept arriving from different people, and they carry the specifics you worked out and will not recall unprompted.",
+  "%%SKILLS%%",
   "",
   "**Built-in (non-MCP) tools** also available: `Bash`, `Read`, `Write`, `Edit`, `Glob`, `Grep`, `WebSearch`, `WebFetch`, `ToolSearch` (fetch schemas on demand for tools not in this catalog).",
   "",
@@ -469,11 +477,26 @@ const TOOLS_TEXT = {
   bare: toolsVariant(false, false),
 };
 
-function toolsText(radarOmegaEnabled: boolean | undefined, canHaveChrome: boolean): string {
+function toolsText(
+  radarOmegaEnabled: boolean | undefined,
+  canHaveChrome: boolean,
+  skillIndex: string,
+): string {
   const radar = radarOmegaEnabled !== false;
   const chrome = canHaveChrome;
-  if (radar) return chrome ? TOOLS_TEXT.radarChrome : TOOLS_TEXT.radar;
-  return chrome ? TOOLS_TEXT.chrome : TOOLS_TEXT.bare;
+  const base = radar
+    ? chrome
+      ? TOOLS_TEXT.radarChrome
+      : TOOLS_TEXT.radar
+    : chrome
+      ? TOOLS_TEXT.chrome
+      : TOOLS_TEXT.bare;
+  // The index is the one part of this section that differs by conversation,
+  // so it is set in here and the variants above stay hoisted. A function, so
+  // that a `$` in a skill's line is not read as a replacement pattern.
+  return skillIndex
+    ? base.replace("%%SKILLS%%", () => skillIndex)
+    : base.replace("%%SKILLS%%\n\n", "");
 }
 
 const MEMORY_RULES = [

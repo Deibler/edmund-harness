@@ -253,6 +253,254 @@ describe("the runtime over its own HTTP surface", () => {
       rt.store.updateJob(job.id, { status: "cancelled" });
     }
   });
+
+  /* ── what was added with the work log and self-approval ─────────────── */
+
+  const APPROVER = "+15555550100";
+  const KAY = "+15555550101";
+  const KAY_DM = `imessage:dm:${KAY}`;
+  let said = 0;
+  /** Put a message into the temporary chat.db, as Messages would. */
+  function say(chatGuid: string, from: string, text: string, atMs: number) {
+    const db = new Database(join(dir, "chat.db"));
+    const id = (table: string, col: string, value: string) => {
+      const found = db.query(`SELECT ROWID AS id FROM ${table} WHERE ${col} = ?`).get(value) as {
+        id: number;
+      } | null;
+      if (found) return found.id;
+      db.query(`INSERT INTO ${table} (${col}) VALUES (?)`).run(value);
+      return (db.query("SELECT last_insert_rowid() AS id").get() as { id: number }).id;
+    };
+    const chat = id("chat", "guid", chatGuid);
+    const handle = id("handle", "id", from);
+    said += 1;
+    db.query(
+      "INSERT INTO message (guid, text, handle_id, is_from_me, date, associated_message_type) VALUES (?, ?, ?, 0, ?, 0)",
+    ).run(`said-${said}`, text, handle, (atMs - 978_307_200_000) * 1_000_000);
+    const message = (db.query("SELECT last_insert_rowid() AS id").get() as { id: number }).id;
+    db.query("INSERT INTO chat_message_join VALUES (?, ?)").run(chat, message);
+    db.close();
+  }
+  const jobFor = (session: string, handle: string, title: string) =>
+    rt.store.createJob({
+      title,
+      requester: "Kay",
+      requesterHandle: handle,
+      originSession: session,
+      originChat: `any;-;${handle}`,
+      file: join(dir, "none.gcode.3mf"),
+      source: "",
+      plate: 1,
+      plateType: "Textured PEI Plate",
+      needs: [],
+      estimateS: 60,
+      weightG: 1,
+      settings: {},
+      preview: "",
+      workId: rt.store.createWork({
+        sessionKey: session,
+        title,
+        who: "Kay",
+        summary: "A test print.",
+        filaments: [],
+      }).id,
+    });
+  const askToStart = (jobId: number, chatGuid: string, session: string, askedMs: number) =>
+    rt.store.createApproval({
+      jobId,
+      action: "start",
+      chatGuid,
+      sessionKey: session,
+      askedMs,
+      askText: "print it?",
+      trays: "",
+      plan: null,
+    });
+
+  test("letting someone approve their own prints takes the approver's yes, read from Messages", () => {
+    const chat = `any;-;${APPROVER}`;
+    const askedMs = Date.now() - 60_000;
+    const ask = rt.store.createApproval({
+      jobId: null,
+      action: "grant",
+      chatGuid: chat,
+      sessionKey: `imessage:dm:${APPROVER}`,
+      askedMs,
+      askText: "let Kay approve her own prints?",
+      trays: "",
+      plan: null,
+      target: KAY,
+    });
+    rt.store.proposeSelfApprover(KAY, "Kay", ask.id);
+    rt.checkApprovals();
+    expect(rt.store.approvesOwnPrints(KAY)).toBe(false);
+    // Kay saying yes to it herself, in that chat or any other, is nobody's yes.
+    say(chat, KAY, "yes", askedMs + 5_000);
+    rt.checkApprovals();
+    expect(rt.store.approvesOwnPrints(KAY)).toBe(false);
+    say(chat, APPROVER, "yes", askedMs + 10_000);
+    rt.checkApprovals();
+    expect(rt.store.approvesOwnPrints(KAY)).toBe(true);
+    expect(rt.store.approval(ask.id)?.status).toBe("approved");
+  });
+
+  test("her yes then counts for a print of her own, and for nobody else's", () => {
+    const askedMs = Date.now() - 50_000;
+    const hers = jobFor(KAY_DM, KAY, "Hers");
+    const a = askToStart(hers.id, `any;-;${KAY}`, KAY_DM, askedMs);
+    rt.store.updateJob(hers.id, { status: "awaiting_approval" });
+    // Someone the approver has not allowed, asked the same way in their own chat.
+    const OTHER = "+15555550102";
+    const theirs = jobFor(`imessage:dm:${OTHER}`, OTHER, "Theirs");
+    const b = askToStart(theirs.id, `any;-;${OTHER}`, `imessage:dm:${OTHER}`, askedMs);
+    rt.store.updateJob(theirs.id, { status: "awaiting_approval" });
+    say(`any;-;${KAY}`, KAY, "yes", askedMs + 5_000);
+    say(`any;-;${OTHER}`, OTHER, "yes", askedMs + 5_000);
+    rt.checkApprovals();
+    expect(rt.store.approval(a.id)).toMatchObject({ status: "approved", decidedBy: KAY });
+    expect(rt.store.job(hers.id)?.status).toBe("approved");
+    expect(rt.store.approval(b.id)?.status).toBe("pending");
+    expect(rt.store.job(theirs.id)?.status).toBe("awaiting_approval");
+  });
+
+  test("her own yes does not start her print until she has confirmed the filament", async () => {
+    const hers = rt.store.jobs({ session: KAY_DM, limit: 1 })[0]!;
+    const r = (await (
+      await api("/api/start", { jobId: hers.id, session: KAY_DM, frameId: null })
+    ).json()) as { ok: boolean; problems: string[] };
+    expect(r.ok).toBe(false);
+    expect(r.problems.join(" | ")).toContain("confirms the filament first");
+    expect(r.problems.join(" | ")).not.toContain("not come from an approver");
+    // Taken away, her yes is nobody's again.
+    rt.store.revokeSelfApprover(KAY);
+    const after = (await (
+      await api("/api/start", { jobId: hers.id, session: KAY_DM, frameId: null })
+    ).json()) as { ok: boolean; problems: string[] };
+    expect(after.problems.join(" | ")).toContain("No yes from the approver");
+  });
+
+  test("a print that is not in the work log does not start", async () => {
+    const job = rt.store.createJob({
+      title: "Unfiled",
+      requester: "Sam",
+      requesterHandle: "",
+      originSession: "s",
+      originChat: "",
+      file: "",
+      source: "",
+      plate: 1,
+      plateType: "",
+      needs: [],
+      estimateS: 0,
+      weightG: 0,
+      settings: {},
+      preview: "",
+    });
+    const r = (await (
+      await api("/api/start", { jobId: job.id, session: "s", frameId: null })
+    ).json()) as { problems: string[] };
+    expect(r.problems.join(" | ")).toContain("not in the shared work log");
+    rt.store.updateJob(job.id, { status: "cancelled" });
+  });
+
+  // A print's end is seen as a step between two reports. One job stayed
+  // "printing" for two days because the daemon was restarted across that step.
+  test("a job whose end nobody saw is closed from what the printer says now", () => {
+    const printing = (title: string, startedAgoMs: number) => {
+      const j = jobFor("s", "", title);
+      rt.store.updateJob(j.id, {
+        status: "printing",
+        startedMs: Date.now() - startedAgoMs,
+        remoteName: `${title}.3mf`,
+      });
+      return j.id;
+    };
+    const report = (gcode_state: string, task: string): PrinterState =>
+      normalize({ command: "push_status", gcode_state, subtask_name: task });
+    const HOUR = 3600_000;
+    const alsoGone = printing("Named", HOUR);
+    const movedOn = printing("MovedOn", HOUR);
+    const running = printing("Running", HOUR);
+    const justSent = printing("JustSent", 30_000);
+    const status = (id: number) => rt.store.job(id)?.status;
+
+    rt.closeUnseenEnds(report("RUNNING", "Running.3mf"));
+    expect(status(running)).toBe("printing");
+    expect(status(justSent)).toBe("printing");
+    // The printer is on another print and cannot say how these two went.
+    expect(status(movedOn)).toBe("ended");
+    expect(status(alsoGone)).toBe("ended");
+    expect(rt.store.job(movedOn)?.endNote).toContain("was not seen");
+    expect(rt.store.job(movedOn)?.endedMs).not.toBeNull();
+
+    // The printer still names the print: its own word on how it ended.
+    rt.closeUnseenEnds(report("FINISH", "Running.3mf"));
+    expect(status(running)).toBe("finished");
+    const failed = printing("Failed", HOUR);
+    rt.closeUnseenEnds(report("FAILED", "Failed.3mf"));
+    expect(status(failed)).toBe("failed");
+    rt.store.updateJob(justSent, { status: "cancelled" });
+  });
+
+  test("an error watch is kept told what it last saw, for the first look after a restart", () => {
+    const withError = normalize({
+      command: "push_status",
+      gcode_state: "RUNNING",
+      subtask_name: "Bulbs",
+      hms: [{ attr: 0x05000200, code: 0x0003000a }],
+    });
+    const w = rt.store.addWatch({ sessionKey: "s", kind: "error", repeat: true });
+    expect(rt.store.watch(w.id)?.baseline).toBe("");
+    const evaluate = (
+      rt as unknown as { evaluate(prev: PrinterState | null, cur: PrinterState): void }
+    ).evaluate.bind(rt);
+    // A look with nothing new in it: nothing fires, and the watch now knows what is standing.
+    evaluate(withError, withError);
+    expect(rt.store.watch(w.id)?.firedMs).toBeNull();
+    expect(rt.store.watch(w.id)?.baseline).toBe("83886592:196618");
+    // The restart: no earlier report, the same error. It is not announced again.
+    evaluate(null, withError);
+    expect(rt.store.watch(w.id)?.firedMs).toBeNull();
+    rt.store.removeWatch(w.id, "s");
+  });
+
+  test("the AMS is written down when it changes and has settled, with what changed", () => {
+    const ams = (color: string): PrinterState =>
+      normalize({
+        command: "push_status",
+        gcode_state: "IDLE",
+        ams: {
+          ams: [
+            {
+              id: "0",
+              tray: [
+                { id: "0", state: 11, tray_type: "PLA", tray_color: color, tray_info_idx: "GFL99" },
+                { id: "1", state: 10 },
+              ],
+            },
+          ],
+        },
+      });
+    const settle = (rt as unknown as { trays: { fp: string; since: number } }).trays;
+    const changes = () => rt.store.amsChanges(0).map((c) => c.detail);
+    // Still settling: a swap reads as several changes while the spool is read.
+    settle.since = Date.now();
+    rt.noteAms(ams("FFFFFFFF"));
+    expect(rt.store.lastAmsState()).toBeNull();
+    settle.since = 0;
+    rt.noteAms(ams("FFFFFFFF"));
+    expect(rt.store.lastAmsState()).not.toBeNull();
+    expect(changes()).toEqual([]);
+    rt.noteAms(ams("FFFFFFFF"));
+    rt.noteAms(ams("0ACC38FF"));
+    expect(changes()).toEqual(["AMS 1 slot 1: white PLA to green PLA"]);
+    // A runtime started later sees a change made while none was running.
+    const forgot = rt as unknown as { amsLogged: unknown; amsLoaded: boolean };
+    forgot.amsLogged = null;
+    forgot.amsLoaded = false;
+    rt.noteAms(ams("F72323FF"));
+    expect(changes()[0]).toBe("AMS 1 slot 1: green PLA to red PLA");
+  });
 });
 
 function configPrinter() {
@@ -271,6 +519,7 @@ function configPrinter() {
     vision_model: "",
     approval_ttl_hours: 12,
     auto_progress: [25, 50, 75],
+    first_layer_check: true,
     camera_fps: 1,
     send_via: "auto" as const,
     // Never the real app on the machine running the tests.

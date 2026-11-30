@@ -28,9 +28,11 @@ access:
 tools:
   - export_name: printerTools
     description: >-
-      Read (status, camera, timelapses, errors), slice and preview, jobs and
-      filament plans, approval asks, wake-ups, the gated start/cancel/resume,
-      and MakerWorld (search, photos, download to print or alter, packaging).
+      Read (status, camera, timelapses, errors), the work log every
+      conversation shares, slice and preview, jobs and filament plans, approval
+      asks, who approves their own prints, wake-ups, the gated
+      start/cancel/resume, and MakerWorld (search, photos, download to print or
+      alter, packaging).
     provides:
       - printer_status
       - printer_camera
@@ -40,8 +42,10 @@ tools:
       - print_slice
       - print_preview
       - print_settings
+      - print_worklog
       - print_job
       - print_request_approval
+      - print_approvers
       - print_start
       - print_control
       - makerworld_search

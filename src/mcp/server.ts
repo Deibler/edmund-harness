@@ -3,20 +3,23 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import type { Config } from "../config/config.ts";
 import { configureSendVerification } from "../imessage/actions/verify.ts";
 import { invoke } from "../imessage/bridge/index.ts";
-import { collectIntegrationTools } from "../integrations/host.ts";
+import { collectIntegrationTools, integrationToolSkills } from "../integrations/host.ts";
 import { initRegistryFromConfig } from "../integrations/registry.ts";
 import { isSubagentSession } from "../sessions/key.ts";
 import { installLogSinkFromEnv } from "../util/log-sink.ts";
 import { humanMs, log, snippet } from "../util/log.ts";
 import { protectStdout } from "../util/stdio-safety.ts";
 import { type ToolContext, loadToolContext } from "./context.ts";
+import { skillAnnotator } from "./skill-standing.ts";
 import { agentTools } from "./tools/agents.ts";
 import { backgroundTools } from "./tools/background.ts";
 import { blindCheckTools } from "./tools/blind-check.ts";
 import { brownNoseTools } from "./tools/brown-nose.ts";
 import { callTools } from "./tools/calls.ts";
+import { connectionTools } from "./tools/connections.ts";
 import { contactsTools } from "./tools/contacts.ts";
 import { cronTools } from "./tools/cron.ts";
 import { daemonTools } from "./tools/daemon.ts";
@@ -120,8 +123,16 @@ async function main() {
     })),
   }));
 
+  const annotate = skillAnnotator({
+    config: ctx.config,
+    dataDir: ctx.dataDir,
+    sessionKey: ctx.sessionKey,
+    toolSkills: toolSkillsFor(tools, ctx.config),
+    canRead: toolMap.has("read_skill"),
+  });
+
   server.setRequestHandler(CallToolRequestSchema, (req) =>
-    callTool(toolMap, req.params.name, req.params.arguments ?? {}),
+    answerToolCall(toolMap, annotate, req.params.name, req.params.arguments ?? {}),
   );
 
   await server.connect(new StdioServerTransport());
@@ -132,6 +143,33 @@ async function main() {
  * is shown. Outside the request handler so a test can drive it: what happens
  * to a misnamed argument is decided here, before the tool runs.
  */
+/**
+ * Which skills are the playbook for which tools: an integration's tools take
+ * theirs from its manifest, a tool that ships with the harness from its own
+ * definition.
+ */
+export function toolSkillsFor(tools: readonly ToolDef[], config: Config): Map<string, string[]> {
+  const pairs = integrationToolSkills(config);
+  for (const t of tools)
+    if (t.skill) pairs.set(t.name, typeof t.skill === "string" ? [t.skill] : [...t.skill]);
+  return pairs;
+}
+
+/**
+ * One tool call, answered. The note about the tool's skill rides on every
+ * answer `callTool` gives, a refusal included: a call refused for an argument
+ * the tool no longer takes, or for one it now requires, is the moment a
+ * conversation's memory of the skill shows its age.
+ */
+export async function answerToolCall(
+  toolMap: ReadonlyMap<string, ToolDef>,
+  annotate: (toolName: string, result: ToolResult) => ToolResult,
+  name: string,
+  rawArguments: unknown,
+): Promise<ToolResult> {
+  return annotate(name, await callTool(toolMap, name, rawArguments));
+}
+
 export async function callTool(
   toolMap: ReadonlyMap<string, ToolDef>,
   name: string,
@@ -238,6 +276,9 @@ function assembleByTier(ctx: ToolContext): ToolDef[] {
     ...videoTools(ctx),
     ...messageTools(ctx),
     ...(guest ? [] : shelfTools(ctx)),
+    // A person's own MCP servers. Not for guests, and not for a sub-agent:
+    // a login belongs to the conversation its person made it in.
+    ...(subagent || guest ? [] : connectionTools(ctx)),
     ...(guest ? [] : blindCheckTools(ctx)),
     // send_message/send_attachment/react above are this-chat scoped and stay.
     // The cross-chat and shared-surface actions (create_chat, group

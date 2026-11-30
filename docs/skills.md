@@ -1,36 +1,88 @@
 # Skills
 
-A skill is a markdown document that teaches the model a procedure. It costs
-nothing until the model reads it, it cannot run anything by itself, and adding
-one needs no restart. Skills are how this project grows capability without
-growing the system prompt.
+A skill is a markdown document that teaches the model a procedure. Until the
+model reads it, it costs one line of the system prompt (the index, below,
+which has a ceiling); it cannot run anything by itself, and adding one needs
+no restart and no edit to any prompt. Skills are how this project grows
+capability without growing the system prompt by more than that line.
+
+The skills are a registry. Which skills exist is read from the folders under
+`skills/` and their install records each time a turn starts, and everything
+that names a skill to the model takes its list from one function,
+`visibleSkills` (`src/skills/catalog.ts`). A skill written by a person, by
+the model (`create_skill`) or by the curator is in the index, the list and
+the version tracking from its first turn.
 
 ## How a skill reaches the model
 
-The model calls `list_skills` and gets one line per skill: the name and the
-description from its frontmatter, grouped by where it came from. It calls
-`read_skill` to get the full text of one. That is the whole mechanism. Nothing
-about a skill is injected into the system prompt, with two exceptions the
-prompt names explicitly: the weather skills for anything about weather, and
-the video skill for anything involving ffmpeg.
+Three things put a skill in front of the model, and each answers a different
+failure that was measured.
 
-The system prompt tells the model to list skills before any multi step task.
-That instruction exists because of a measurement: skills were being read on
-about five percent of turns, and eight of them had never been opened.
+**The index.** The system prompt carries one line for every skill the
+conversation has: its name and the ask it is for (`src/skills/index-text.ts`,
+from the optional `when:` in a skill's frontmatter). Before it, the model had
+to decide to call `list_skills` to learn that a skill existed, and a paragraph
+telling it to always look did not hold the rate: 2.3%, 1.5%, then 1.0% of
+conversation turns loaded a skill in three successive months.
+
+**The list and the read.** `list_skills` gives a line per skill with its
+description, grouped by where it came from, and `read_skill` returns the full
+text of one. Each line of the list says since when the skill has had its
+present text and where this conversation stands with it, and the list opens
+with any skill that has changed since the conversation read it. A list with
+no dates could not answer "what is new".
+
+**The standing note.** A read does not last. The text is in the conversation
+until its memory restarts (a compaction, or a new conversation), and the
+skill can be rewritten at any time. Of 71 chat and skill pairs on record on
+2026-11-30, 68 had last read the skill before the chat's memory restarted,
+and that day two chats made 15 print slices with no copy of the printing
+skill in front of them. So when a tool that has a skill is called in a
+conversation that does not have the skill's current text in view, the tool's
+result ends with one line saying so, and naming `read_skill`:
+
+| Standing | Meaning |
+|---|---|
+| never | No read on record (the usage log keeps about 90 days) |
+| changed | The skill has been edited since the conversation read it |
+| lapsed | Read as it is now, but before the conversation's memory restarted |
+| current | Read as it is now, and still in the conversation |
+
+The line is given once for a conversation, a skill and a text of it, until
+the conversation's memory restarts again. It is a fact, not an order: a
+skill's text runs to thousands of tokens and the model decides whether what
+it is doing needs it. Nothing about it can stop or fail a tool call. Every
+call of a paired tool is logged with its standing (`[tool] skill standing`),
+which is the measure a count of reads never was: of the calls where a skill
+applied, how many were made with it in view.
+
+A skill's version is a hash of its whole folder, the frontmatter left out
+(`src/skills/version.ts`). File times are never the version: a checkout moves
+them and changes nothing.
+
+What this does not reach: a skill whose scripts are run through the shell
+passes no tool of the harness, so it gets the index and the list and no
+standing note.
 
 ## Anatomy
 
 A skill is a directory under `skills/` with a `SKILL.md` in it. Curator output
 lives one level deeper at `skills/curated/<name>/` so generated playbooks stay
 local to the deployment and out of git. The directory name is the skill name.
-The loader reads exactly one field from the
-frontmatter, a single line `description:`, and ignores everything else. Every
-other field you see in shipped skills is there for humans.
+The loader reads two fields from the frontmatter, each a single line:
+`description:`, and the optional `when:`, at most 100 characters, which is
+the skill's line in the prompt's index (the ask it is for, written to follow
+the name and a dash). A skill without `when:` is shown there by the start of
+its description. Every tracked skill has one; `tests/skill-index.test.ts`
+fails for one that does not. `create_skill` and `update_skill` take it, and
+an edit that does not name it keeps it. Every other field you see in shipped
+skills is there for humans.
 
 ```markdown
 ---
 name: my-skill
 description: One line that says what this does and when to reach for it.
+when: someone asks for the thing this does
 ---
 
 # my-skill
@@ -151,3 +203,10 @@ a package that can contribute tools, a daemon runtime and prompt instructions,
 and can own skills so they disappear when it is turned off. A skill usually
 tells the model which tools to call; the drift test keeps the two in
 agreement.
+
+A tool is paired with its skill in the keyed source, never in prose. An
+integration's tools take the skills its manifest lists
+(`instructions.skills`); a tool that ships with the harness names its own
+with a `skill` field on its definition. The pairing is what the standing note
+runs on, so "read the skill before you use these tools" does not have to be
+written into a prompt and hoped for.

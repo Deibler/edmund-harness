@@ -147,7 +147,7 @@ export function verifyPortalParts(
  *      (the user just asks Edmund for a fresh one).
  *   3. LAN IP fallback — same-WiFi only.
  */
-function portalBaseUrl(config: Config): string {
+export function publicBaseUrl(config: Config): string {
   const explicit = config.dashboard.external_url.trim();
   if (explicit) return explicit.replace(/\/+$/, "");
   try {
@@ -166,7 +166,7 @@ function portalBaseUrl(config: Config): string {
 
 export function portalUrl(config: Config, secret: Buffer, sessionKey: string): string {
   const generation = portalGeneration(config.paths.data_dir, sessionKey);
-  return `${portalBaseUrl(config)}${portalPath(secret, sessionKey, generation)}`;
+  return `${publicBaseUrl(config)}${portalPath(secret, sessionKey, generation)}`;
 }
 
 function firstLanAddress(): string | null {

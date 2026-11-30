@@ -42,6 +42,7 @@ import { authRoutes } from "./routes/auth.ts";
 import { bgJobsRoutes } from "./routes/bgjobs.ts";
 import { brownnoseRoutes } from "./routes/brownnose.ts";
 import { configRoutes } from "./routes/config.ts";
+import { connectRoutes } from "./routes/connect.ts";
 import { contactsRoutes } from "./routes/contacts.ts";
 import { creditsRoutes } from "./routes/credits.ts";
 import { cronRoutes } from "./routes/cron.ts";
@@ -150,6 +151,12 @@ async function main() {
   // actually reaches it. Here it serves `stripe listen --forward-to`.
   app.route("/pay", payRoutes({ config, store: credits, crons }));
 
+  // Where a person signs in to an MCP server of their own (src/connections/).
+  // One set of routes for both listeners, so a sign-in started on one can
+  // finish on the other.
+  const connect = connectRoutes({ config, crons, contacts, chatDb });
+  app.route("/connect", connect);
+
   // Every other /api/* route requires auth.
   const api = new Hono();
   api.use("*", authMiddleware({ secret }));
@@ -250,6 +257,9 @@ async function main() {
   // Stripe's webhook target: <external_url>/pay/stripe. Verified by
   // signature; an unset keys.stripe_webhook_secret rejects every call.
   pub.route("/pay", payRoutes({ config, store: credits, crons }));
+  // The sign-in pages, and the address every connected server sends people
+  // back to: <external_url>/connect/callback.
+  pub.route("/connect", connect);
   pub.notFound((c) => c.text("not found", 404));
   const publicServer = Bun.serve({
     hostname: "127.0.0.1",

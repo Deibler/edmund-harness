@@ -189,6 +189,48 @@ enabled = false
 # headers = { Authorization = "Bearer svk_your_agent_key" }
 # tiers = ["operator"]
 
+# Personal connections: someone texts the assistant the address of an MCP
+# server ("connect my Hevy: https://mcp.example.com/mcp"), gets a link, signs
+# in on the service's own page, and from then on that ONE conversation can use
+# it with that ONE person's login. Nothing is shared between people; that is
+# what [mcp_servers] above is for. Sign-in needs a public https address for
+# the person's browser to come back to: [dashboard] external_url.
+[connections]
+enabled = true
+tiers = ["operator", "contact"]   # whose DMs may connect one; guests never can
+max_per_person = 8
+# Let a connection point at this machine or the local network (a server on
+# your LAN). Off, an address someone texts in cannot reach anything private.
+allow_private_hosts = false
+
+# Most servers let a new app register itself, and need nothing here. A few
+# only accept an app they issued credentials to by hand (measured 2026-11-29:
+# Hevy, GitHub, Asana and HubSpot among twenty). For those, ask the service
+# for a client id and secret, giving them the redirect address
+#   <[dashboard] external_url>/connect/callback
+# and put what they issue here, keyed by the server's host. Real values go in
+# config.toml only.
+# [connections.clients."mcp.example.com"]
+# client_id = "your-client-id"
+# client_secret = "your-client-secret"
+
+# A service whose sign-in lets in no app but its own can still be connected
+# when it issues API keys: the person texts their key, it is checked with the
+# service, and each connection runs its own copy of a local MCP server with
+# that key in its environment (`key_env`). `env` is shared by everyone, so it
+# never holds a secret. Keyed by the connection's name. Hevy, for example,
+# with the open-source hevy-mcp installed locally:
+# [connections.keyed.hevy]
+# label = "Hevy"
+# command = "/opt/homebrew/bin/node"
+# args = ["/path/to/node_modules/hevy-mcp/dist/cli.mjs"]
+# key_env = "HEVY_API_KEY"
+# env = { HEVY_MCP_TELEMETRY = "0", HEVY_MCP_TELEMETRY_DIAGNOSTICS = "0" }
+# key_help = "at https://developers.hevy.com/api-key: Log in with Hevy, then Generate API key; it needs Hevy Pro"
+# hosts = ["hevy.com", "hevyapp.com"]   # their sign-in address is sent here instead
+# verify = { url = "https://api.hevyapp.com/v1/user/info", header = "api-key" }
+# hide_tools = ["feedback"]
+
 
 # ════════════════════════════════════════════════════════════════════════════
 # FEATURES AND SERVICES
@@ -235,6 +277,7 @@ config_file = "./integrations/integrations-config.yaml"
 # page_origin = ""              # empty uses [shelf] origin
 # approval_ttl_hours = 12
 # auto_progress = [25, 50, 75]
+# first_layer_check = true      # wake the print's conversation with a photo once the first layer is down
 # send_via = "auto"             # how starts reach the printer: "bambu_connect" (Bambu's desktop app,
 #                               # signed in once; the printer stays in cloud mode with Bambu Handy),
 #                               # "lan" (needs Developer Mode, which means LAN Only Mode), or "auto":

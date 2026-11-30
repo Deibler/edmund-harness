@@ -151,11 +151,22 @@ describe("choosing a loadout", () => {
     expect(pickMcpConfig(paths, { tier: "contact", browser: true })).toBe("contact+browser");
   });
 
-  test("both runners choose through it", () => {
+  // sessionMcpConfig is pickMcpConfig plus the servers that conversation's
+  // person connected for themselves (tests/connections.test.ts).
+  test("both runners choose through it, by way of the conversation's own loadout", () => {
     for (const f of ["../src/claude/runner.ts", "../src/codex/runner.ts"]) {
       const src = readFileSync(join(import.meta.dir, f), "utf8");
-      expect(src).toContain("pickMcpConfig(");
+      expect(src).toContain("sessionMcpConfig(config,");
+      expect(src).not.toContain("pickMcpConfig(");
       expect(src).toContain("tierForSessionKey(config, input.sessionKey)");
     }
+    const chooser = readFileSync(join(import.meta.dir, "../src/model/mcp-config.ts"), "utf8");
+    expect(chooser).toContain("const base = pickMcpConfig(paths, opts);");
+  });
+
+  test("a warm worker is keyed on which personal servers its config holds", () => {
+    const src = readFileSync(join(import.meta.dir, "../src/claude/runner.ts"), "utf8");
+    expect(src).toContain("connections: loadout.connections,");
+    expect(src).toContain("`conn=${connections}`,");
   });
 });

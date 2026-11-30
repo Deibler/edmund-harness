@@ -46,6 +46,7 @@ import type { EchoCache } from "../sessions/echo-cache.ts";
 import { type SessionKey, chatIdFromKey } from "../sessions/key.ts";
 import { isMirrorSession, isSmsSession } from "../sessions/key.ts";
 import { isSessionStale } from "../sessions/staleness.ts";
+import { skillIndexFor } from "../skills/index-text.ts";
 import { localDay, recordSpend, resumedRunSpend } from "../spend/ledger.ts";
 import { genId } from "../util/ids.ts";
 import { beginTurn, endTurn, withLogContext } from "../util/log-context.ts";
@@ -1307,6 +1308,7 @@ async function handleBatchInner(
         senderLabel,
         senderHandle: first.fromHandle || null,
         sandboxPath,
+        skillIndex: skillIndexFor({ config, dataDir: config.paths.data_dir, sessionKey: key }),
         // Browser intent from the user's ACTUAL new messages — not the
         // whole envelope, whose history/link blocks carry URLs that made
         // the worker's browser binding flap (and cold-respawn) with the

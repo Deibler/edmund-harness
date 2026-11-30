@@ -34,6 +34,21 @@ const config = loadConfig(process.env.EDMUND_CONFIG_PATH ?? resolve(REPO, "confi
 const dataDir = resolve(process.env.EDMUND_DATA_DIR ?? config.paths.data_dir);
 
 if (config.watch.mode === "off") process.exit(0);
+const enforcing = config.watch.mode === "enforce";
+
+/**
+ * The watch is only observing, so what the gate found was published anyway:
+ * have the running watch text the operator. True when it took the report.
+ */
+async function tellOperator(where: string, what: string): Promise<boolean> {
+  const told = (await askWatch(
+    readWatchAddress(dataDir),
+    "let-through",
+    { where, what },
+    10_000,
+  )) as { ok?: boolean } | null;
+  return told?.ok === true;
+}
 
 if (command === "check") {
   const folder = resolve(positional[0] ?? "");
@@ -55,20 +70,35 @@ if (command === "check") {
     } | null;
     if (asked?.ok && asked.id) {
       problems.push(
-        `the operator has been asked (incident ${asked.id}); share again once they answer OK`,
+        enforcing
+          ? `the operator has been asked (incident ${asked.id}); share again once they answer OK`
+          : `the operator has been told (incident ${asked.id})`,
       );
     }
   }
-  for (const p of scanFolder(folder, loadSecrets(config, dataDir, REPO))) {
-    problems.push(`${p.file} ${p.why}`);
-  }
+  const unfit = scanFolder(folder, loadSecrets(config, dataDir, REPO)).map(
+    (p) => `${p.file} ${p.why}`,
+  );
+  problems.push(...unfit);
   if (problems.length === 0) process.exit(0);
-  console.error("Not published. The publish gate found:");
+  console.error(enforcing ? "Not published. The publish gate found:" : "The publish gate found:");
   for (const p of problems.slice(0, 20)) console.error(`  - ${p}`);
   if (problems.length > 20) console.error(`  - and ${problems.length - 20} more`);
-  console.error("Fix these and share again. Nothing was started.");
-  // Observing only: say what would have stopped it, and let it through.
-  process.exit(config.watch.mode === "enforce" ? 1 : 0);
+  if (enforcing) {
+    console.error("Fix these and share again. Nothing was started.");
+    process.exit(1);
+  }
+  // Observing only: it goes up as it is, and the operator hears what went up with it.
+  const told =
+    unfit.length > 0 &&
+    (await tellOperator(
+      `the publish gate, for ${folder.split("/").slice(-2).join("/")}`,
+      `a share went up with what the publish gate would have refused: ${unfit.slice(0, 3).join("; ")}${unfit.length > 3 ? `; and ${unfit.length - 3} more` : ""}`,
+    ));
+  console.error(
+    `The security watch is only observing, so this is published as it is${told ? ", and the operator has been told" : ""}. Take out what should not be public.`,
+  );
+  process.exit(0);
 }
 
 if (command === "register") {
@@ -94,10 +124,21 @@ if (command === "verify") {
     });
     if (res.status === 401 || res.status === 403) process.exit(0);
     console.error(`The link answered ${res.status} to a visitor with no key. It must refuse them.`);
+    // Observing only: the link stays up, so the operator hears that it is open.
+    if (!enforcing) {
+      let host = url;
+      try {
+        host = new URL(url).host;
+      } catch {}
+      await tellOperator(
+        "the publish gate",
+        `a share is up and answers a visitor who has no key (${res.status}): ${host}`,
+      );
+    }
   } catch (err) {
     console.error(`Could not check the link without a key: ${(err as Error).message}`);
   }
-  process.exit(config.watch.mode === "enforce" ? 1 : 0);
+  process.exit(enforcing ? 1 : 0);
 }
 
 console.error(

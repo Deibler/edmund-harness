@@ -24,8 +24,25 @@ import { CameraHostProcess, writeLiveTokens } from "./camera-server.ts";
 import { colorName } from "./color.ts";
 import { BambuConnect, sameFilament, slotName } from "./connect.ts";
 import { CtrlSession } from "./ctrl.ts";
+import {
+  CAUSE_WAIT_MS,
+  type End,
+  type Reached,
+  causeOf,
+  endNote,
+  endReport,
+  reached,
+  restartReport,
+  statusFor,
+} from "./ends.ts";
 import { type Plan, planFilaments, trayFingerprint } from "./filament.ts";
-import { type PlateLook, checkControlGate, checkStartGate, plateConfirmation } from "./gate.ts";
+import {
+  type PlateLook,
+  checkControlGate,
+  checkStartGate,
+  plateConfirmation,
+  selfApprover,
+} from "./gate.ts";
 import { type ErrorDb, loadErrorDb, refreshErrorDb } from "./hms.ts";
 import { PrinterLink } from "./link.ts";
 import { boundPrinterName } from "./makerworld.ts";
@@ -43,9 +60,10 @@ import {
   visionModel,
 } from "./settings.ts";
 import { safeName } from "./slicer.ts";
-import { type Job, PrinterStore, type Watch, printerDir } from "./store.ts";
-import { bedCommandFor, bedLabelFor, slicedBedType } from "./threemf.ts";
-import { allTrays, evaluateWatch, statusLine } from "./watches.ts";
+import { type Approval, type Job, OVER, PrinterStore, type Watch, printerDir } from "./store.ts";
+import { bedCommandFor, bedLabelFor, printablePlate, slicedBedType } from "./threemf.ts";
+import { allTrays, errorKeys, evaluateWatch, statusLine } from "./watches.ts";
+import { type SlimTray, amsChanges, runs, slimTrays } from "./worklog.ts";
 
 /**
  * The printer's side of the daemon.
@@ -71,6 +89,14 @@ export type FireEvent = (
 const TRAY_SETTLE_MS = 20_000;
 const LIVE_AFTER_END_MS = 10 * 60_000;
 const FRAME_KEEP_MS = 24 * 3600_000;
+/** How long the printer's report of the chamber light can trail a command to switch it. */
+const LIGHT_REPORT_LAG_MS = 10_000;
+/** A job that ended short this long ago is still the one a person means when they start its print again. */
+const STARTED_AGAIN_WITHIN_MS = 48 * 3600_000;
+/** A print nobody asked for is written down once it has run this long: shorter is a false start. */
+const OUTSIDE_PRINT_AFTER_MS = 30_000;
+/** An end whose report was cut off by a restart is still worth telling for this long. */
+const END_REPORT_WITHIN_MS = 6 * 3600_000;
 
 type StartResult = { ok: true; page: string; message: string } | { ok: false; problems: string[] };
 type ControlResult = { ok: boolean; message: string; problems?: string[] };
@@ -88,8 +114,35 @@ export class PrinterRuntime {
   private printKey = "";
   private lastState: PrinterState | null = null;
   private trays = { fp: "", since: 0 };
+  /** The AMS as last written to the log; null until read back from the store. */
+  private amsLogged: { fingerprint: string; trays: SlimTray[] } | null = null;
+  private amsLoaded = false;
   private evaluating = false;
   private ending = new Set<number>();
+  /** The print on the printer that nobody asked Edmund for, while one runs. */
+  private outside: { key: string; task: string; sinceMs: number; logged: boolean } | null = null;
+  /** Trays that went empty or were filled since the AMS was last written down. */
+  private touched = new Set<number>();
+  /** Jobs whose print just stopped short, until the printer says why. */
+  private awaitingCause = new Map<number, { at: Reached; ranMs: number | null }>();
+  /** When Edmund last sent an approved cancel: the stop that follows is his own. */
+  private ownCancelMs = 0;
+  private stopped = false;
+  private endsChecked = false;
+  /** How long things are waited for. Fields, so a test does not have to wait a minute. */
+  readonly waits = {
+    cause: CAUSE_WAIT_MS,
+    causePoll: 1_000,
+    outsidePrint: OUTSIDE_PRINT_AFTER_MS,
+    /** After the chamber light comes on, before a frame shows it. */
+    lightSettle: 1_500,
+    /** A light switched on for a photo stays on this long, for the next photo. */
+    lightHold: 20_000,
+  };
+  /** The chamber light as this runtime last set it: the printer's own report of it lags a command. */
+  private lightSet: { on: boolean; at: number } | null = null;
+  /** The pending switch-off of a light this runtime switched on for a photo. */
+  private lightOff: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     private readonly config: Config,
@@ -156,7 +209,14 @@ export class PrinterRuntime {
   }
 
   async stop(): Promise<void> {
+    this.stopped = true;
     for (const t of this.timers) clearInterval(t);
+    // A light switched on for a photo is not left on because the daemon stopped.
+    if (this.lightOff) {
+      clearTimeout(this.lightOff);
+      this.lightOff = null;
+      await Promise.race([this.setLight(false).catch(() => {}), Bun.sleep(1_500)]);
+    }
     this.camera.stop();
     this.link.close();
     this.server?.stop(true);
@@ -184,11 +244,33 @@ export class PrinterRuntime {
     return join(printerDir(this.dataDir), "current-print.json");
   }
 
-  private readPrintKey(): { key: string; task: string } | null {
+  private readPrintKey(): {
+    key: string;
+    task: string;
+    outside?: boolean;
+    logged?: boolean;
+  } | null {
     try {
-      return JSON.parse(readFileSync(this.printKeyPath(), "utf8")) as { key: string; task: string };
+      return JSON.parse(readFileSync(this.printKeyPath(), "utf8")) as {
+        key: string;
+        task: string;
+        outside?: boolean;
+        logged?: boolean;
+      };
     } catch {
       return null;
+    }
+  }
+
+  /** Kept on disk so a restart mid-print knows the print, whose it is, and whether it was written down. */
+  private writePrintKey(task: string, outside: boolean, logged = false): void {
+    try {
+      writeFileSync(
+        this.printKeyPath(),
+        JSON.stringify({ key: this.printKey, task, outside, logged }),
+      );
+    } catch (e) {
+      log.warn("printer", "could not save the current print", { err: (e as Error).message });
     }
   }
 
@@ -205,25 +287,267 @@ export class PrinterRuntime {
         // First report after a restart, mid-print: the same print as before.
         const resumed = !before && saved?.task === st.taskName;
         this.printKey = resumed && saved ? saved.key : `${st.taskName}|${Date.now()}`;
-        if (!resumed)
-          writeFileSync(
-            this.printKeyPath(),
-            JSON.stringify({ key: this.printKey, task: st.taskName }),
-          );
         this.store.retireEarlierPrintWatches(this.printKey);
+        try {
+          this.identifyPrint(st, {
+            renamed: !!before && isActive(before),
+            wasOutside: resumed && saved?.outside === true,
+            wasLogged: resumed && saved?.logged === true,
+          });
+        } catch (e) {
+          log.warn("printer", "could not tell whose print began", { err: (e as Error).message });
+        }
       }
     }
-    const fp = trayFingerprint(allTrays(st));
-    if (fp !== this.trays.fp) this.trays = { fp, since: Date.now() };
-    void this.followJob(st, before);
+    const trays = allTrays(st);
+    const fp = trayFingerprint(trays);
+    if (fp !== this.trays.fp) {
+      // The first look after a start is not a change, unless it differs from the last one written down.
+      const first = this.trays.fp === "";
+      this.trays = { fp, since: first ? this.amsUnchangedSince(fp) : Date.now() };
+    }
+    if (before) {
+      const was = allTrays(before);
+      for (const t of trays) {
+        const old = was.find((x) => x.trayId === t.trayId);
+        if (old && old.loaded !== t.loaded) this.touched.add(t.trayId);
+      }
+    }
+    void this.followJob(st, before).catch((e) =>
+      log.warn("printer", "following the print failed", { err: (e as Error).message }),
+    );
     this.evaluate(before, st);
+  }
+
+  /** When the AMS last changed, as far as is on record, for a runtime that has just started. */
+  private amsUnchangedSince(fingerprint: string): number {
+    try {
+      const last = this.store.lastAmsState();
+      return last && last.fingerprint === fingerprint ? last.ms : Date.now();
+    } catch {
+      return Date.now();
+    }
+  }
+
+  /**
+   * A print has begun that this runtime was not already following. It is one
+   * of three things. Edmund's own: he marks the job as starting before he
+   * sends it, and one that was printing when he was restarted still goes by
+   * its name. A job of his that ended short and that a person has started
+   * again at the printer: it is picked up where it left off, with its
+   * wake-ups, and its conversation is told. Or a person's own print, from
+   * the printer's screen, Bambu Handy or Bambu Studio: it is nobody's job
+   * here, it is written down so that every conversation can see why the
+   * printer and its spools are taken, and nobody is woken about it.
+   */
+  identifyPrint(
+    st: PrinterState,
+    how: { renamed: boolean; wasOutside: boolean; wasLogged: boolean },
+  ): void {
+    const mine = this.store.startingJob() ?? this.store.printingJobs().find((j) => runs(j, st));
+    if (mine) {
+      this.outside = null;
+      this.writePrintKey(st.taskName, false);
+      return;
+    }
+    const again = this.store.jobStartedAgain(st.taskName, Date.now() - STARTED_AGAIN_WITHIN_MS);
+    if (again) {
+      this.outside = null;
+      this.writePrintKey(st.taskName, false);
+      this.pickUp(again, st);
+      return;
+    }
+    // The same print under a name that arrived late, or the one that was running before a restart.
+    const same = this.outside !== null && how.renamed;
+    this.outside = {
+      key: this.printKey,
+      task: st.taskName,
+      sinceMs: same ? this.outside!.sinceMs : Date.now(),
+      logged: same ? this.outside!.logged : how.wasOutside && how.wasLogged,
+    };
+    this.writePrintKey(st.taskName, true, this.outside.logged);
+  }
+
+  /** A person started this job's print again at the printer: follow it as before, and say so. */
+  private pickUp(job: Job, st: PrinterState): void {
+    if (!this.store.transition(job.id, ["cancelled", "failed", "ended"], "printing")) return;
+    const pending = this.awaitingCause.get(job.id);
+    this.awaitingCause.delete(job.id);
+    this.ending.delete(job.id);
+    const before = pending
+      ? `It stopped ${[pending.at.percent !== null ? `at ${pending.at.percent}%` : "", "a moment before"].filter(Boolean).join(" ")}, and was started again before the printer said why.`
+      : job.endNote;
+    this.store.updateJob(job.id, {
+      startedMs: Date.now(),
+      endedMs: null,
+      endNote: "",
+      endPercent: null,
+      attempts: job.attempts + 1,
+    });
+    this.store.log(
+      "print_restarted",
+      `at the printer by a person, attempt ${job.attempts + 1}; before that: ${before || job.status}`,
+      job.id,
+    );
+    // The earlier end is told with this start, not on its own.
+    this.store.log("end_reported", "with the restart at the printer", job.id);
+    if (job.workId !== null) this.store.touchWork(job.workId);
+    const fresh = this.store.job(job.id) ?? job;
+    const wakeUps = this.autoWatches(fresh, job.originSession, st);
+    this.fire(
+      job.originSession,
+      restartReport({
+        job: fresh,
+        before,
+        now: st,
+        url: pageUrl(this.config, job.token),
+        wakeUps,
+      }),
+    );
+  }
+
+  /** Write a person's own print down once it has run long enough to be one, and again when it ends. */
+  private noteOutsidePrint(st: PrinterState): void {
+    const o = this.outside;
+    if (!o || o.logged || !isActive(st) || Date.now() - o.sinceMs < this.waits.outsidePrint) return;
+    o.logged = true;
+    this.writePrintKey(st.taskName || o.task, true, true);
+    this.store.log(
+      "outside_print_started",
+      `"${st.taskName || o.task || "a print"}" was started by a person at the printer, not through Edmund`,
+    );
   }
 
   private async tick() {
     const st = this.link.state;
     if (st) this.evaluate(st, st);
+    if (st) this.closeUnseenEnds(st);
+    if (st) this.noteAms(st);
+    if (st) this.noteOutsidePrint(st);
+    if (st && !this.endsChecked) {
+      this.endsChecked = true;
+      void this.reportCutOffEnds(st);
+    }
     this.checkApprovals();
     this.publishLiveTokens();
+  }
+
+  /**
+   * A job still marked printing that the printer is no longer running ended
+   * while nobody was looking: an end is seen only as a step from one report
+   * to the next, and a restart between the two loses the step. Left alone,
+   * the job reads as printing for ever (one did, for two days) and the next
+   * print to end is taken for it. So the job is closed from what the printer
+   * says now, and its conversation is told, late rather than never: finished
+   * or stopped when the printer still names it (with the reason, when it
+   * still shows one), and over-and-unseen when the printer has moved on.
+   */
+  closeUnseenEnds(st: PrinterState): void {
+    let printing: Job[];
+    try {
+      printing = this.store.printingJobs();
+    } catch {
+      return;
+    }
+    for (const job of printing) {
+      if (job.startedMs === null || this.ending.has(job.id)) continue;
+      const named = runs(job, st);
+      if (named && isActive(st)) continue;
+      // A print Edmund just sent can take a minute to show up under its name.
+      if (!named && Date.now() - job.startedMs < 10 * 60_000) continue;
+      const end: End = !named
+        ? { how: "unseen", printerSays: "moved_on" }
+        : st.gcodeState === "FINISH"
+          ? { how: "unseen", printerSays: "finished" }
+          : st.gcodeState === "FAILED"
+            ? (causeOf(st, this.errorDb, false) ?? { how: "unseen", printerSays: "failed" })
+            : { how: "unseen", printerSays: "moved_on" };
+      if (!this.store.transition(job.id, ["printing"], statusFor(end))) continue;
+      this.ending.add(job.id);
+      const at = reached(null);
+      this.store.updateJob(job.id, { endedMs: Date.now(), endNote: endNote(end, at, null) });
+      this.store.log("print_ended", `${statusFor(end)} (its end was not seen)`, job.id);
+      // Found within hours, the conversation is still waiting to hear. Found
+      // days later it is news to nobody, and the record alone is corrected.
+      if (Date.now() - job.startedMs > END_REPORT_WITHIN_MS + job.estimateS * 1000) continue;
+      this.store.log("end_pending", end.how, job.id);
+      void this.reportEnd(job.id, end, at, null).catch((e) =>
+        log.warn("printer", "could not report a print's end", { err: (e as Error).message }),
+      );
+    }
+  }
+
+  /**
+   * An end is told once the printer has said why, which can take a minute,
+   * and a restart in that minute would leave the conversation never told.
+   * So an end is marked pending when it is seen and reported when it is
+   * told, and a runtime that starts finds what was left between the two.
+   */
+  private async reportCutOffEnds(st: PrinterState): Promise<void> {
+    let left: Job[];
+    try {
+      left = this.store.endsNotReported(Date.now() - END_REPORT_WITHIN_MS);
+    } catch {
+      return;
+    }
+    for (const job of left) {
+      // Seen by this runtime, which is telling it or about to: not cut off.
+      if (this.ending.has(job.id)) continue;
+      const cause =
+        runs(job, st) && st.gcodeState === "FAILED" ? causeOf(st, this.errorDb, false) : null;
+      const end: End =
+        cause ??
+        (job.status === "finished"
+          ? { how: "finished" }
+          : job.status === "cancelled"
+            ? { how: "stopped", byEdmund: false }
+            : job.status === "ended"
+              ? { how: "unseen", printerSays: "moved_on" }
+              : { how: "no_reason" });
+      const at: Reached = { percent: job.endPercent, layer: null, totalLayers: null };
+      const ranMs = job.startedMs && job.endedMs ? job.endedMs - job.startedMs : null;
+      if (cause)
+        this.store.updateJob(job.id, {
+          status: statusFor(end),
+          endNote: endNote(end, at, ranMs),
+        });
+      await this.reportEnd(job.id, end, at, ranMs).catch(() => {});
+    }
+  }
+
+  /**
+   * Write down what the AMS holds whenever it has changed and settled, with
+   * each slot that changed in words. Nobody has to report a spool swap for
+   * the work log to say when one happened; a change made while the daemon
+   * was down is seen against the last state it recorded.
+   */
+  noteAms(st: PrinterState): void {
+    if (Date.now() - this.trays.since < TRAY_SETTLE_MS) return;
+    const trays = allTrays(st);
+    const fingerprint = trayFingerprint(trays);
+    try {
+      if (!this.amsLoaded) {
+        this.amsLogged = this.store.lastAmsState() as typeof this.amsLogged;
+        this.amsLoaded = true;
+      }
+      if (this.amsLogged?.fingerprint === fingerprint && this.touched.size === 0) return;
+      const now = slimTrays(trays);
+      const changes = this.amsLogged ? amsChanges(this.amsLogged.trays, now) : [];
+      // A slot that went empty and came back holding the same thing: the
+      // settings match and the spool may not. Only an RFID tag says which spool it is.
+      for (const t of trays) {
+        if (!this.touched.has(t.trayId) || !t.loaded) continue;
+        if (changes.some((c) => c.startsWith(`${t.label}:`))) continue;
+        changes.push(
+          `${t.label}: taken out and put back, still ${t.rfid ? "reading as" : "set to"} ${colorName(t.color)} ${t.type}${t.rfid ? "" : " (set by hand, so it may be a different spool)"}`,
+        );
+      }
+      this.touched.clear();
+      this.store.recordAms({ fingerprint, trays: now }, changes);
+      this.amsLogged = { fingerprint, trays: now };
+    } catch (e) {
+      log.warn("printer", "could not record the AMS", { err: (e as Error).message });
+    }
   }
 
   private liveTokensWritten = "";
@@ -261,6 +585,12 @@ export class PrinterRuntime {
           traysStable: Date.now() - this.trays.since >= TRAY_SETTLE_MS,
           db: this.errorDb,
         });
+        // What an error watch last saw outlives a restart, so the first report
+        // after one is not read as every standing error being new.
+        if (w.kind === "error") {
+          const seen = errorKeys(cur);
+          if (seen !== w.baseline) this.store.setBaseline(w.id, seen);
+        }
         if (!reason) continue;
         if (!this.store.markFired(w.id, Date.now())) continue;
         if (w.kind === "filament")
@@ -280,18 +610,27 @@ export class PrinterRuntime {
   private async wake(w: Watch, reason: string, st: PrinterState) {
     const job = w.jobId ? this.store.job(w.jobId) : null;
     const images: string[] = [];
-    if (w.kind === "finish" || w.kind === "error") {
+    // The layer wake-up a start sets is the look at the first layer.
+    const firstLayer = w.auto && w.kind === "layer";
+    if (w.kind === "finish" || w.kind === "error" || firstLayer) {
       const shot = await this.snapshot(
         job
           ? join(
               jobDir(this.dataDir, job.id),
-              w.kind === "finish" ? "final.jpg" : `error-${Date.now()}.jpg`,
+              w.kind === "finish"
+                ? "final.jpg"
+                : firstLayer
+                  ? "first-layer.jpg"
+                  : `error-${Date.now()}.jpg`,
             )
           : undefined,
       ).catch(() => null);
       if (shot) images.push(shot.path);
     }
-    const lines = [`[Printer] ${capitalize(reason)}.`, `Now: ${statusLine(st)}.`];
+    const lines = [
+      firstLayer ? "[Printer] The first layer is down." : `[Printer] ${capitalize(reason)}.`,
+      `Now: ${statusLine(st)}.`,
+    ];
     if (job) {
       lines.push(
         `This is print job ${job.id}, "${job.title}"${job.requester ? `, for ${job.requester}` : ""}.`,
@@ -300,7 +639,11 @@ export class PrinterRuntime {
       if (url) lines.push(`Its page: ${url}`);
     }
     if (w.note) lines.push(`Your note when you set this: ${w.note}`);
-    lines.push(guidanceFor(w.kind, approverName(this.config), images.length > 0));
+    lines.push(
+      firstLayer
+        ? firstLayerGuidance(approverName(this.config), images.length > 0)
+        : guidanceFor(w.kind, approverName(this.config), images.length > 0),
+    );
     this.fire(w.sessionKey, lines.join("\n"), images.length ? { attachImages: images } : undefined);
     this.store.log("watch_fired", `${w.kind} #${w.id}: ${reason}`, w.jobId);
   }
@@ -308,32 +651,133 @@ export class PrinterRuntime {
   /* ── a job's print, from start to photo ─────────────────────────────── */
 
   private async followJob(st: PrinterState, prev: PrinterState | null) {
-    const job = this.store.activeJob();
-    if (!job) return;
-    if (job.status === "starting" && isActive(st)) {
-      this.store.updateJob(job.id, { status: "printing" });
-    }
+    const starting = this.store.startingJob();
+    if (starting && isActive(st)) this.store.updateJob(starting.id, { status: "printing" });
     const ended =
-      prev && isActive(prev) && (st.gcodeState === "FINISH" || st.gcodeState === "FAILED");
-    // While a start is underway the printer can report its last print's
-    // FINISH once more; a job can end only after the start saw it begin.
-    if (!ended || job.startedMs === null || this.ending.has(job.id)) return;
+      !!prev && isActive(prev) && (st.gcodeState === "FINISH" || st.gcodeState === "FAILED");
+    if (!ended || !prev) return;
+    // Whose print ended: the job that was running under the name the printer
+    // had. While a start is underway the printer can report its last print's
+    // FINISH once more, so a job can end only after its start saw it begin.
+    const job =
+      this.store
+        .printingJobs()
+        .filter((j) => j.startedMs !== null && runs(j, prev))
+        .at(-1) ?? null;
+    if (!job) {
+      this.outsideEnded(st, prev);
+      return;
+    }
+    if (this.ending.has(job.id)) return;
     this.ending.add(job.id);
-    const cancelled =
-      st.gcodeState === "FAILED" && (st.printError === 0x0300400c || st.printError === 0x0500400e);
-    const status = st.gcodeState === "FINISH" ? "finished" : cancelled ? "cancelled" : "failed";
-    this.store.updateJob(job.id, {
-      status,
-      endedMs: Date.now(),
-      endNote: status === "failed" ? describeEnd(st) : "",
-    });
-    this.store.log("print_ended", status, job.id);
+    await this.settle(job, st, prev);
+  }
+
+  /** A person's own print is over: one line for the log, and nobody woken. */
+  private outsideEnded(st: PrinterState, prev: PrinterState): void {
+    const o = this.outside;
+    this.outside = null;
+    if (!o?.logged) return;
+    this.store.log(
+      "outside_print_ended",
+      `"${prev.taskName || o.task || "a print"}" ${st.gcodeState === "FINISH" ? "finished" : "stopped short"}`,
+    );
+  }
+
+  /**
+   * A followed print has ended. Finished is finished. Stopped short is
+   * recorded at once, so that a person starting it again in the next minute
+   * finds a job that is over, and named properly once the printer says why:
+   * a person stopped it, Edmund's own approved cancel did, the printer
+   * faulted, or nothing was said. Its conversation is told once, after that.
+   */
+  private async settle(job: Job, st: PrinterState, last: PrinterState): Promise<void> {
+    const at = reached(last);
+    const endedMs = Date.now();
+    const ranMs = job.startedMs ? endedMs - job.startedMs : null;
+    const ownCancel = () => Date.now() - this.ownCancelMs < 3 * 60_000;
     this.store.endPrintWatches(this.printKey);
+    let end: End =
+      st.gcodeState === "FINISH"
+        ? { how: "finished" }
+        : (causeOf(st, this.errorDb, ownCancel()) ?? { how: "no_reason" });
+    if (!this.store.transition(job.id, ["printing"], statusFor(end))) return;
+    this.store.updateJob(job.id, {
+      endedMs,
+      endPercent: end.how === "finished" ? null : at.percent,
+      endNote: endNote(end, at, ranMs),
+    });
+    this.store.log("print_ended", statusFor(end), job.id);
+    this.store.log("end_pending", end.how, job.id);
+    if (job.workId !== null) this.store.touchWork(job.workId);
+    if (end.how === "no_reason") {
+      this.awaitingCause.set(job.id, { at, ranMs });
+      const until = Date.now() + this.waits.cause;
+      while (!this.stopped && Date.now() < until) {
+        await Bun.sleep(this.waits.causePoll);
+        if (this.stopped) return;
+        // Started again at the printer meanwhile: that start tells this end.
+        if (!this.awaitingCause.has(job.id)) return;
+        const now = this.link.state;
+        const cause = now ? causeOf(now, this.errorDb, ownCancel()) : null;
+        if (cause) {
+          end = cause;
+          break;
+        }
+        // Another print is running and no fault was ever named: a person
+        // was at the printer, and a printer that had faulted would not start.
+        if (now && isActive(now)) {
+          end = { how: "stopped", byEdmund: false };
+          break;
+        }
+      }
+      this.awaitingCause.delete(job.id);
+      const fresh = this.store.job(job.id);
+      if (!fresh || fresh.endedMs !== endedMs || !OVER.includes(fresh.status)) return;
+      this.store.updateJob(job.id, { status: statusFor(end), endNote: endNote(end, at, ranMs) });
+      this.store.log("print_end_named", end.how, job.id);
+    }
+    await this.reportEnd(job.id, end, at, ranMs);
+  }
+
+  /** Tell the print's conversation how it ended, with a photo of what is on the plate. */
+  private async reportEnd(
+    jobId: number,
+    end: End,
+    at: Reached,
+    ranMs: number | null,
+  ): Promise<void> {
+    const job = this.store.job(jobId);
+    if (!job || this.stopped) return;
+    const done = end.how === "finished" || (end.how === "unseen" && end.printerSays === "finished");
+    // Nothing on the plate says anything about a print the printer has since moved on from.
+    const worthAPhoto = !(end.how === "unseen" && end.printerSays === "moved_on");
     const dir = jobDir(this.dataDir, job.id);
     mkdirSync(dir, { recursive: true });
-    const shot = await this.snapshot(join(dir, "final.jpg")).catch(() => null);
-    if (shot) this.store.updateJob(job.id, { finalPhoto: shot.path });
-    void this.fetchTimelapse(job.id, job.startedMs ?? Date.now() - 3600_000);
+    const shot = worthAPhoto
+      ? await this.snapshot(join(dir, done ? "final.jpg" : `stopped-${Date.now()}.jpg`)).catch(
+          () => null,
+        )
+      : null;
+    if (this.stopped) return;
+    if (shot && done) this.store.updateJob(job.id, { finalPhoto: shot.path });
+    this.fire(
+      job.originSession,
+      endReport({
+        job: this.store.job(jobId) ?? job,
+        end,
+        at,
+        ranMs,
+        now: this.link.state,
+        url: pageUrl(this.config, job.token),
+        approver: approverName(this.config),
+        hasPhoto: !!shot,
+      }),
+      shot ? { attachImages: [shot.path] } : undefined,
+    );
+    this.store.log("end_reported", end.how, job.id);
+    if (job.startedMs !== null && end.how !== "unseen")
+      void this.fetchTimelapse(job.id, job.startedMs);
   }
 
   /** The timelapse appears a minute or two after the print ends. */
@@ -368,22 +812,67 @@ export class PrinterRuntime {
   }
 
   /** A frame with the chamber light on, saved to `path` (or the frames dir). */
+  /**
+   * Whether the chamber light is on. For a few seconds after this runtime
+   * switches it, the printer still reports the old state, so its own last
+   * command is believed first.
+   */
+  private lightIsOn(): boolean | null {
+    if (this.lightSet && Date.now() - this.lightSet.at < LIGHT_REPORT_LAG_MS)
+      return this.lightSet.on;
+    const reported = this.link.state?.lights.chamber_light;
+    return reported ? reported === "on" : null;
+  }
+
+  /**
+   * A frame with the chamber light on, saved to `path` (or the frames dir).
+   *
+   * Two looks come seconds apart at every start: Edmund's own, then the
+   * independent plate check. Each used to switch the light on, take its
+   * frame and switch it off, reading the light's state from the printer's
+   * report. The second look read "on" from a report that had not caught up
+   * with the first one's switch-off, left the light alone, and photographed
+   * a dark chamber: with no daylight that was a plate nobody could judge
+   * (measured on two frames 3 s apart: brightness 116, then 21), which is
+   * why 32 of 80 plate checks were unsure and the approver was sent a photo
+   * to confirm 46 times. So a light switched on for a photo is held for the
+   * next one and switched off once, later, and what this runtime did to the
+   * light is believed over a report that may be stale.
+   */
   async snapshot(path?: string): Promise<{ path: string; ms: number; jpeg: Buffer }> {
-    const st = this.link.state;
-    const lightWas = st?.lights.chamber_light;
-    if (this.link.connected && lightWas && lightWas !== "on") {
-      await this.setLight(true).catch(() => {});
-      await Bun.sleep(1500);
+    // A light an earlier photo switched on is still on, and still ours to switch off.
+    let ours = this.lightOff !== null;
+    if (this.lightOff) {
+      clearTimeout(this.lightOff);
+      this.lightOff = null;
+    }
+    let maxAgeMs = 3_000;
+    if (this.link.connected && !ours && this.lightIsOn() === false) {
+      ours = await this.setLight(true).then(
+        () => true,
+        () => false,
+      );
+    }
+    // Wait out the moment after any switch-on, ours or another look's, and take a frame from after it.
+    const since = this.lightSet?.on ? Date.now() - this.lightSet.at : Number.POSITIVE_INFINITY;
+    if (since < this.waits.lightSettle) {
+      await Bun.sleep(this.waits.lightSettle - since);
+      maxAgeMs = 0;
     }
     try {
-      const f = await this.camera.frame(lightWas && lightWas !== "on" ? 0 : 3_000);
+      const f = await this.camera.frame(maxAgeMs);
       const out = path ?? join(framesDir(this.dataDir), `${f.ms}.jpg`);
       mkdirSync(join(out, ".."), { recursive: true });
       writeFileSync(out, f.jpeg);
       return { path: out, ms: f.ms, jpeg: f.jpeg };
     } finally {
-      if (this.link.connected && lightWas && lightWas !== "on")
-        void this.setLight(false).catch(() => {});
+      if (ours && !this.stopped) {
+        if (this.lightOff) clearTimeout(this.lightOff);
+        this.lightOff = setTimeout(() => {
+          this.lightOff = null;
+          void this.setLight(false).catch(() => {});
+        }, this.waits.lightHold);
+      }
     }
   }
 
@@ -399,6 +888,7 @@ export class PrinterRuntime {
     });
     if (String(r.result).toLowerCase() !== "success")
       throw new Error(`light: ${String(r.reason || r.result)}`);
+    this.lightSet = { on, at: Date.now() };
   }
 
   private sweepFrames() {
@@ -416,10 +906,28 @@ export class PrinterRuntime {
 
   /* ── approvals ──────────────────────────────────────────────────────── */
 
+  /** The handle allowed to approve this job itself, when an approver has let them. */
+  private selfApproverOf(job: Job | null): string | null {
+    return job ? selfApprover(job, (handle) => this.store.approvesOwnPrints(handle)) : null;
+  }
+
+  /**
+   * Whose answer counts for an ask. The approvers', always. For a print, its
+   * filament and its plate, also the person the job belongs to when they
+   * approve their own prints. Cancel, resume and letting someone approve
+   * their own prints stay with the approvers.
+   */
+  private deciders(a: Approval): string[] {
+    const base = approvers(this.config);
+    if (a.jobId === null || !["start", "plate", "filament"].includes(a.action)) return base;
+    const self = this.selfApproverOf(this.store.job(a.jobId));
+    return self && !base.includes(self) ? [...base, self] : base;
+  }
+
   private decisionFor(approvalId: number): Decision | null {
     const a = this.store.approval(approvalId);
     if (!a) return null;
-    return findDecision(this.chatDb, a, approvers(this.config));
+    return findDecision(this.chatDb, a, this.deciders(a));
   }
 
   /** Read chat.db for answers to open asks; record them and tell the conversation that asked. */
@@ -437,7 +945,7 @@ export class PrinterRuntime {
       }
       let d: Decision | null;
       try {
-        d = findDecision(this.chatDb, a, approvers(this.config));
+        d = findDecision(this.chatDb, a, this.deciders(a));
       } catch (e) {
         log.warn("printer", "approval check failed", { err: (e as Error).message });
         continue;
@@ -445,6 +953,15 @@ export class PrinterRuntime {
       if (!d) continue;
       const status = d.verdict === "approve" ? "approved" : "declined";
       if (!this.store.decide(a.id, status, d.by, d.text, d.ms)) continue;
+      if (a.action === "grant") {
+        // The approver's yes is what turns it on; it was asked and answered in their own DM.
+        const who = this.store.selfApproverByAsk(a.id);
+        if (who && status === "approved")
+          this.store.confirmSelfApprover(who.handle, d.by, a.id, d.ms);
+        else if (who) this.store.revokeSelfApprover(who.handle);
+        this.store.log(`approval_${status}`, `grant: "${d.text}"`, null);
+        continue;
+      }
       const job = a.jobId ? this.store.job(a.jobId) : null;
       if (job && a.action === "start") {
         this.store.transition(
@@ -458,10 +975,22 @@ export class PrinterRuntime {
       // (a group, or a different person's DM) the asking conversation is told.
       const sameDm = a.chatGuid && job?.originChat === a.chatGuid && isDmSession(a.sessionKey);
       if (!sameDm) {
-        const who = approverName(this.config);
+        // The approver, unless the yes was the person's own, for a print of theirs.
+        const who = approvers(this.config).includes(d.by)
+          ? approverName(this.config)
+          : job?.requester || "The person whose print it is";
         const what = job
           ? `print job ${job.id}, "${job.title}"`
           : `the ${a.action} of "${a.target}"`;
+        if (a.action === "filament") {
+          this.fire(
+            a.sessionKey,
+            status === "approved"
+              ? `[Printer] The filament for ${what} is confirmed: "${d.text}". It stands for 30 minutes, and only while the AMS stays as it is.`
+              : `[Printer] The filament for ${what} is not right: "${d.text}". Sort it out with them, then ask again.`,
+          );
+          continue;
+        }
         if (a.action === "plate") {
           this.fire(
             a.sessionKey,
@@ -501,6 +1030,12 @@ export class PrinterRuntime {
     const plateConfirm = plateAsk
       ? { approval: plateAsk, decision: this.decisionFor(plateAsk.id) }
       : null;
+    const self = this.selfApproverOf(job);
+    const filamentAsk = self ? this.store.liveApproval(job.id, "filament") : null;
+    const filamentConfirm = filamentAsk
+      ? { approval: filamentAsk, decision: this.decisionFor(filamentAsk.id) }
+      : null;
+    const deciders = self ? [...approvers(this.config), self] : approvers(this.config);
     const base = {
       now: Date.now(),
       callerSession: session,
@@ -516,6 +1051,10 @@ export class PrinterRuntime {
       sendVia: this.cfg.send_via,
       connectReady: this.connect.available(),
       plateConfirm,
+      selfApprover: self,
+      filamentConfirm,
+      amsChangedMs: this.trays.fp ? this.trays.since : null,
+      slicedNozzle: slicedNozzleOf(job),
     };
     // Everything but the plate first; the independent look costs a model call.
     const pre = checkStartGate({
@@ -530,13 +1069,13 @@ export class PrinterRuntime {
         job,
         printYesMs: decision?.ms ?? null,
         plateConfirm,
-        approvers: approvers(this.config),
+        approvers: deciders,
       }).state === "valid";
     let look: PlateLook | null = null;
     if (confirmed) {
       this.store.log(
         "plate_check",
-        `confirmed by the approver from a photo: "${plateConfirm?.decision?.text}"`,
+        `confirmed from a photo by ${plateConfirm?.decision?.by === self ? "the person whose print it is" : "the approver"}: "${plateConfirm?.decision?.text}"`,
         job.id,
       );
     } else {
@@ -574,10 +1113,28 @@ export class PrinterRuntime {
         this.store.decide(plateUsed, "approved", d.by, d.text, d.ms);
       this.store.consume(plateUsed);
     }
+    // So is a filament confirmation, when the person approved their own print.
+    const selfApproved = !!self && decision?.by === self;
+    const filamentUsed =
+      selfApproved && filamentAsk && filamentConfirm?.decision ? filamentAsk.id : null;
+    if (filamentUsed && filamentConfirm?.decision) {
+      const d = filamentConfirm.decision;
+      if (filamentAsk?.status === "pending")
+        this.store.decide(filamentUsed, "approved", d.by, d.text, d.ms);
+      this.store.consume(filamentUsed);
+      this.store.log(
+        "filament_check",
+        `confirmed by the person whose print it is: "${d.text}"`,
+        job.id,
+      );
+    }
+    if (selfApproved)
+      this.store.log("self_approved", `the yes was their own: "${decision?.text}"`, job.id);
     const giveBack = (why: string): StartResult => {
       this.store.updateJob(job.id, { status: "approved" });
       this.store.restore(approval.id);
       if (plateUsed) this.store.restore(plateUsed);
+      if (filamentUsed) this.store.restore(filamentUsed);
       this.store.log("start_failed", why, job.id);
       return { ok: false, problems: [why] };
     };
@@ -623,7 +1180,7 @@ export class PrinterRuntime {
       `${taskName} on ${bedLabelFor(bedStudio)} via ${gate.route === "bambu_connect" ? "Bambu Connect" : "the LAN"}`,
       job.id,
     );
-    const watches = this.autoWatches(job, session);
+    const watches = this.autoWatches(job, session, started);
     const url = pageUrl(this.config, job.token);
     return {
       ok: true,
@@ -732,12 +1289,38 @@ export class PrinterRuntime {
     return null;
   }
 
-  /** Progress, finish, error and pause wake-ups for the conversation that asked, on every print Edmund starts. */
-  private autoWatches(job: Job, session: string): string {
+  /**
+   * The wake-ups every followed print gets, for the conversation it belongs
+   * to: a look at the first layer, progress, errors while it runs, and
+   * pauses. Its end is not a watch: the runtime reports that itself, once,
+   * with the reason (settle).
+   */
+  private autoWatches(job: Job, session: string, st: PrinterState): string {
     const set: string[] = [];
+    // While a print is still getting ready the printer reports the layer and
+    // percent of the print before it (the first start after this was written
+    // came with layer 326 of the last job, and got no look at its first
+    // layer). Only a print that is running says where it has got to.
+    const begun = st.gcodeState === "RUNNING";
+    // A print picked up part-way through (after a restart) is past its first layer.
+    if (this.cfg.first_layer_check && (!begun || st.layer === null || st.layer < 2)) {
+      this.store.addWatch({
+        sessionKey: session,
+        kind: "layer",
+        threshold: 2,
+        jobId: job.id,
+        printKey: this.printKey,
+        auto: true,
+      });
+      set.push("the first layer (with a photo)");
+    }
     const long = job.estimateS >= 20 * 60;
-    if (long) {
-      for (const p of this.cfg.auto_progress) {
+    // Likewise only the marks still ahead of it.
+    const ahead = this.cfg.auto_progress.filter(
+      (p) => !begun || st.percent === null || st.percent < p,
+    );
+    if (long && ahead.length) {
+      for (const p of ahead) {
         this.store.addWatch({
           sessionKey: session,
           kind: "progress",
@@ -747,15 +1330,8 @@ export class PrinterRuntime {
           auto: true,
         });
       }
-      set.push(`progress at ${this.cfg.auto_progress.join("%, ")}%`);
+      set.push(`progress at ${ahead.join("%, ")}%`);
     }
-    this.store.addWatch({
-      sessionKey: session,
-      kind: "finish",
-      jobId: job.id,
-      printKey: this.printKey,
-      auto: true,
-    });
     this.store.addWatch({
       sessionKey: session,
       kind: "error",
@@ -772,7 +1348,7 @@ export class PrinterRuntime {
       repeat: true,
       auto: true,
     });
-    set.push("finish (with a photo)", "any error", "pauses");
+    set.push("any error while it runs", "pauses", "the end, however it ends (with a photo)");
     return set.join(", ");
   }
 
@@ -828,6 +1404,8 @@ export class PrinterRuntime {
           message: `The printer refused: ${String(r.reason || r.err_code || r.result)}`,
         };
       }
+      // The stop the printer reports next is this one, not a person's.
+      if (action === "cancel") this.ownCancelMs = Date.now();
     } catch (e) {
       this.store.restore(approval.id);
       return { ok: false, message: (e as Error).message };
@@ -877,6 +1455,9 @@ export class PrinterRuntime {
       }
       const body = req.method === "POST" ? ((await req.json()) as Record<string, unknown>) : {};
       if (url.pathname === "/api/light") {
+        // Asked for by name: it is no longer a photo's light to switch off.
+        if (this.lightOff) clearTimeout(this.lightOff);
+        this.lightOff = null;
         await this.setLight(body.on === true);
         return Response.json({ ok: true });
       }
@@ -918,15 +1499,11 @@ export class PrinterRuntime {
   pageStatus(job: Job): PageStatus {
     const st = this.link.state;
     const current =
-      st &&
-      (job.status === "printing" || job.status === "starting") &&
-      (st.taskName === job.title || (!!job.remoteName && st.taskName === job.remoteName))
-        ? st
-        : null;
+      st && (job.status === "printing" || job.status === "starting") && runs(job, st) ? st : null;
     const phase: PageStatus["phase"] =
       job.status === "finished"
         ? "finished"
-        : job.status === "failed"
+        : job.status === "failed" || job.status === "ended"
           ? "failed"
           : job.status === "cancelled"
             ? "cancelled"
@@ -1115,17 +1692,27 @@ function capitalize(s: string): string {
   return s ? s[0]!.toUpperCase() + s.slice(1) : s;
 }
 
-function describeEnd(st: PrinterState): string {
-  return st.printError
-    ? `print error ${st.printError.toString(16).toUpperCase().padStart(8, "0")}`
-    : "";
+/** The nozzle a job's file was sliced for, read from the file; empty when it cannot be read. */
+function slicedNozzleOf(job: Job): string {
+  try {
+    return printablePlate(job.file)?.nozzle ?? "";
+  } catch {
+    return "";
+  }
+}
+
+/** What Edmund does with the look at the first layer that every followed print gets. */
+function firstLayerGuidance(approver: string, hasPhoto: boolean): string {
+  return hasPhoto
+    ? `Look at the photo. The whole first layer of every part should be there, flat and stuck down: no bare patches, no lifted or curled edges, no strings dragged across, nothing pushed out of place. The camera sits in a corner and cannot show fine detail, so judge only what is plain to see. If something is plainly wrong, tell ${approver} now, send the photo and say what you see: stopping a print is theirs to do at the printer. If it looks right, or you cannot tell, say nothing.`
+    : "No photo could be taken, so there is nothing to judge. Say nothing.";
 }
 
 /** What Edmund should do with each kind of wake-up. */
 function guidanceFor(kind: Watch["kind"], approver: string, hasPhoto: boolean): string {
   switch (kind) {
     case "finish":
-      return `Tell the person it is done${hasPhoto ? " and send them the photo (it is attached)" : ""}; the timelapse lands on the print page in a few minutes, and printer_timelapse can fetch it. Ask ${approver} to take it off the plate when they can.`;
+      return `This is the print you asked to be told about, which may be someone else's or one a person started at the printer. If it stopped before finishing, say that, not that it is done.${hasPhoto ? " The photo is attached." : ""} Ask ${approver} before anything is taken off the plate if it is not yours.`;
     case "progress":
       return "Send a short progress note only if it is useful to them (a long print, or they asked); otherwise stay quiet.";
     case "layer":
