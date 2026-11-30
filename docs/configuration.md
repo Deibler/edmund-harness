@@ -391,6 +391,21 @@ Where the files are and what each channel holds is in [operations](operations.md
 | `enabled` | `true` | Allow publishing self skills to other conversations |
 | `consent_db` | `skill-consent.json` | Under `data_dir/state` |
 
+### `[skill_suggest]`
+
+A decision model reads each incoming message against the skills the
+conversation has and names one in the turn's envelope when it is sure enough.
+Off by default: it sends the text of every incoming message to the model's
+provider, and needs `[keys].openrouter`. See `docs/skills.md`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | Score incoming messages against the skills |
+| `model` | `typesafe/jev-1.13` | The decision model, through OpenRouter |
+| `threshold` | `0.9` | A skill is named at or over this probability |
+| `max` | `2` | At most this many skills named in one turn |
+| `deadline_ms` | `1500` | A turn waits this long for the answer and goes without it after |
+
 ### `[skills_marketplace]`
 
 | Key | Default | Meaning |

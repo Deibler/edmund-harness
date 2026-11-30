@@ -1568,6 +1568,25 @@ export const ConfigSchema = z.object({
     })
     .default({}),
   /**
+   * Skill suggestions: a decision model reads each incoming message against
+   * the skills the conversation has, and a skill it gives a high enough
+   * probability is named in that turn's envelope (src/skills/suggest.ts).
+   * Off unless turned on, because it sends the text of every incoming
+   * message to the model's provider (OpenRouter, with [keys].openrouter).
+   */
+  skill_suggest: z
+    .object({
+      enabled: z.boolean().default(false),
+      model: z.string().default("typesafe/jev-1.13"),
+      /** A skill is named when its probability is at least this. */
+      threshold: z.number().min(0).max(1).default(0.9),
+      /** At most this many skills are named in one turn. */
+      max: z.number().int().min(1).max(3).default(2),
+      /** A turn waits this long for the answer and goes without it after. */
+      deadline_ms: z.number().int().positive().max(10_000).default(1_500),
+    })
+    .default({}),
+  /**
    * Published skills — a person offering their own authored skill to
    * everyone else who talks to Edmund.
    */

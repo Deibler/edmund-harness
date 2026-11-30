@@ -661,6 +661,15 @@ Six things that are easy to get wrong:
 Not reached: a skill whose scripts run through the shell passes no tool of
 ours (instant-share and iterative-design are most of those runs).
 
+There is also a suggester (`src/skills/suggest.ts`, `[skill_suggest]`, off
+by default): Jev scores each incoming message against the skills, one
+question per skill, and names one in the turn's envelope at 0.9 or over. It
+went in without a calibration, on the operator's word, so its threshold is a
+starting value from a dozen made-up messages: read the `[skills] suggestion`
+lines before moving it. It asks once and never holds a turn, and it must
+stay that way: the address check and the screen guard share Jev's three
+slots with it.
+
 ## stdout is sacred in MCP servers
 `src/mcp/server.ts` speaks JSON-RPC over stdout. A stray `console.log` corrupts
 the stream. `protectStdout()` redirects the console to stderr; don't remove it.
