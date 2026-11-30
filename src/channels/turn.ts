@@ -1006,6 +1006,24 @@ async function handleBatchInner(
     })
       ? deps.autoRecall
       : undefined;
+    // Which skill this message is a job for, if any (src/skills/suggest.ts).
+    // Asked beside recall, under the same conditions, and it answers within
+    // its own deadline whatever happens to the request.
+    const suggestPromise: Promise<string[]> =
+      deps.suggestSkills &&
+      wantsAutoRecall({ iter, guest: Boolean(guest), onCall: Boolean(callVoice) })
+        ? deps
+            .suggestSkills(
+              key,
+              cleaned
+                .map((m) => m.text)
+                .filter(Boolean)
+                .join(" ")
+                .trim(),
+              historyBundle.lines.slice(-2),
+            )
+            .catch(() => [])
+        : Promise.resolve([]);
     const autoRecallPromise: Promise<AutoRecallResult> = autoRecallFn
       ? (async () => {
           const queryText = cleaned
@@ -1157,7 +1175,10 @@ async function handleBatchInner(
     // Only on the first model iteration: a tool-using turn loops through here
     // several times, and re-suggesting the same skill on each pass would read
     // as nagging to a model that has already decided against it.
-    const skillSuggestions = iter === 0 ? recallResult.skillSuggestions : [];
+    const skillSuggestions =
+      iter === 0
+        ? [...new Set([...(await suggestPromise), ...recallResult.skillSuggestions])].slice(0, 3)
+        : [];
 
     const baseEnvelope = buildEnvelope({
       messages: cleaned,

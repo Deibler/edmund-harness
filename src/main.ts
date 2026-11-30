@@ -106,6 +106,7 @@ import {
 import { LearnedNames } from "./sessions/learned-names.ts";
 import { chatGuidsForSession } from "./sessions/session-scope.ts";
 import { SkillCurator } from "./skills/curator-observer.ts";
+import { makeSkillSuggester } from "./skills/suggest.ts";
 import { createSmsChannel } from "./sms/channel.ts";
 import { resolveTwilioCreds } from "./sms/creds.ts";
 import { startSmsServer } from "./sms/server.ts";
@@ -715,6 +716,11 @@ async function main() {
     personMaintainer,
     ideationObserver,
     autoRecall: recall.autoRecallClosure,
+    suggestSkills: makeSkillSuggester({
+      config,
+      dataDir: config.paths.data_dir,
+      lastRestart: (sessionKey) => state.getLastCompactAtMs(sessionKey),
+    }),
     locks,
   };
 

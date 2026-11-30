@@ -56,6 +56,19 @@ call of a paired tool is logged with its standing (`[tool] skill standing`),
 which is the measure a count of reads never was: of the calls where a skill
 applied, how many were made with it in view.
 
+**The suggestion.** With `[skill_suggest]` on, a decision model reads each
+incoming message against the skills the conversation has, one yes-or-no
+question per skill with the skill's `when:` line as what it is for, in a
+single request (`src/skills/suggest.ts`). A skill at or over the threshold is
+named in that turn's envelope, beside the message, at most two. A skill the
+conversation already has in view is not asked about. The request is made
+once, beside recall, and a turn waits for it no longer than `deadline_ms`;
+late, failed or below the threshold all mean no suggestion and nothing else.
+Each decision is logged with its top scores and without the message
+(`[skills] suggestion`). It is off by default because it sends message text
+to the model's provider. The embedder that was tried for this in August
+could not tell a right match from a wrong one at any score.
+
 A skill's version is a hash of its whole folder, the frontmatter left out
 (`src/skills/version.ts`). File times are never the version: a checkout moves
 them and changes nothing.

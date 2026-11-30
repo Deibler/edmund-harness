@@ -33,6 +33,14 @@ export type JevOptions = {
   model: string;
   fetch?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
+  /**
+   * How many times to ask before giving up. Default: once and three retries.
+   * A caller whose answer is only worth having quickly asks once, so that a
+   * burst of overload does not leave it holding a slot others are waiting on.
+   */
+  tries?: number;
+  /** How long one try may take. Default 10 s. */
+  attemptTimeoutMs?: number;
 };
 
 let inFlight = 0;
@@ -59,7 +67,11 @@ export async function askJev(
   const attempts: string[] = [];
   try {
     let last = "no attempt made";
-    for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
+    const tries = Math.max(
+      1,
+      Math.min(o.tries ?? RETRY_DELAYS_MS.length + 1, RETRY_DELAYS_MS.length + 1),
+    );
+    for (let attempt = 0; attempt < tries; attempt++) {
       if (attempt > 0) await sleep(RETRY_DELAYS_MS[attempt - 1]!);
       const sent = Date.now();
       const took = () => `${((Date.now() - sent) / 1000).toFixed(1)}s`;
@@ -69,7 +81,7 @@ export async function askJev(
           method: "POST",
           headers: { Authorization: `Bearer ${o.apiKey}`, "Content-Type": "application/json" },
           body: JSON.stringify({ model: o.model, state, questions }),
-          signal: AbortSignal.timeout(ATTEMPT_TIMEOUT_MS),
+          signal: AbortSignal.timeout(o.attemptTimeoutMs ?? ATTEMPT_TIMEOUT_MS),
         });
       } catch (err) {
         const why = err instanceof Error ? err.message : String(err);

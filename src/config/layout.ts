@@ -186,6 +186,10 @@ export const CONFIG_LAYOUT: LayoutTier[] = [
       { name: "skills_marketplace", note: "Where installable skills may come from." },
       { name: "public_skills", note: "Consent for skills published to other people." },
       {
+        name: "skill_suggest",
+        note: "Naming the skill an incoming message is a job for (sends message text to OpenRouter).",
+      },
+      {
         name: "announcements",
         note: "When Edmund mentions a capability someone has not used yet.",
       },

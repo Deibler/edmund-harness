@@ -1,17 +1,12 @@
 import type { Config } from "../config/config.ts";
-import { StateStore } from "../sessions/store.ts";
 import { visibleSkills } from "../skills/catalog.ts";
-import {
-  type Standing,
-  recordTold,
-  skillStanding,
-  standingNote,
-  wasTold,
-} from "../skills/standing.ts";
-import { readUsageEvents, usageRetentionDays } from "../skills/usage.ts";
-import { skillVersion, versionSince } from "../skills/version.ts";
+import { type StandingDeps, standingReader } from "../skills/standing-reader.ts";
+import { recordTold, standingNote, wasTold } from "../skills/standing.ts";
+import { usageRetentionDays } from "../skills/usage.ts";
 import { log } from "../util/log.ts";
 import type { ToolResult } from "./tools/types.ts";
+
+export { standingReader };
 
 /**
  * A conversation's standing with its skills, as the tool server reads it,
@@ -30,52 +25,10 @@ import type { ToolResult } from "./tools/types.ts";
  * swallowed: a tool's answer is never worth losing to a note about it.
  */
 
-type Deps = {
-  config: Config;
-  dataDir: string;
-  sessionKey: string;
-  /** Where the skills are. Only tests say; the catalog knows otherwise. */
-  skillsRoot?: string;
+type Deps = StandingDeps & {
   /** The clock. Only tests say. */
   now?: () => number;
 };
-
-/** When this conversation's memory last restarted. 0 when it never has, or cannot be read. */
-function lastRestartMs(dataDir: string, sessionKey: string): number {
-  let store: StateStore | null = null;
-  try {
-    store = new StateStore(dataDir);
-    return store.getLastCompactAtMs(sessionKey);
-  } catch {
-    return 0;
-  } finally {
-    store?.close?.();
-  }
-}
-
-export type SkillStandingReader = (skill: {
-  name: string;
-  dir: string;
-}) => { standing: Standing; v: string; sinceMs: number; restartMs: number } | null;
-
-/** Read once what every standing needs, then answer for as many skills as asked. */
-export function standingReader(deps: Deps): SkillStandingReader {
-  const events = readUsageEvents(deps.dataDir).filter((e) => e.session === deps.sessionKey);
-  const restartMs = lastRestartMs(deps.dataDir, deps.sessionKey);
-  return (skill) => {
-    const version = skillVersion(skill.dir);
-    if (!version) return null;
-    const sinceMs = versionSince(deps.dataDir, skill.name, version);
-    const standing = skillStanding({
-      events,
-      session: deps.sessionKey,
-      skill: skill.name,
-      current: { v: version.v, sinceMs },
-      restartMs,
-    });
-    return { standing, v: version.v, sinceMs, restartMs };
-  };
-}
 
 function retentionDays(config: Config): number {
   return usageRetentionDays(config.skill_curator.retire_unused_after_days);

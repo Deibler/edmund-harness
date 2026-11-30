@@ -12,6 +12,7 @@ import type { EchoCache } from "../sessions/echo-cache.ts";
 import type { SessionKey } from "../sessions/key.ts";
 import type { SessionLocks } from "../sessions/locks.ts";
 import type { StateStore } from "../sessions/store.ts";
+import type { SkillSuggester } from "../skills/suggest.ts";
 import type { SessionPipeline } from "./pipeline.ts";
 
 /**
@@ -105,4 +106,10 @@ export type Deps = {
     sessionKey?: SessionKey,
     shownSinceMs?: number,
   ) => Promise<AutoRecallResult>;
+  /**
+   * Which skills an incoming message is a job for, if any
+   * (`makeSkillSuggester`). Always resolves, within its own deadline, and to
+   * an empty list when it is off, late or has nothing to say.
+   */
+  suggestSkills?: SkillSuggester;
 };
