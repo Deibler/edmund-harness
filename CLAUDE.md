@@ -670,6 +670,14 @@ lines before moving it. It asks once and never holds a turn, and it must
 stay that way: the address check and the screen guard share Jev's three
 slots with it.
 
+Its wait is counted from when the turn is ready to use the answer, not from
+when the question was asked (`takeSuggestion`). The first real message after
+it went in logged its answer 1,442 ms later against a 1,500 ms deadline, 17
+ms after recall finished: recall had held the daemon's one thread for 1,320
+ms of that. Recall takes over a second on about one message in eight (140 of
+1,130 in eleven days). Anything timed in the daemon while recall runs is
+timing recall.
+
 ## stdout is sacred in MCP servers
 `src/mcp/server.ts` speaks JSON-RPC over stdout. A stray `console.log` corrupts
 the stream. `protectStdout()` redirects the console to stderr; don't remove it.

@@ -62,8 +62,10 @@ question per skill with the skill's `when:` line as what it is for, in a
 single request (`src/skills/suggest.ts`). A skill at or over the threshold is
 named in that turn's envelope, beside the message, at most two. A skill the
 conversation already has in view is not asked about. The request is made
-once, beside recall, and a turn waits for it no longer than `deadline_ms`;
-late, failed or below the threshold all mean no suggestion and nothing else.
+once, at the start of the turn's preparation, and the answer is nearly
+always there when the turn is ready for it; when it is not, the turn waits
+`wait_ms` more and goes without. Late, failed or below the threshold all
+mean no suggestion and nothing else.
 Each decision is logged with its top scores and without the message
 (`[skills] suggestion`). It is off by default because it sends message text
 to the model's provider. The embedder that was tried for this in August

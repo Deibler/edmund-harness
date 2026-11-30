@@ -927,8 +927,9 @@ consent_db = "skill-consent.json"
 # Off by default: it sends the text of every incoming message, and the two
 # thread lines before it on a cold start, to the model's provider. It needs
 # [keys].openrouter. One request a message (about 0.2 s and $0.0002 with 37
-# skills, measured 2026-11-30), asked once beside recall; a turn waits no
-# longer than deadline_ms and goes without a suggestion after that. Every
+# skills, measured 2026-11-30), asked once at the start of a turn's
+# preparation. The answer is nearly always there by the time the turn is
+# ready; when it is not, the turn waits wait_ms more and goes without. Every
 # decision is logged with its top scores and without the message
 # (`[skills] suggestion`), which is where a threshold should be read from.
 # [skill_suggest]
@@ -936,7 +937,7 @@ consent_db = "skill-consent.json"
 # model = "typesafe/jev-1.13"
 # threshold = 0.9     # a skill is named at or over this probability
 # max = 2             # at most this many in one turn
-# deadline_ms = 1500
+# wait_ms = 400      # how much longer a turn that is ready waits for the answer
 
 # Announcements — telling regulars about a new capability, inside a
 # conversation they were already having.

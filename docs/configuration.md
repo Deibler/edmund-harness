@@ -404,7 +404,7 @@ provider, and needs `[keys].openrouter`. See `docs/skills.md`.
 | `model` | `typesafe/jev-1.13` | The decision model, through OpenRouter |
 | `threshold` | `0.9` | A skill is named at or over this probability |
 | `max` | `2` | At most this many skills named in one turn |
-| `deadline_ms` | `1500` | A turn waits this long for the answer and goes without it after |
+| `wait_ms` | `400` | Once a turn is otherwise ready, how much longer it waits for an answer that has not come |
 
 ### `[skills_marketplace]`
 
