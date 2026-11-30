@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { ConfigSchema } from "../src/config/config.ts";
 import { type JevQuestion, type JevResult, askJev } from "../src/jev/client.ts";
 import { StateStore } from "../src/sessions/store.ts";
-import { makeSkillSuggester, scoreSkills } from "../src/skills/suggest.ts";
+import { makeSkillSuggester, scoreSkills, takeSuggestion } from "../src/skills/suggest.ts";
 import { recordSkillRead } from "../src/skills/usage.ts";
 import { skillVersion } from "../src/skills/version.ts";
 
@@ -239,28 +239,78 @@ describe("what a turn is given", () => {
     ]);
   });
 
-  test("a turn is never kept waiting: a slow answer, a failed one and a broken data folder all give an empty list", async () => {
+  test("a turn is never kept waiting: it takes what has come, waits a moment for what has not, and goes on", async () => {
     writeSkill("hike", "someone asks for a hike");
-    const slow = makeSkillSuggester({
-      config: config({ deadline_ms: 40 }),
+    const answering = (afterMs: number) =>
+      makeSkillSuggester({
+        config: config(),
+        dataDir: data,
+        skillsRoot: skills,
+        ask: async (state, questions) => {
+          await new Promise((r) => setTimeout(r, afterMs));
+          return asker({ hike: 0.97 })(state, questions);
+        },
+      });
+
+    // Already answered when the turn is ready: taken, with no wait at all.
+    const quick = answering(1)(KAY, "a hike please");
+    await new Promise((r) => setTimeout(r, 30));
+    expect(await takeSuggestion(quick, 0)).toEqual(["hike"]);
+
+    // Still out when the turn is ready, and back inside the wait: taken.
+    expect(await takeSuggestion(answering(30)(KAY, "a hike please"), 500)).toEqual(["hike"]);
+
+    // Still out when the wait ends: the turn goes on without it.
+    const t0 = Date.now();
+    expect(await takeSuggestion(answering(400)(KAY, "a hike please"), 40)).toEqual([]);
+    expect(Date.now() - t0).toBeLessThan(300);
+
+    // Never answered at all: the same, and nothing is left waiting on it.
+    const never = makeSkillSuggester({
+      config: config(),
       dataDir: data,
       skillsRoot: skills,
       ask: () => new Promise<JevResult>(() => {}),
     });
-    const t0 = Date.now();
-    expect(await slow(KAY, "a hike please")).toEqual([]);
-    expect(Date.now() - t0).toBeLessThan(1_000);
+    const t1 = Date.now();
+    expect(await takeSuggestion(never(KAY, "a hike please"), 40)).toEqual([]);
+    expect(Date.now() - t1).toBeLessThan(300);
+  });
 
-    // An answer that arrives after the deadline, and then fails, harms nothing.
+  test("the first real message: the thread was busy for longer than any wait, and the answer had come", async () => {
+    writeSkill("hike", "someone asks for a hike");
+    const pending = makeSkillSuggester({
+      config: config(),
+      dataDir: data,
+      skillsRoot: skills,
+      ask: async (state, questions) => {
+        await new Promise((r) => setTimeout(r, 10));
+        return asker({ hike: 0.97 })(state, questions);
+      },
+    })(KAY, "a hike please");
+    // Recall holds the daemon's one thread for most of a second on most
+    // messages. Here it is held for six times the wait.
+    const until = Date.now() + 120;
+    while (Date.now() < until) {
+      // busy
+    }
+    expect(await takeSuggestion(pending, 20)).toEqual(["hike"]);
+  });
+
+  test("a failed ask, one that fails late and a broken data folder all give an empty list", async () => {
+    writeSkill("hike", "someone asks for a hike");
+    // An answer the turn stopped waiting for, which then fails, harms nothing.
     const lateFailure = makeSkillSuggester({
-      config: config({ deadline_ms: 20 }),
+      config: config(),
       dataDir: data,
       skillsRoot: skills,
       ask: () =>
         new Promise<JevResult>((_, reject) => setTimeout(() => reject(new Error("529")), 60)),
     });
-    expect(await lateFailure(KAY, "a hike please")).toEqual([]);
+    expect(await takeSuggestion(lateFailure(KAY, "a hike please"), 20)).toEqual([]);
     await new Promise((r) => setTimeout(r, 90));
+    // A promise that rejects outright is an empty list too, never a throw.
+    expect(await takeSuggestion(Promise.reject(new Error("boom")), 20)).toEqual([]);
 
     const failing = makeSkillSuggester({
       config: config(),
@@ -348,7 +398,8 @@ describe("asking the model once", () => {
   test("the suggester asks for exactly that: one try, no longer than the turn will wait", () => {
     const src = readFileSync(join(import.meta.dir, "..", "src", "skills", "suggest.ts"), "utf8");
     expect(src).toContain("tries: 1,");
-    expect(src).toContain("attemptTimeoutMs: cfg.deadline_ms,");
+    // Its own timeout bounds the request; the turn's wait is takeSuggestion's.
+    expect(src).toContain("attemptTimeoutMs: REQUEST_TIMEOUT_MS,");
   });
 });
 
@@ -356,7 +407,9 @@ describe("a turn asks, and names what it is told", () => {
   test("the suggester is asked beside recall and its names reach the envelope", () => {
     const turn = readFileSync(join(import.meta.dir, "..", "src", "channels", "turn.ts"), "utf8");
     const asked = turn.indexOf("deps.suggestSkills &&");
-    const awaited = turn.indexOf("await suggestPromise");
+    const awaited = turn.indexOf(
+      "await takeSuggestion(suggestPromise, config.skill_suggest.wait_ms, key)",
+    );
     const envelope = turn.indexOf("skillSuggestions,\n    });");
     expect(asked).toBeGreaterThan(0);
     // Asked before the turn's slow work is awaited, read after it.

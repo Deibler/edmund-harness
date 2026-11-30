@@ -1582,8 +1582,13 @@ export const ConfigSchema = z.object({
       threshold: z.number().min(0).max(1).default(0.9),
       /** At most this many skills are named in one turn. */
       max: z.number().int().min(1).max(3).default(2),
-      /** A turn waits this long for the answer and goes without it after. */
-      deadline_ms: z.number().int().positive().max(10_000).default(1_500),
+      /**
+       * Once a turn is otherwise ready, how much longer it waits for an
+       * answer that has not come. The question is asked at the start of the
+       * turn's preparation, which takes longer than the answer on nearly
+       * every message, so this is rarely spent.
+       */
+      wait_ms: z.number().int().min(0).max(5_000).default(400),
     })
     .default({}),
   /**

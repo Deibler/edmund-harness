@@ -18,8 +18,9 @@ import { standingReader } from "./standing-reader.ts";
  * request, the criterion being the skill's own `when:` line, so the skills
  * are the registry here too and a new skill is scored from its first turn.
  *
- * What it must never do is cost a turn anything: one try, a short deadline,
- * and on any failure the turn goes ahead with no suggestion. Every decision
+ * What it must never do is cost a turn anything: one try, a turn that waits
+ * only a moment past its own preparation, and on any failure the turn goes
+ * ahead with no suggestion. Every decision
  * is logged with its top scores and without the message, so the threshold
  * can be set from what really happened.
  */
@@ -90,9 +91,17 @@ export type SkillSuggester = (
 ) => Promise<string[]>;
 
 /**
+ * How long one request may take. This bounds the request, not the turn:
+ * what a turn waits for is decided where it reads the answer
+ * (`takeSuggestion`).
+ */
+const REQUEST_TIMEOUT_MS = 5_000;
+
+/**
  * The suggester a turn calls: the skills this conversation has and does not
  * already have in view, scored, and the ones at or over the threshold named.
- * Always resolves, within the deadline, to a list that may be empty.
+ * Always resolves, to a list that may be empty, once the model has answered
+ * or the one request has failed.
  */
 export function makeSkillSuggester(deps: {
   config: Config;
@@ -110,7 +119,6 @@ export function makeSkillSuggester(deps: {
     const apiKey = deps.config.keys.openrouter;
     if (!cfg.enabled || (!deps.ask && !apiKey) || !text.trim()) return [];
     const started = now();
-    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const read = standingReader({
         config: deps.config,
@@ -133,24 +141,17 @@ export function makeSkillSuggester(deps: {
           askJev(state, questions, {
             apiKey,
             model: cfg.model,
-            // One try, no longer than the turn will wait: a retry would hold
-            // one of the few Jev slots the address check and the screen
-            // guard share, for an answer nobody is waiting for any more.
+            // One try: a retry would hold one of the few Jev slots the
+            // address check and the screen guard share, for an answer the
+            // turn has stopped waiting for.
             tries: 1,
-            attemptTimeoutMs: cfg.deadline_ms,
+            attemptTimeoutMs: REQUEST_TIMEOUT_MS,
           }));
-      const late = new Promise<null>((resolve) => {
-        timer = setTimeout(() => resolve(null), cfg.deadline_ms);
-      });
-      const scoring = scoreSkills({ text, before, entries, ask });
-      // Past the deadline nobody reads the answer; its failure is nobody's either.
-      scoring.catch(() => {});
-      const result = await Promise.race([scoring, late]);
+      const result = await scoreSkills({ text, before, entries, ask });
+      // Wall time from asking to reading the answer. In the daemon that
+      // includes however long the thread was busy with something else:
+      // recall holds it for most of a second on most messages.
       const ms = now() - started;
-      if (!result) {
-        log.info("skills", "suggestion late", { session: sessionKey, ms, asked: entries.length });
-        return [];
-      }
       const shown = result.scores
         .filter((s) => s.p >= cfg.threshold)
         .slice(0, cfg.max)
@@ -176,8 +177,53 @@ export function makeSkillSuggester(deps: {
         err: (err as Error).message.slice(0, 160),
       });
       return [];
-    } finally {
-      clearTimeout(timer);
     }
   };
+}
+
+const afterPendingCallbacks = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+/**
+ * What a turn does with the answer at the moment it is ready to use one.
+ *
+ * The first real message after this went in showed why the wait cannot be
+ * timed from when the question was asked: the answer was logged 1,442 ms
+ * later, 17 ms after recall finished, because recall had held the thread
+ * for 1,320 ms of that (it takes over a second on about one message in
+ * eight). A deadline counted from the start would expire, on a slow recall,
+ * with the answer already here and nobody free to read it.
+ *
+ * So an answer that has arrived is taken, however long ago it was asked
+ * for, and one that has not is waited for `waitMs` more and no longer.
+ */
+export async function takeSuggestion(
+  pending: Promise<string[]>,
+  waitMs: number,
+  sessionKey = "",
+): Promise<string[]> {
+  const box: { answer: string[] | null } = { answer: null };
+  const settled = pending.then(
+    (names) => {
+      box.answer = names;
+    },
+    () => {
+      box.answer = [];
+    },
+  );
+  // Let what arrived while the thread was busy be delivered.
+  await afterPendingCallbacks();
+  if (box.answer) return box.answer;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    settled,
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, Math.max(0, waitMs));
+    }),
+  ]);
+  clearTimeout(timer);
+  // The answer and the end of the wait can come due in the same pass.
+  if (!box.answer) await afterPendingCallbacks();
+  if (box.answer) return box.answer;
+  log.info("skills", "suggestion not waited for", { session: sessionKey, waited_ms: waitMs });
+  return [];
 }

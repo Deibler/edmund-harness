@@ -47,6 +47,7 @@ import { type SessionKey, chatIdFromKey } from "../sessions/key.ts";
 import { isMirrorSession, isSmsSession } from "../sessions/key.ts";
 import { isSessionStale } from "../sessions/staleness.ts";
 import { skillIndexFor } from "../skills/index-text.ts";
+import { takeSuggestion } from "../skills/suggest.ts";
 import { localDay, recordSpend, resumedRunSpend } from "../spend/ledger.ts";
 import { genId } from "../util/ids.ts";
 import { beginTurn, endTurn, withLogContext } from "../util/log-context.ts";
@@ -1177,7 +1178,12 @@ async function handleBatchInner(
     // as nagging to a model that has already decided against it.
     const skillSuggestions =
       iter === 0
-        ? [...new Set([...(await suggestPromise), ...recallResult.skillSuggestions])].slice(0, 3)
+        ? [
+            ...new Set([
+              ...(await takeSuggestion(suggestPromise, config.skill_suggest.wait_ms, key)),
+              ...recallResult.skillSuggestions,
+            ]),
+          ].slice(0, 3)
         : [];
 
     const baseEnvelope = buildEnvelope({
