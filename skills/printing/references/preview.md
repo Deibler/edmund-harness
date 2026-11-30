@@ -1,5 +1,7 @@
 # Reading a slice like a professional
 
+Summary: how to read what `print_slice` and `print_preview` return: warnings, time by feature, purge, seams, supports, and the checks to make before showing anyone.
+
 `print_slice` returns the facts, the slicer's own render of the plate, and a
 toolpath picture. `print_preview` gives more: `iso`, `iso_back`, `top`,
 `front`, `back`, `left`, `right`, `seams`, `supports`, `overhangs`, `layer`
@@ -22,15 +24,17 @@ corner. Each one means something specific:
 
 A warning you choose to ignore must be one you can explain to the person.
 
+Read the NOT APPLIED line too. Then check the change is in the toolpaths: two keys were echoed back and did not do what was asked (`settings.md`, "Four traps").
+
 ## 2. The numbers
 
 - **Time** and **grams per filament**. Sanity check against the part's size.
 - **Time by feature**: `Flush` and `Prime tower` are waste from color
   changes; `Travel` large means scattered islands; `Custom` is the start
-  sequence (calibration, ~5-7 min on the P2S).
-- **Filament changes**: each costs time and purge. 18 changes on a small
-  figure can double the print time (measured: a two-color dragon, 35 min of
-  model, 29 min of purge).
+  sequence (calibration and heating, 403 s in every estimate; sliced here).
+- **Filament changes**: each costs about 1.6 to 1.9 minutes and 0.5 to 0.7 g
+  (sliced here, `multicolor.md`). A three colour figurine with 136 changes
+  spent 4 h 15 of its 5 h 44 purging.
 - **Supports: yes/none**, overhang wall length, bridge length.
 
 ## 3. The pictures
@@ -51,6 +55,9 @@ A warning you choose to ignore must be one you can explain to the person.
 - **layer N**: check a thin wall section, the layer where an overhang
   starts, or where colors change.
 - **filament** coloring: confirm each part is the color the person chose.
+  A colour that vanished means a setting removed it (`multicolor.md`).
+- **Small text**: zoom a `layer` view on it. Strokes under 0.4 mm are not
+  printed at all with the default walls (`detail.md`).
 
 ## 4. Decide
 

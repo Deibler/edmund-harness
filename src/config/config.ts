@@ -1082,6 +1082,73 @@ export const ConfigSchema = z.object({
     )
     .default({}),
   /**
+   * Personal connections: a person hands the assistant the address of an MCP
+   * server, signs in to it themselves on a page the assistant sends, and from
+   * then on that one conversation can use it with that one person's login
+   * (src/connections/). Unlike [mcp_servers], nothing here is shared: a
+   * connection belongs to the DM it was made in and no other turn loads it.
+   */
+  connections: z
+    .object({
+      enabled: z.boolean().default(true),
+      /** Whose DMs may connect a server. Guests never can. */
+      tiers: z.array(z.enum(["operator", "contact"])).default(["operator", "contact"]),
+      /** Each connection is a process beside every worker of that chat. */
+      max_per_person: z.number().int().positive().default(8),
+      /** Let a connection point at this machine or the local network. Off:
+       *  an address someone texts in is otherwise a way to reach whatever
+       *  listens privately here. */
+      allow_private_hosts: z.boolean().default(false),
+      /**
+       * Credentials for servers that do not let a new app register itself
+       * and only accept one they issued by hand, keyed by the server's host
+       * ("mcp.example.com"). The redirect address to give them is
+       * <[dashboard] external_url>/connect/callback. Real values belong in
+       * the gitignored config.toml only.
+       */
+      clients: z
+        .record(
+          z.string(),
+          z.object({
+            client_id: z.string().min(1),
+            client_secret: z.string().default(""),
+            scope: z.string().optional(),
+          }),
+        )
+        .default({}),
+      /**
+       * Services a person connects by texting an API key from their own
+       * account, for ones whose sign-in lets in no app but their own (Hevy).
+       * Keyed by the connection's name. Each connection starts its own copy
+       * of `command` with the person's key in `key_env`, so the key goes to
+       * that server and the service only. `env` is the same for everyone:
+       * never a secret.
+       */
+      keyed: z
+        .record(
+          z.string().regex(/^[a-z0-9-]{1,20}$/, "names are lowercase letters, digits and -"),
+          z.object({
+            /** The service as a person says it: "Hevy". */
+            label: z.string().min(1),
+            command: z.string().min(1),
+            args: z.array(z.string()).default([]),
+            key_env: z.string().regex(/^[A-Z_][A-Z0-9_]*$/),
+            env: z.record(z.string(), z.string()).default({}),
+            /** Where they make a key, as the model tells them. */
+            key_help: z.string().default(""),
+            /** Hosts of the service's own sign-in MCP: connect_mcp sends those here. */
+            hosts: z.array(z.string()).default([]),
+            /** A GET that says whether a key is good, before anything is saved
+             *  and when a call fails: 2xx yes, 401 or 403 no. */
+            verify: z.object({ url: z.string().url(), header: z.string().min(1) }).optional(),
+            /** Tools of the server's that are left out. */
+            hide_tools: z.array(z.string()).default([]),
+          }),
+        )
+        .default({}),
+    })
+    .default({}),
+  /**
    * Experimental: answer group messages that are for the assistant but don't
    * say his name. Code nominates a candidate (a swipe-reply to him, a word
    * close to his name, or a message soon after he spoke); Jev decides whether

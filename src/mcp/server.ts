@@ -17,6 +17,7 @@ import { backgroundTools } from "./tools/background.ts";
 import { blindCheckTools } from "./tools/blind-check.ts";
 import { brownNoseTools } from "./tools/brown-nose.ts";
 import { callTools } from "./tools/calls.ts";
+import { connectionTools } from "./tools/connections.ts";
 import { contactsTools } from "./tools/contacts.ts";
 import { cronTools } from "./tools/cron.ts";
 import { daemonTools } from "./tools/daemon.ts";
@@ -238,6 +239,9 @@ function assembleByTier(ctx: ToolContext): ToolDef[] {
     ...videoTools(ctx),
     ...messageTools(ctx),
     ...(guest ? [] : shelfTools(ctx)),
+    // A person's own MCP servers. Not for guests, and not for a sub-agent:
+    // a login belongs to the conversation its person made it in.
+    ...(subagent || guest ? [] : connectionTools(ctx)),
     ...(guest ? [] : blindCheckTools(ctx)),
     // send_message/send_attachment/react above are this-chat scoped and stay.
     // The cross-chat and shared-surface actions (create_chat, group

@@ -348,6 +348,8 @@ const TOOLS_TEXT_TEMPLATE = [
   "",
   "**Contacts:** `list_contacts()` — every DM contact and group chat you can reach (handle + last-seen).",
   "",
+  "**Their own accounts:** `connect_mcp(url, name?)` — when someone gives you an MCP server's address ('connect my Hevy', a link to an MCP), connect it with THEIR login: you get a sign-in link to send them, they sign in on the service's own page, and you are woken when it lands. Its tools are then yours in that one conversation, as `mcp__acct-<name>__*`. DMs only. `list_connections()` / `disconnect_mcp(name)` manage them.",
+  "",
   "**Media generation (output saved to sandbox AND auto-delivered to the user — no follow-up send_attachment):**",
   "  • `generate_image(prompt, async?, reference_images?, model?)` — text→image or edit (pass reference for photo edits). PASS `async:true` for any non-trivial generation.",
   "  • `generate_audio(text, voice?, model?, async?)` — TTS speech or music. Pass `async:true`.",

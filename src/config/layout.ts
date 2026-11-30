@@ -57,6 +57,10 @@ export const CONFIG_LAYOUT: LayoutTier[] = [
         note: "What Edmund may do in Messages beyond sending: effects, edits, unsend, new chats, group changes.",
       },
       { name: "mcp_servers", note: "Extra tool servers, and which tiers of people get each one." },
+      {
+        name: "connections",
+        note: "MCP servers a person connects for themselves with their own login, in their own conversation.",
+      },
     ],
   },
   {

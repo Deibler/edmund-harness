@@ -19,8 +19,16 @@ import { findAskGuid, findDecision } from "./src/approval.ts";
 import { colorName } from "./src/color.ts";
 import { CtrlSession } from "./src/ctrl.ts";
 import { describeJob, describePlan, describeStatus, describeWatch } from "./src/describe.ts";
-import { type Need, describeNeed, planFilaments, trayFingerprint } from "./src/filament.ts";
-import { chooseRoute } from "./src/gate.ts";
+import { type DesignCheck, designCheck } from "./src/designcheck.ts";
+import { trackRecord } from "./src/ends.ts";
+import {
+  type Need,
+  describeNeed,
+  planFilaments,
+  planFingerprint,
+  trayFingerprint,
+} from "./src/filament.ts";
+import { chooseRoute, filamentConfirmation, selfApprover } from "./src/gate.ts";
 import { describeToolpaths, parseGcode } from "./src/gcode.ts";
 import { describeError, loadErrorDb, lookupCode, wikiLink } from "./src/hms.ts";
 import {
@@ -35,13 +43,17 @@ import {
   readCloud,
 } from "./src/makerworld.ts";
 import { VIEWS, legend, render } from "./src/preview.ts";
+import { FINISHES } from "./src/profiles.ts";
+import type { PrinterState, Tray } from "./src/report.ts";
 import { copyIntoJobDir } from "./src/runtime.ts";
+import { droppedFilaments, settingRules } from "./src/setting-rules.ts";
 import { approverName, approvers, framesDir, pageUrl } from "./src/settings.ts";
 import { type SliceResult, readSidecar, referenceConfig, safeName, slice } from "./src/slicer.ts";
-import { type Job, PrinterStore, type WatchKind } from "./src/store.ts";
+import { type Job, PrinterStore, type WatchKind, type WorkFilament } from "./src/store.ts";
 import { bedLabelFor, printablePlate, readSliced, slicedBedType, zipEntry } from "./src/threemf.ts";
 import { describeTrays } from "./src/watches.ts";
 import { allTrays, formatMinutes } from "./src/watches.ts";
+import { LAPSE_MS, describeWorklog, trayHolding, workFor } from "./src/worklog.ts";
 
 /**
  * The printer, as tools. Reading is open to every conversation: status,
@@ -101,7 +113,20 @@ const SliceInput = z.object({
   quality: z
     .enum(["extra_fine", "fine", "balanced", "standard", "draft"])
     .optional()
-    .describe("Layer height preset for the 0.4 nozzle: 0.08, 0.12, 0.16, 0.20 (default), 0.24 mm."),
+    .describe(
+      "Layer height for the 0.4 nozzle: 0.08, 0.12, 0.16, 0.20 (default), 0.24 mm. Thinner layers smooth slopes and curves and do nothing for a vertical wall or a flat top; 0.12 takes 1.5 to 2.8 times as long as 0.20.",
+    ),
+  finish: z
+    .enum(FINISHES)
+    .describe(
+      'How much care the walls get; choose it every time. "fast": Bambu\'s Standard preset, outer walls at 200 mm/s, for functional parts, housings, prototypes and anything hidden. "display": the High Quality preset at the same layer height (outer walls 60 mm/s, a third of the acceleration), for gifts, ornaments, figures and anything looked at closely; measured here it adds 6% to 34% to a small or medium print and nearly doubles a tall wall-heavy one, so say the extra time. "detail": display plus Arachne walls and slower small loops, for raised text, logos and thin strokes (strokes under 0.4 mm are dropped without it); for small ENGRAVED text use display, where classic walls do better. Not available at the draft layer height. Details in the printing skill: references/quality.md and detail.md.',
+    ),
+  nozzle: z
+    .enum(["0.2", "0.4", "0.6", "0.8"])
+    .optional()
+    .describe(
+      "Slice for a nozzle other than the one on the printer, to see what a swap would buy and cost before asking a person for it (the 0.2 mm nozzle resolves text down to 1.5 mm tall and takes 3.7 to 5.3 times as long). Default: the nozzle fitted now. A file sliced for another nozzle will not start until that nozzle is fitted.",
+    ),
   settings: z
     .record(z.union([z.string(), z.number(), z.boolean()]))
     .optional()
@@ -143,6 +168,13 @@ const SliceInput = z.object({
     .describe(
       '"print" (default) slices to a print-ready file. "project" exports an editable Bambu Studio project with these settings embedded, for the approver or for MakerWorld.',
     ),
+  work_id: z
+    .number()
+    .int()
+    .optional()
+    .describe(
+      "The work log entry this is for (print_worklog). Only needed when this conversation has more than one open.",
+    ),
 });
 
 const PreviewInput = z.object({
@@ -183,13 +215,63 @@ const JobInput = z.object({
     .describe(
       'update: substitutes the person accepted, filament number -> tray (1-based slot), e.g. {"2": 3} to print filament 2 from AMS 1 slot 3.',
     ),
+  work_id: z
+    .number()
+    .int()
+    .optional()
+    .describe(
+      "create: the work log entry it belongs to, when this conversation has more than one open. update: file an older job under this entry.",
+    ),
+  outcome: z
+    .string()
+    .optional()
+    .describe(
+      "update: how the print came out, in a line, once it is over: what is good, any defect you or the person can see (strings, rough top, a lifted corner, a color in the wrong place), why it was stopped if it was, and what to change next time. Allowed on a finished or stopped job.",
+    ),
+});
+
+const WorklogInput = z.object({
+  action: z.enum(["submit", "list", "update", "close"]),
+  work_id: z.number().int().optional().describe("update/close: the entry."),
+  title: z.string().optional().describe('submit: what it is called, e.g. "Sam\'s dragon".'),
+  who: z
+    .string()
+    .optional()
+    .describe("submit: who it is for, by name. Defaults to this DM's contact."),
+  summary: z
+    .string()
+    .optional()
+    .describe(
+      "submit/update: what the print is, in a sentence or two, for someone who has not seen this conversation: the thing, how many, how big, how many plates. Every conversation can read it, so nothing private.",
+    ),
+  filaments: z
+    .array(FilamentInput)
+    .optional()
+    .describe(
+      "submit/update: every color it will print in, as tray numbers (what is loaded) or material and hex color.",
+    ),
+  note: z.string().optional().describe("close: why it was dropped, in a few words."),
+});
+
+const ApproversInput = z.object({
+  action: z.enum(["list", "allow", "revoke"]),
+  who: z
+    .string()
+    .optional()
+    .describe("allow/revoke: the person, by the name they are saved under, or their number."),
+  message: z
+    .string()
+    .optional()
+    .describe(
+      "allow: your question to the approver in your own voice. The person, their number and what it lets them do are added after it.",
+    ),
 });
 
 const ApprovalInput = z.object({
   action: z
-    .enum(["start", "cancel", "resume", "plate"])
+    .enum(["start", "cancel", "resume", "plate", "filament"])
     .describe(
-      "start, cancel or resume a print; plate: after the yes to a print, when print_start's plate check is unsure, send the approver your photo of the plate to confirm it is clear.",
+      "start, cancel or resume a print; plate: after the yes to a print, when print_start's plate check is unsure, send your photo of the plate to confirm it is clear; filament: only for someone who approves their own prints, before asking them to start: ask them to confirm the spools it will use are the right ones and are loaded.",
     ),
   job_id: z
     .number()
@@ -260,10 +342,106 @@ export function printerTools(ctx: ToolContext): ToolDef[] {
     return { snap, tray: t };
   };
 
+  /** A sub-agent slices for the conversation that sent it; that conversation files the work. */
+  const isHelper = ctx.sessionKey.startsWith("agent:");
+
+  /** The handle that approves this job itself, or null: see gate.selfApprover. */
+  const selfOf = (job: Job | null): string | null =>
+    job ? withStore((s) => selfApprover(job, (h) => s.approvesOwnPrints(h))) : null;
+
+  /** The shared work log as this conversation reads it; `printer` null when the printer cannot be read. */
+  const worklogText = (printer: PrinterState | null): string =>
+    withStore((s) => {
+      const now = Date.now();
+      const works = s.recentWork(now - LAPSE_MS);
+      // The job on the printer is named even when its entry is older than the log shows.
+      const filed = s.jobsOfWork(works.map((w) => w.id));
+      const jobs = [...filed, ...s.printingJobs().filter((j) => !filed.some((f) => f.id === j.id))];
+      return describeWorklog({
+        works,
+        jobs,
+        trays: printer ? allTrays(printer) : null,
+        now,
+        session: ctx.sessionKey,
+        changes: s.amsChanges(now - 72 * 3600_000),
+        printer,
+        outside: s.outsidePrints(now - 24 * 3600_000),
+      });
+    });
+
+  /** The entry a slice or a job in this conversation is filed under, or why there is none. */
+  const filedUnder = (workId: number | undefined) =>
+    withStore((s) => {
+      const now = Date.now();
+      const works = s.recentWork(now - LAPSE_MS);
+      const named = workId !== undefined ? s.work(workId) : null;
+      const all = named && !works.some((w) => w.id === named.id) ? [...works, named] : works;
+      return workFor({
+        works: all,
+        jobs: s.jobsOfWork(all.map((w) => w.id)),
+        session: ctx.sessionKey,
+        workId,
+        now,
+      });
+    });
+
+  const printerNow = async (): Promise<PrinterState | null> =>
+    configured
+      ? access()
+          .snapshot()
+          .then((snap) => snap.state)
+          .catch(() => null)
+      : null;
+
+  /** The colors a piece of work is filed with: a tray number means what that tray holds now. */
+  const filedFilaments = (
+    given: Array<{ tray?: number; type?: string; color?: string }>,
+    trays: Tray[] | null,
+  ): { list: WorkFilament[] } | { error: string } => {
+    const list: WorkFilament[] = [];
+    for (const f of given) {
+      if (f.tray !== undefined) {
+        const tray = trays?.find((t) => t.trayId === f.tray! - 1);
+        if (!trays)
+          return {
+            error:
+              "Cannot read the AMS to look that tray up; give the material and hex color instead.",
+          };
+        if (!tray?.loaded) return { error: `Tray ${f.tray} is empty.` };
+        list.push({ type: tray.type, color: tray.color });
+      } else {
+        const color = (f.color ?? "").trim().toUpperCase();
+        if (!/^#[0-9A-F]{6}$/.test(color))
+          return { error: 'Give each color as a hex value, e.g. "#C12E1F", or a tray number.' };
+        list.push({ type: (f.type ?? "PLA").trim() || "PLA", color });
+      }
+    }
+    return { list };
+  };
+
+  /** One person from a saved name or a number, for print_approvers. */
+  const personNamed = (who: string): { handle: string; name: string } | { error: string } => {
+    const asked = who.trim();
+    if (!asked) return { error: "Say who (their saved name, or their number)." };
+    if (/^[+\d]/.test(asked) || asked.includes("@")) {
+      const handle = normalizeHandle(ctx.contacts.canon(asked));
+      return { handle, name: ctx.contacts.displayName(handle) ?? "" };
+    }
+    const cards = ctx.contacts.peopleNamed(asked);
+    if (cards.length === 0)
+      return { error: `Nobody is saved as "${asked}". Give their number instead.` };
+    if (cards.length > 1)
+      return {
+        error: `"${asked}" is more than one person: ${cards.map((c) => `${c.name} (${c.handles.join(", ")})`).join("; ")}. Say which, by number.`,
+      };
+    const card = cards[0]!;
+    return { handle: normalizeHandle(ctx.contacts.canon(card.handles[0]!)), name: card.name };
+  };
+
   return [
     {
       name: "printer_status",
-      description: `Everything about ${cfg.name} (the Bambu Lab 3D printer) right now: state, progress, time left, temperatures, every AMS slot's filament (material, color, how much is left), humidity, errors in Bambu's own words, and whether it can take a print from you. Read the 'printing' skill before planning or troubleshooting a print.`,
+      description: `Everything about ${cfg.name} (the Bambu Lab 3D printer) right now: state, progress, time left, temperatures, every AMS slot's filament (material, color, how much is left), humidity, errors in Bambu's own words, whether it can take a print from you, and the shared work log: what every conversation is printing or about to, in which colors, what each loaded spool is for and when the AMS last changed. Read the 'printing' skill before planning or troubleshooting a print.`,
       inputSchema: z.object({}),
       handler: async () => {
         if (!configured) return notReady();
@@ -279,17 +457,13 @@ export function printerTools(ctx: ToolContext): ToolDef[] {
               existsSync(cfg.bambu_connect_app),
             ),
           });
-          const extra = withStore((s) => {
-            const jobs = s.jobs({ open: true, limit: 5 });
-            const mine = s.activeWatches(ctx.sessionKey);
-            const lines: string[] = [];
-            if (jobs.length)
-              lines.push(
-                `Open print jobs: ${jobs.map((j) => `${j.id} "${j.title}" (${j.status.replace("_", " ")})`).join("; ")}.`,
-              );
-            if (mine.length) lines.push(`Your wake-ups: ${mine.map(describeWatch).join("; ")}.`);
-            return lines.join("\n");
-          });
+          const mine = withStore((s) => s.activeWatches(ctx.sessionKey));
+          const extra = [
+            worklogText(snap.state),
+            mine.length ? `Your wake-ups: ${mine.map(describeWatch).join("; ")}.` : "",
+          ]
+            .filter(Boolean)
+            .join("\n");
           return text(
             `${body}${extra ? `\n${extra}` : ""}${snap.via === "direct" ? "\n(Read directly: Edmund's daemon runtime is not running, so starting, cancelling and wake-ups are unavailable until a restart.)" : ""}`,
           );
@@ -468,15 +642,21 @@ export function printerTools(ctx: ToolContext): ToolDef[] {
     {
       name: "print_slice",
       description:
-        "Slice a model for the P2S with Bambu Studio's own engine and any settings, and see the result: time, filament per color, time per feature, every slicer warning and error (overhangs that need support, floating parts, collisions), a render of the plate and the toolpath preview. Re-run with changed settings until the preview and warnings are right. Use print_preview for more views (seams, layers, supports).",
+        "File the print in the work log first (print_worklog submit). Slice a model for the P2S with Bambu Studio's own engine and any settings, and see the result, with the model itself checked as it will print (walls too thin to exist, overhangs, parts that float or tip, colors that overlap or cost too many changes) and the flagged places marked in a picture: time, filament per color, time per feature, every slicer warning and error (overhangs that need support, floating parts, collisions), a render of the plate and the toolpath preview. Re-run with changed settings until the preview and warnings are right. Use print_preview for more views (seams, layers, supports).",
       inputSchema: SliceInput,
       handler: async (args) => {
         try {
+          // A print is in the shared log before any work on it starts.
+          const filed =
+            (args.mode ?? "print") === "print" && !isHelper ? filedUnder(args.work_id) : null;
+          if (filed && "error" in filed) return text(filed.error, true);
           for (const p of [
             args.model,
             ...((args.parts ?? []) as Array<{ path: string }>).map((x) => x.path),
           ])
             if (p) assertPathSafe(p);
+          const rules = settingRules(args.settings);
+          if (rules.refuse) return text(rules.refuse, true);
           const filaments = [];
           for (const f of args.filaments) {
             if (f.tray !== undefined) {
@@ -490,13 +670,14 @@ export function printerTools(ctx: ToolContext): ToolDef[] {
               });
             } else filaments.push({ type: f.type ?? "PLA", color: f.color ?? "#FFFFFF" });
           }
-          let nozzle = "0.4";
+          let fitted = "";
           if (configured) {
             const snap = await access()
               .snapshot()
               .catch(() => null);
-            if (snap?.state.nozzle.diameter) nozzle = snap.state.nozzle.diameter;
+            if (snap?.state.nozzle.diameter) fitted = snap.state.nozzle.diameter;
           }
+          const nozzle = args.nozzle ?? (fitted || "0.4");
           const r = await slice({
             slicerPath: cfg.slicer_path,
             outDir: workDir,
@@ -506,8 +687,9 @@ export function printerTools(ctx: ToolContext): ToolDef[] {
             filaments,
             plate: args.plate ?? cfg.plate,
             quality: args.quality,
+            finish: args.finish ?? "fast",
             nozzle,
-            settings: args.settings,
+            settings: rules.settings,
             copies: args.copies,
             orient: args.orient,
             scale: args.scale,
@@ -515,7 +697,40 @@ export function printerTools(ctx: ToolContext): ToolDef[] {
             plateIndex: args.plate_index,
             mode: args.mode,
           });
-          return sliceResult(r, args.mode ?? "print");
+          if (filed) withStore((s) => s.touchWork(filed.work.id));
+          // How prints sliced this way have actually gone here: the printer's own record.
+          const record = trackRecord(
+            withStore((s) => s.jobs({ limit: 400 })).filter(
+              (j) => readSidecar(j.file)?.process === r.process,
+            ),
+            r.process,
+          );
+          // The model itself, measured as it will print: what the slicer does not say.
+          const check =
+            (args.mode ?? "print") === "print"
+              ? await designCheck(r.file, join(workDir, "check", safeName(args.name)), {
+                  plate: r.plate?.index,
+                })
+              : null;
+          return sliceResult(
+            r,
+            args.mode ?? "print",
+            [
+              filed ? `Filed under work #${filed.work.id}, "${filed.work.title}".` : "",
+              `Finish: ${r.finish ?? "fast"}.`,
+              fitted && Number(nozzle) !== Number(fitted)
+                ? `SLICED FOR A ${nozzle} mm NOZZLE; the printer has the ${fitted} mm one fitted. This file is for comparing times and for asking a person about a swap: it will not start until a ${nozzle} mm nozzle is on the printer.`
+                : "",
+              droppedFilaments(args.parts, r.plate?.needs ?? []).length
+                ? `COLOR DROPPED: the design assigns filament ${droppedFilaments(args.parts, r.plate?.needs ?? []).join(", ")} to a part, and this slice prints nothing with it. The slicer gave no warning. A part with no volume in the model, or a setting, removed it: do not print this file.`
+                : "",
+              ...rules.notes,
+              record ?? "",
+            ]
+              .filter(Boolean)
+              .join("\n"),
+            check,
+          );
         } catch (e) {
           return text(
             `Slicing failed: ${(e as Error).message}\nFix what it names (orientation, supports, a setting) and slice again.`,
@@ -598,7 +813,7 @@ export function printerTools(ctx: ToolContext): ToolDef[] {
     {
       name: "print_job",
       description:
-        "Print jobs: create one from a sliced file (it becomes the thing the approver says yes to), see or list them, record the requester's approval of the design (design_ok, their words), pin substitute filaments, swap in a re-sliced file, or plan: which AMS slots it will use and exactly what someone has to load or swap first.",
+        "Print jobs: create one from a sliced file (it becomes the thing the approver says yes to; it is filed under this conversation's work log entry), record how a print came out once it is over (update outcome), see or list them, record the requester's approval of the design (design_ok, their words), pin substitute filaments, swap in a re-sliced file, or plan: which AMS slots it will use and exactly what someone has to load or swap first.",
       inputSchema: JobInput,
       handler: async (args) => {
         if (args.action === "list") {
@@ -606,7 +821,7 @@ export function printerTools(ctx: ToolContext): ToolDef[] {
             withStore((s) => s.jobs({ limit: 15 }))
               .map(
                 (j) =>
-                  `${j.id} "${j.title}" for ${j.requester || "?"}: ${j.status.replace("_", " ")}`,
+                  `${j.id} "${j.title}" for ${j.requester || "?"}: ${j.status.replace("_", " ")}${j.endNote ? ` (${j.endNote})` : ""}`,
               )
               .join("\n") || "No print jobs yet.",
           );
@@ -622,6 +837,8 @@ export function printerTools(ctx: ToolContext): ToolDef[] {
           const requester =
             args.requester || (handle ? (ctx.contacts.displayName(handle) ?? "") : "");
           if (!requester) return text("Say who the print is for (requester).", true);
+          const filed = filedUnder(args.work_id);
+          if ("error" in filed) return text(filed.error, true);
           const origin =
             latestMessageInGuids(ctx.chatDb, ctx.chatGuids)?.chatGuid ?? ctx.chatGuids[0] ?? "";
           const side = readSidecar(args.file);
@@ -645,7 +862,9 @@ export function printerTools(ctx: ToolContext): ToolDef[] {
               weightG: plate.weightG,
               settings: side?.settings ?? {},
               preview: "",
+              workId: filed.work.id,
             });
+            s.touchWork(filed.work.id);
             const png = zipEntry(args.file!, `Metadata/plate_${plate.index}.png`);
             if (png) {
               const tmp = join(workDir, `job-${j.id}-plate.png`);
@@ -667,8 +886,16 @@ export function printerTools(ctx: ToolContext): ToolDef[] {
               planText = `Could not read the AMS: ${(e as Error).message}`;
             }
           }
+          const own = selfOf(job);
+          const earlier = withStore((s) => s.jobs({ session: ctx.sessionKey, limit: 30 }))
+            .filter((j) => j.id !== job.id && (j.outcome || j.endNote))
+            .slice(0, 3)
+            .map(
+              (j) =>
+                `job ${j.id} "${j.title}" (${j.status}): ${[j.endNote, j.outcome].filter(Boolean).join(" ")}`,
+            );
           return text(
-            `${describeJob(job, null, "")}\n${planText}\nNext: show ${requester} the preview and get their OK on the design (record it with design_ok), then print_request_approval.`,
+            `${describeJob(job, null, "")}\nFiled under work #${filed.work.id}, "${filed.work.title}".\n${earlier.length ? `How earlier prints in this conversation went:\n- ${earlier.join("\n- ")}\n` : ""}${planText}\nNext: show ${requester} the preview and get their OK on the design (record it with design_ok), then ${own ? `because ${requester} approves their own prints: print_request_approval with action "filament" (they confirm the spools are right and loaded), then action "start" for their go-ahead` : "print_request_approval"}.`,
           );
         }
         const job = args.job_id ? withStore((s) => s.job(args.job_id!)) : null;
@@ -686,11 +913,33 @@ export function printerTools(ctx: ToolContext): ToolDef[] {
           );
         }
         // update
+        if (args.outcome?.trim()) {
+          // How it came out is recorded after the fact, by the conversation it belongs to.
+          if (job.originSession !== ctx.sessionKey)
+            return text("That print belongs to another conversation.", true);
+          if (["draft", "awaiting_approval", "approved", "starting"].includes(job.status))
+            return text("It has not printed yet, so there is no outcome to record.", true);
+          withStore((s) => s.updateJob(job.id, { outcome: args.outcome!.trim() }));
+          if (
+            !args.title &&
+            !args.design_ok &&
+            !args.prefer &&
+            !args.file &&
+            args.work_id === undefined
+          )
+            return text(`Recorded for job ${job.id}: ${args.outcome.trim()}`);
+        }
         if (["printing", "starting"].includes(job.status))
           return text("This job is printing; it cannot be changed now.", true);
         const patch: Partial<Job> = {};
         if (args.title) patch.title = args.title;
         if (args.design_ok) patch.designNote = args.design_ok;
+        if (args.work_id !== undefined) {
+          const filed = filedUnder(args.work_id);
+          if ("error" in filed) return text(filed.error, true);
+          patch.workId = filed.work.id;
+          withStore((s) => s.touchWork(filed.work.id));
+        }
         if (args.prefer) {
           patch.prefer = Object.fromEntries(
             Object.entries(args.prefer).map(([f, t]) => [Number(f), Number(t) - 1]),
@@ -728,7 +977,7 @@ export function printerTools(ctx: ToolContext): ToolDef[] {
     },
     {
       name: "print_request_approval",
-      description: `Ask ${approver} to approve a print (or a cancel or resume). Nothing starts without their yes. It goes into this group if they are in it, otherwise to their DM, with the job's facts and the swaps it needs added after your words; the reply is read from Messages itself and you are woken when it comes. Needs the requester's design OK recorded first (print_job update design_ok). After the yes, if print_start's plate check is unsure, use action "plate" with your printer_camera frame_id to send them the photo and ask them to confirm the plate is clear; their yes counts as the plate check for 15 minutes.`,
+      description: `Ask ${approver} to approve a print (or a cancel or resume). Nothing starts without their yes. It goes into this group if they are in it, otherwise to their DM, with the job's facts and the swaps it needs added after your words; the reply is read from Messages itself and you are woken when it comes. Needs the requester's design OK recorded first (print_job update design_ok). After the yes, if print_start's plate check is unsure, use action "plate" with your printer_camera frame_id to send them the photo and ask them to confirm the plate is clear; their yes counts as the plate check for 15 minutes. Someone ${approver} has let approve their own prints is asked in their own chat instead of ${approver}, in two steps: first action "filament" (they confirm the spools the print will use are the right ones and are loaded), then action "start"; print_job says when that applies.`,
       inputSchema: ApprovalInput,
       handler: async (args) => {
         if (!configured) return notReady();
@@ -741,6 +990,10 @@ export function printerTools(ctx: ToolContext): ToolDef[] {
           .snapshot()
           .catch(() => null);
         const job = args.job_id ? withStore((s) => s.job(args.job_id!)) : null;
+        // Someone the approver lets approve their own prints answers for a job of theirs.
+        const self = args.action === "cancel" || args.action === "resume" ? null : selfOf(job);
+        const deciders = self ? [...approverList, self] : approverList;
+        const asked = self ? job?.requester || "the person whose print it is" : approver;
         let facts = "";
         let plan = null;
         let target = "";
@@ -751,10 +1004,10 @@ export function printerTools(ctx: ToolContext): ToolDef[] {
           if (job.originSession !== ctx.sessionKey)
             return text("Ask from the conversation the print belongs to.", true);
           const startAsk = withStore((s) => s.liveApproval(job.id, "start"));
-          const yes = startAsk ? findDecision(ctx.chatDb, startAsk, approverList) : null;
+          const yes = startAsk ? findDecision(ctx.chatDb, startAsk, deciders) : null;
           if (!startAsk || yes?.verdict !== "approve")
             return text(
-              `${approver} has not said yes to this print yet; the plate check comes after that yes.`,
+              `${asked} has not said yes to this print yet; the plate check comes after that yes.`,
               true,
             );
           if (!args.frame_id)
@@ -770,10 +1023,38 @@ export function printerTools(ctx: ToolContext): ToolDef[] {
           attachments = [photo];
           frameMs = args.frame_id;
           facts = `The plate for ${job.title}, just now. Reply yes if it is clear, or no.`;
+        } else if (args.action === "filament") {
+          if (!job) return text("Which job? The filament check is for a print job.", true);
+          if (job.originSession !== ctx.sessionKey)
+            return text("Ask from the conversation the print belongs to.", true);
+          if (!self)
+            return text(
+              `${approver} approves this print, and the filament is part of what they say yes to. The filament check is only for someone who approves their own prints.`,
+              true,
+            );
+          if (!st) return text("Cannot read the printer to see what is loaded.", true);
+          plan = planFilaments(job.needs, allTrays(st.state), job.prefer);
+          if (!plan.ok)
+            return text(
+              `Not everything this print needs is loaded, so there is nothing to confirm yet:\n${describePlan(plan, allTrays(st.state))}\nAsk them to load it (printer_watch with kind filament tells you when), then ask again.`,
+              true,
+            );
+          // What the AMS reports is what it was told; a spool set by hand is only as right as whoever set it.
+          facts = `${job.title} will print with: ${plan.assignments
+            .map(
+              (a) =>
+                `${colorName(a.need.color)} ${a.need.type} from ${a.tray.label}${a.tray.rfid ? "" : " (set by hand)"}`,
+            )
+            .join("; ")}. Reply yes if those are the spools you want and they are loaded, or no.`;
         } else if (args.action === "start") {
           if (!job) return text("Which job? Create one with print_job first.", true);
           if (job.originSession !== ctx.sessionKey)
             return text("Ask from the conversation the print belongs to.", true);
+          if (job.workId === null)
+            return text(
+              "This print is not in the shared work log. File it with print_worklog submit (what it is, who it is for, the colors), then attach the job: print_job update with work_id.",
+              true,
+            );
           if (!job.designNote)
             return text(
               `Record ${job.requester || "the requester"}'s OK on the design first (print_job update design_ok with their words).`,
@@ -798,6 +1079,26 @@ export function printerTools(ctx: ToolContext): ToolDef[] {
               `This design needs more colors than the AMS can hold: ${plan.unplaceable.map(describeNeed).join("; ")}.`,
               true,
             );
+          if (self) {
+            // Their yes to their own print stands only with their word on the spools.
+            const ask = withStore((s) => s.liveApproval(job.id, "filament"));
+            const filament = filamentConfirmation({
+              now: Date.now(),
+              job,
+              filamentConfirm: ask
+                ? { approval: ask, decision: findDecision(ctx.chatDb, ask, deciders) }
+                : null,
+              deciders,
+              plan,
+              // The daemon knows when the AMS last changed and checks that at the start.
+              amsChangedMs: null,
+            });
+            if (filament.state !== "valid")
+              return text(
+                `${asked} approves their own prints, and that takes one step before the go-ahead. ${filament.problem}`,
+                true,
+              );
+          }
         } else {
           if (!st) return text("Cannot read the printer.", true);
           target = st.state.taskName;
@@ -815,6 +1116,12 @@ export function printerTools(ctx: ToolContext): ToolDef[] {
             to = here;
             isGroup = true;
           }
+        }
+        if (!to && self) {
+          // Their own print: asked here, in their own chat.
+          to = self;
+          chatGuid =
+            latestMessageInGuids(ctx.chatDb, ctx.chatGuids)?.chatGuid ?? dmChatGuid(ctx.chatDb, to);
         }
         if (!to) {
           to = approverList[0]!;
@@ -837,15 +1144,22 @@ export function printerTools(ctx: ToolContext): ToolDef[] {
             sessionKey: ctx.sessionKey,
             askedMs,
             askText: body,
-            trays: st ? trayFingerprint(allTrays(st.state)) : "",
+            // A filament check is about the plan as it stood: these filaments from these trays.
+            trays:
+              args.action === "filament" && plan
+                ? planFingerprint(plan)
+                : st
+                  ? trayFingerprint(allTrays(st.state))
+                  : "",
             plan,
             target,
             frameMs,
           });
           if (job && args.action === "start") s.updateJob(job.id, { status: "awaiting_approval" });
+          if (job?.workId) s.touchWork(job.workId);
           s.log(
             "approval_asked",
-            `${args.action} in ${isGroup ? "the group" : "the approver's DM"}`,
+            `${args.action} in ${isGroup ? "the group" : self && to === self ? "their own DM (they approve their own prints)" : "the approver's DM"}`,
             job?.id ?? null,
           );
           return a;
@@ -862,7 +1176,15 @@ export function printerTools(ctx: ToolContext): ToolDef[] {
         const where = isGroup ? "in this group" : ownChat ? "here" : `in ${approver}'s DM`;
         if (args.action === "plate")
           return text(
-            `Sent ${approver} the photo ${where}. Do not repeat it.${ownChat ? " It is already in this chat." : ""} When they say it is clear you will be woken; then call print_start with job_id ${job?.id} and frame_id ${frameMs}. Their yes stands for 15 minutes.`,
+            `Sent ${asked} the photo ${where}. Do not repeat it.${ownChat ? " It is already in this chat." : ""} When they say it is clear you will be woken; then call print_start with job_id ${job?.id} and frame_id ${frameMs}. Their yes stands for 15 minutes.`,
+          );
+        if (args.action === "filament")
+          return text(
+            `Asked ${asked} ${where} to confirm the filament. Do not repeat it; it is already in this chat. When they say the spools are right and loaded, ask for the go-ahead: print_request_approval with action "start". Their word stands for 30 minutes, and only while the AMS stays as it is.`,
+          );
+        if (self && to === self)
+          return text(
+            `Asked ${asked} ${where} for the go-ahead; they approve their own prints. Do not repeat the ask; it is already in this chat. After their yes: printer_camera, look at the plate yourself, then print_start.`,
           );
         return text(
           `Asked ${where}. Do not repeat the ask.${ownChat ? " It is already in this chat, so do not send it again in your reply." : ` Tell ${job?.requester || "them"} you have asked ${approver} if useful.`} You will be woken when ${approver} answers${plan && !plan.ok ? "; meanwhile a filament wake-up (printer_watch kind filament) will tell you when the swap is done" : ""}.`,
@@ -924,6 +1246,172 @@ export function printerTools(ctx: ToolContext): ToolDef[] {
         } catch (e) {
           return text((e as Error).message, true);
         }
+      },
+    },
+    {
+      name: "print_worklog",
+      description:
+        "The shared print work log: what every conversation is making on the printer, for whom and in which colors, what each loaded spool is for, and what changed in the AMS and when. It is how you know why the printer holds the colors it does, and how the other conversations know about your print. Read it before planning one (printer_status shows it too). Submit yours BEFORE you start on a print, before slicing: what it is, who it is for, a sentence or two on what the print is, and every color it will use. One entry per piece of work, however many plates. It keeps itself up after that: where an entry stands comes from its jobs, its colors from the sliced files, and an entry nobody is working on lapses after two days. Close one only when the person drops the idea.",
+      inputSchema: WorklogInput,
+      handler: async (args) => {
+        const printer = await printerNow();
+        const trays = printer ? allTrays(printer) : null;
+        if (args.action === "list") return text(worklogText(printer));
+        if (args.action === "submit") {
+          const title = args.title?.trim() ?? "";
+          const summary = args.summary?.trim() ?? "";
+          if (!title || !summary)
+            return text(
+              "Give a title and a summary: what the print is, in a sentence or two, for someone who has not seen this conversation.",
+              true,
+            );
+          if (!args.filaments?.length)
+            return text(
+              "Say which colors it will use (filaments): a tray number for something loaded, or a material and hex color.",
+              true,
+            );
+          const handle = isGroupSession(ctx.sessionKey) ? "" : chatIdFromKey(ctx.sessionKey);
+          const who = args.who?.trim() || (handle ? (ctx.contacts.displayName(handle) ?? "") : "");
+          if (!who) return text("Say who the print is for (who).", true);
+          const filaments = filedFilaments(args.filaments, trays);
+          if ("error" in filaments) return text(filaments.error, true);
+          const work = withStore((s) =>
+            s.createWork({
+              sessionKey: ctx.sessionKey,
+              title,
+              who,
+              summary,
+              filaments: filaments.list,
+            }),
+          );
+          const missing = trays ? filaments.list.filter((f) => !trayHolding(f, trays)) : [];
+          return text(
+            [
+              `Filed as work #${work.id}. What you slice and the jobs you create in this conversation go under it.`,
+              !trays
+                ? "The printer could not be read, so what is loaded is unknown."
+                : missing.length
+                  ? `Not loaded right now: ${missing.map((f) => `${colorName(f.color)} ${f.type}`).join(", ")}. Before asking anyone to swap a spool, look below at what each loaded spool is for; another conversation's print may be using it.`
+                  : "Everything it needs is loaded right now.",
+              worklogText(printer),
+            ].join("\n"),
+          );
+        }
+        const work = args.work_id !== undefined ? withStore((s) => s.work(args.work_id!)) : null;
+        if (!work) return text("No such entry; give its work_id.", true);
+        if (work.sessionKey !== ctx.sessionKey)
+          return text("That entry belongs to another conversation; only it can change it.", true);
+        if (args.action === "close") {
+          const running = withStore((s) => s.jobsOfWork([work.id])).some((j) =>
+            ["starting", "printing"].includes(j.status),
+          );
+          if (running)
+            return text("It is printing; it closes itself when the print is over.", true);
+          withStore((s) => s.closeWork(work.id, args.note ?? ""));
+          return text(`Closed #${work.id}. It no longer shows as current work.`);
+        }
+        const patch: {
+          title?: string;
+          summary?: string;
+          who?: string;
+          filaments?: WorkFilament[];
+        } = {};
+        if (args.title?.trim()) patch.title = args.title.trim();
+        if (args.summary?.trim()) patch.summary = args.summary.trim();
+        if (args.who?.trim()) patch.who = args.who.trim();
+        if (args.filaments?.length) {
+          const filaments = filedFilaments(args.filaments, trays);
+          if ("error" in filaments) return text(filaments.error, true);
+          patch.filaments = filaments.list;
+        }
+        withStore((s) => s.updateWork(work.id, patch));
+        return text(`Updated #${work.id}.\n${worklogText(printer)}`);
+      },
+    },
+    {
+      name: "print_approvers",
+      description: `Who may approve their own prints. ${approver} can let someone approve the prints they ask for in their own chat with Edmund: that person's yes then starts their print instead of ${approver}'s, after they confirm the filament is right and loaded. Only in ${approver}'s own DM. allow sends ${approver} the question, and their yes in Messages is what turns it on (you cannot turn it on yourself); revoke turns it off at once; list shows who has it.`,
+      inputSchema: ApproversInput,
+      handler: async (args) => {
+        if (!isApproverSession)
+          return text(
+            `Only ${approver}, in their own DM, decides who approves their own prints.`,
+            true,
+          );
+        const day = (ms: number) =>
+          new Date(ms).toLocaleString("en-US", {
+            timeZone: "America/New_York",
+            month: "short",
+            day: "numeric",
+            hour: "numeric",
+            minute: "2-digit",
+          });
+        if (args.action === "list") {
+          // Read Messages for an answer now rather than on the runtime's next tick.
+          if (configured) await access().checkApprovals();
+          const all = withStore((s) => s.selfApprovers());
+          return text(
+            all
+              .map((p) =>
+                p.grantedMs !== null
+                  ? `${p.name || p.handle} (${p.handle}): approves their own prints since ${day(p.grantedMs)}.`
+                  : `${p.name || p.handle} (${p.handle}): asked ${day(p.askedMs)}, no yes from ${approver} yet, so not allowed.`,
+              )
+              .join("\n") ||
+              `Nobody approves their own prints; every print needs ${approver}'s yes.`,
+          );
+        }
+        const person = personNamed(args.who ?? "");
+        if ("error" in person) return text(person.error, true);
+        const label = person.name ? `${person.name} (${person.handle})` : person.handle;
+        if (args.action === "revoke") {
+          return withStore((s) => s.revokeSelfApprover(person.handle))
+            ? text(
+                `${label} no longer approves their own prints; theirs need ${approver}'s yes again.`,
+              )
+            : text(`${label} was not approving their own prints.`, true);
+        }
+        if (approverList.includes(person.handle))
+          return text(`${label} is already an approver.`, true);
+        if (withStore((s) => s.approvesOwnPrints(person.handle)))
+          return text(`${label} already approves their own prints.`);
+        const to = normalizeHandle(chatIdFromKey(ctx.sessionKey));
+        const chatGuid =
+          latestMessageInGuids(ctx.chatDb, ctx.chatGuids)?.chatGuid ?? dmChatGuid(ctx.chatDb, to);
+        const words =
+          args.message?.trim() || `Let ${person.name || person.handle} approve their own prints?`;
+        const body = `${words}\n\n${label} would approve their own prints: in their own chat with me, their yes starts a print they asked for, with no yes from you, after they confirm the filament is right and loaded. Reply yes to allow it, or no.`;
+        const askedMs = Date.now();
+        const sent = await sendMessage({ to, isGroup: false, text: body, chatGuid });
+        if (!sent.ok) return text(`Could not send the question: ${sent.error}`, true);
+        recordToolSend(ctx);
+        const approval = withStore((s) => {
+          const a = s.createApproval({
+            jobId: null,
+            action: "grant",
+            chatGuid,
+            sessionKey: ctx.sessionKey,
+            askedMs,
+            askText: body,
+            trays: "",
+            plan: null,
+            target: person.handle,
+          });
+          s.proposeSelfApprover(person.handle, person.name, a.id);
+          s.log("approval_asked", `grant for ${person.handle} in the approver's DM`);
+          return a;
+        });
+        for (let i = 0; i < 6; i++) {
+          await Bun.sleep(1000);
+          const guid = findAskGuid(ctx.chatDb, chatGuid, askedMs, words);
+          if (guid) {
+            withStore((s) => s.setAskGuid(approval.id, guid));
+            break;
+          }
+        }
+        return text(
+          `Asked ${approver} here; the question is already in this chat, so do not repeat it. It is not on yet: only their yes in Messages turns it on. When they answer, call print_approvers list to see whether it took.`,
+        );
       },
     },
     {
@@ -1279,12 +1767,18 @@ export function printerTools(ctx: ToolContext): ToolDef[] {
     return lines;
   }
 
-  function sliceResult(r: SliceResult, mode: string): ToolResult {
+  function sliceResult(
+    r: SliceResult,
+    mode: string,
+    filed = "",
+    check: DesignCheck | null = null,
+  ): ToolResult {
     const p = r.plate;
     const lines = [
       `Sliced "${basename(r.file)}" (${r.process}, ${bedLabelFor(r.bedType)}).`,
       `File: ${r.file}`,
     ];
+    if (filed) lines.push(filed);
     if (p) {
       lines.push(
         `Time: ${formatMinutes((r.report.totalS || p.predictionS) / 60)} total. Filament: ${p.weightG.toFixed(1)} g.`,
@@ -1324,8 +1818,17 @@ export function printerTools(ctx: ToolContext): ToolDef[] {
         content.push(image(v.png));
       }
     }
+    if (check) {
+      content.push({ type: "text", text: check.text });
+      if (check.flags && existsSync(check.flags)) content.push(image(readFileSync(check.flags)));
+    }
     if (mode === "print")
-      content.push({ type: "text", text: "When it looks right: print_job create with this file." });
+      content.push({
+        type: "text",
+        text: check?.fail
+          ? "The design check failed: fix the design and slice again before creating a job."
+          : "When it looks right: print_job create with this file.",
+      });
     return { content };
   }
 }

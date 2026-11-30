@@ -45,6 +45,9 @@ function toolArguments(): Map<string, string[] | null> {
     dataDir: tmpdir(),
     bgJobs: null,
     guestTier: null,
+    // Some tools are registered by tier: without one, their signatures in
+    // the prompt would be skipped as names this test does not know.
+    sessionTier: "operator",
   } as never);
   const out = new Map<string, string[] | null>();
   for (const tool of tools) {
@@ -133,6 +136,7 @@ describe("a tool signature written for the model", () => {
     expect(byTool.get("react")).toBe("`react(reaction, target?, target_guid?)`");
     expect(byTool.has("message_contact")).toBe(true);
     expect(byTool.has("generate_video")).toBe(true);
+    expect(byTool.get("connect_mcp")).toBe("`connect_mcp(url, name?)`");
     expect(written.some((w) => w.file.startsWith("skills/"))).toBe(true);
   });
 

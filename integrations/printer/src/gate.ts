@@ -1,6 +1,7 @@
+import { chatIdFromKey, isDmSession, normalizeHandle } from "../../../src/sessions/key.ts";
 import type { Decision } from "./approval.ts";
 import { SAME_COLOR, colorDistance, colorName } from "./color.ts";
-import type { Plan } from "./filament.ts";
+import { type Plan, planFingerprint } from "./filament.ts";
 import type { HmsEntry, PrinterState } from "./report.ts";
 import { isIdle } from "./report.ts";
 import type { Approval, Job } from "./store.ts";
@@ -15,7 +16,29 @@ import type { Approval, Job } from "./store.ts";
  * and only after Edmund has looked at the plate himself and an independent
  * look agrees it is empty. Every reason it may not start is returned, not
  * just the first, so one round trip fixes them all.
+ *
+ * Two later rules. The approver can let a person approve their own prints:
+ * for a job made in that person's own DM their yes counts as the approver's
+ * does, and then they must also have confirmed, just before, that the spools
+ * the print will use are the right ones and are loaded. And every print is
+ * filed in the shared work log before it starts (worklog.ts).
  */
+
+/**
+ * The handle that may approve this job itself, or null. It is the person
+ * whose own DM the job was made in, once an approver has allowed them
+ * (`granted`). Never a group, where the tools cannot tell one member from
+ * another, and never a job filed for a different handle.
+ */
+export function selfApprover(
+  job: Pick<Job, "originSession" | "requesterHandle">,
+  granted: (handle: string) => boolean,
+): string | null {
+  if (!isDmSession(job.originSession)) return null;
+  const handle = normalizeHandle(chatIdFromKey(job.originSession));
+  if (!handle || normalizeHandle(job.requesterHandle) !== handle) return null;
+  return granted(handle) ? handle : null;
+}
 
 export type PlateLook = { verdict: "CLEAR" | "OCCUPIED" | "UNSURE"; frameMs: number; note: string };
 
@@ -79,12 +102,26 @@ export type GateInput = {
   connectReady: boolean;
   /** The approver's answer to a photo of the plate, when the plate check was unsure. */
   plateConfirm: { approval: Approval; decision: Decision | null } | null;
+  /** The handle allowed to approve this job itself (selfApprover), or null. */
+  selfApprover: string | null;
+  /** That person's answer to "are these the spools, and are they loaded". */
+  filamentConfirm: { approval: Approval; decision: Decision | null } | null;
+  /**
+   * When the AMS last changed in any way, a spool taken out and put back
+   * with the same settings included; null when it has not since the runtime
+   * began watching. A spool can be swapped by hand at any time.
+   */
+  amsChangedMs: number | null;
+  /** The nozzle the job's file was sliced for ("0.4"), from the file itself; empty when it does not say. */
+  slicedNozzle: string;
 };
 
 const PLATE_LOOK_MAX_AGE_MS = 5 * 60_000;
 /** How long the approver's "the plate is clear" stands; someone could put something on it after. */
 const PLATE_CONFIRM_MAX_AGE_MS = 15 * 60_000;
 const STATE_MAX_AGE_MS = 90_000;
+/** How long "the spools are right and loaded" stands; a spool can be changed by hand after it is said. */
+const FILAMENT_CONFIRM_MAX_AGE_MS = 30 * 60_000;
 
 /** HMS severities that mean the printer should not be asked to print. */
 function blockingHms(hms: HmsEntry[]): HmsEntry[] {
@@ -156,6 +193,81 @@ export function plateConfirmation(g: {
   return { state: "valid", problem: "" };
 }
 
+/**
+ * Whether the person approving their own print has confirmed its filament:
+ * asked from the print's own conversation about the plan as it stands now
+ * (the same filaments from the same trays holding the same spools), answered
+ * yes after the ask by them or by an approver, and recently. The AMS reports
+ * what it was told a slot holds, and a spool set by hand is whatever the
+ * person who set it said, so only someone at the printer can say that the
+ * spools are right. "none" when nobody was asked.
+ */
+export function filamentConfirmation(g: {
+  now: number;
+  job: Job;
+  filamentConfirm: GateInput["filamentConfirm"];
+  /** Who may answer: the approvers, and the person approving their own print. */
+  deciders: string[];
+  /** The plan computed from the trays loaded right now. */
+  plan: Plan;
+  /** When the AMS last changed in any way (GateInput.amsChangedMs). */
+  amsChangedMs: number | null;
+}): { state: "none" | "valid" | "waiting" | "invalid"; problem: string } {
+  const c = g.filamentConfirm;
+  if (
+    !c ||
+    c.approval.action !== "filament" ||
+    c.approval.jobId !== g.job.id ||
+    !["pending", "approved"].includes(c.approval.status)
+  )
+    return {
+      state: "none",
+      problem:
+        'Someone approving their own print confirms the filament first. Ask them with print_request_approval, action "filament": it names each spool and its slot.',
+    };
+  const a = c.approval;
+  const d = c.decision;
+  if (a.sessionKey !== g.job.originSession)
+    return {
+      state: "invalid",
+      problem: "The filament confirmation was asked from another conversation.",
+    };
+  if (a.trays !== planFingerprint(g.plan))
+    return {
+      state: "invalid",
+      problem:
+        'The AMS or the job changed since they were asked about the filament. Ask again with print_request_approval, action "filament".',
+    };
+  if (!d) return { state: "waiting", problem: "Waiting for them to confirm the filament." };
+  if (d.verdict !== "approve")
+    return {
+      state: "invalid",
+      problem: `They say the filament is not right ("${d.text}"). Sort that out with them, then ask again.`,
+    };
+  if (!g.deciders.includes(d.by))
+    return {
+      state: "invalid",
+      problem: "The filament confirmation did not come from the person approving this print.",
+    };
+  if (d.ms <= a.askedMs)
+    return { state: "invalid", problem: "The filament confirmation came before the ask." };
+  // The same settings in a slot do not mean the same spool: one set by hand
+  // can be taken out and another put in without the printer knowing better.
+  if (g.amsChangedMs !== null && g.amsChangedMs > d.ms)
+    return {
+      state: "invalid",
+      problem:
+        'A spool was changed or put back in the AMS after they confirmed the filament. Ask again with print_request_approval, action "filament".',
+    };
+  if (g.now - d.ms > FILAMENT_CONFIRM_MAX_AGE_MS)
+    return {
+      state: "invalid",
+      problem:
+        'The filament confirmation is more than 30 minutes old. Ask again with print_request_approval, action "filament".',
+    };
+  return { state: "valid", problem: "" };
+}
+
 export function checkStartGate(g: GateInput): {
   ok: boolean;
   problems: string[];
@@ -173,6 +285,13 @@ export function checkStartGate(g: GateInput): {
   if (!["approved", "awaiting_approval"].includes(job.status)) {
     p.push(`The job is ${job.status.replace("_", " ")}, not approved.`);
   }
+  if (job.workId === null) {
+    p.push(
+      "This print is not in the shared work log. File it with print_worklog submit (what it is, who it is for, the colors), then attach the job: print_job update with work_id.",
+    );
+  }
+  // Whose yes counts: an approver's, or for a job of their own, someone the approver allowed.
+  const deciders = g.selfApprover ? [...g.approvers, g.selfApprover] : g.approvers;
 
   // The yes.
   if (!g.approval || g.approval.action !== "start" || g.approval.jobId !== job.id) {
@@ -186,11 +305,23 @@ export function checkStartGate(g: GateInput): {
   } else {
     const d = g.decision;
     if (d.verdict !== "approve") p.push(`The approver said no ("${d.text}").`);
-    if (!g.approvers.includes(d.by)) p.push("The yes did not come from an approver.");
+    if (!deciders.includes(d.by)) p.push("The yes did not come from an approver.");
     if (d.ms <= g.approval.askedMs)
       p.push("The yes came before the ask, so it is not a yes to this print.");
     if (g.now - d.ms > g.ttlMs) {
       p.push("The yes is too old to start a print on now. Ask again with print_request_approval.");
+    }
+    // A yes to their own print stands only with their word that the spools are right.
+    if (d.verdict === "approve" && deciders.includes(d.by) && !g.approvers.includes(d.by)) {
+      const filament = filamentConfirmation({
+        now: g.now,
+        job,
+        filamentConfirm: g.filamentConfirm,
+        deciders,
+        plan: g.plan,
+        amsChangedMs: g.amsChangedMs,
+      });
+      if (filament.state !== "valid") p.push(filament.problem);
     }
   }
 
@@ -206,6 +337,14 @@ export function checkStartGate(g: GateInput): {
     const blocking = blockingHms(st.hms);
     if (blocking.length)
       p.push(`The printer is reporting ${blocking.length} serious error(s); clear them first.`);
+    // A nozzle is changed by hand, like a spool, and nobody says so. A file
+    // sliced for another nozzle prints with the wrong line widths and flow.
+    const sliced = Number(g.slicedNozzle);
+    const fitted = Number(st.nozzle.diameter);
+    if (sliced > 0 && fitted > 0 && sliced !== fitted)
+      p.push(
+        `This job was sliced for a ${sliced} mm nozzle and the printer has a ${fitted} mm one fitted. Slice it again for the nozzle that is on the printer (print_slice reads it), or ask for the ${sliced} mm nozzle to be fitted; either way the changed job needs a new yes.`,
+      );
   }
 
   // The colors.
@@ -249,7 +388,7 @@ export function checkStartGate(g: GateInput): {
     job,
     printYesMs: g.decision?.ms ?? null,
     plateConfirm: g.plateConfirm,
-    approvers: g.approvers,
+    approvers: deciders,
   });
   if (confirm.state === "valid") {
     // The approver looked at the photo and said it is clear; that is the plate check.

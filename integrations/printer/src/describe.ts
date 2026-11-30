@@ -102,7 +102,12 @@ export function describeJob(job: Job, approval: Approval | null, url: string): s
     );
   }
   if (url && !["draft", "declined"].includes(job.status)) lines.push(`Page: ${url}`);
+  if (job.attempts > 1)
+    lines.push(
+      `Started ${job.attempts} times: once by Edmund, then again at the printer by a person.`,
+    );
   if (job.endNote) lines.push(`Ended: ${job.endNote}`);
+  if (job.outcome) lines.push(`How it came out: ${job.outcome}`);
   return lines.join("\n");
 }
 

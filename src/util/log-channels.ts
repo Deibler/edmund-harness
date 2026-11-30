@@ -102,6 +102,7 @@ const BY_CHANNEL: Partial<Record<Channel, string[]>> = {
     "video-analyze",
     "transcribe",
     "instant-share",
+    "connections",
   ],
   message: [
     "inbound",

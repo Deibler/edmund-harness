@@ -3,8 +3,14 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Decision } from "../src/approval.ts";
-import { planFilaments } from "../src/filament.ts";
-import { type GateInput, checkControlGate, checkStartGate, chooseRoute } from "../src/gate.ts";
+import { planFilaments, planFingerprint } from "../src/filament.ts";
+import {
+  type GateInput,
+  checkControlGate,
+  checkStartGate,
+  chooseRoute,
+  selfApprover,
+} from "../src/gate.ts";
 import { type PrinterState, normalize } from "../src/report.ts";
 import { type Approval, type Job, PrinterStore } from "../src/store.ts";
 
@@ -74,6 +80,10 @@ const job: Job = {
   endNote: "",
   finalPhoto: "",
   timelapse: "",
+  workId: 3,
+  endPercent: null,
+  outcome: "",
+  attempts: 1,
 };
 
 const approval: Approval = {
@@ -119,6 +129,10 @@ const good = (): GateInput => ({
   sendVia: "auto",
   connectReady: false,
   plateConfirm: null,
+  selfApprover: null,
+  filamentConfirm: null,
+  amsChangedMs: null,
+  slicedNozzle: "0.4",
 });
 
 describe("starting a print", () => {
@@ -140,6 +154,28 @@ describe("starting a print", () => {
         g.job.status = "draft";
       },
       /not approved/,
+    ],
+    [
+      "a nozzle changed by hand since the job was sliced",
+      (g) => {
+        g.state!.nozzle.diameter = "0.2";
+      },
+      /sliced for a 0.4 mm nozzle and the printer has a 0.2 mm one fitted/,
+    ],
+    [
+      "a file sliced for a nozzle that was never fitted",
+      (g) => {
+        g.state!.nozzle.diameter = "0.4";
+        g.slicedNozzle = "0.2";
+      },
+      /sliced for a 0.2 mm nozzle and the printer has a 0.4 mm one fitted/,
+    ],
+    [
+      "a print that is not in the shared work log",
+      (g) => {
+        g.job.workId = null;
+      },
+      /not in the shared work log/,
     ],
     [
       "no ask",
@@ -454,6 +490,198 @@ describe("starting a print", () => {
         /independent look at the plate says unsure/,
       );
     });
+  });
+
+  describe("someone the approver lets approve their own prints", () => {
+    const SELF = "+15555550101";
+    // Their own yes to their own print, and their word, five minutes ago, that
+    // the spools the plan uses are the right ones and are loaded.
+    const own = (): GateInput => {
+      const g = good();
+      g.selfApprover = SELF;
+      g.approval!.decidedBy = SELF;
+      g.decision!.by = SELF;
+      g.filamentConfirm = {
+        approval: {
+          ...approval,
+          id: 2,
+          action: "filament",
+          askedMs: now - 400_000,
+          trays: planFingerprint(plan),
+          decidedBy: SELF,
+        },
+        decision: {
+          verdict: "approve",
+          by: SELF,
+          text: "yes all loaded",
+          ms: now - 350_000,
+          guid: "f",
+        },
+      };
+      return g;
+    };
+
+    test("their yes starts their print, once they have confirmed the filament", () => {
+      expect(checkStartGate(own())).toEqual({ ok: true, problems: [], route: "lan" });
+    });
+
+    test("their yes counts for nothing when the approver has not allowed them", () => {
+      const g = own();
+      g.selfApprover = null;
+      expect(checkStartGate(g).problems.join(" | ")).toMatch(/not come from an approver/);
+    });
+
+    test("the approver's own yes needs no filament confirmation", () => {
+      const g = good();
+      g.selfApprover = SELF;
+      expect(checkStartGate(g).ok).toBe(true);
+    });
+
+    const breaks: Array<[string, (g: GateInput) => void, RegExp]> = [
+      [
+        "nobody asked them about the filament",
+        (g) => {
+          g.filamentConfirm = null;
+        },
+        /confirms the filament first/,
+      ],
+      [
+        "they have not answered yet",
+        (g) => {
+          g.filamentConfirm!.decision = null;
+        },
+        /Waiting for them to confirm the filament/,
+      ],
+      [
+        "they said the filament is wrong",
+        (g) => {
+          g.filamentConfirm!.decision!.verdict = "decline";
+        },
+        /filament is not right/,
+      ],
+      [
+        "the confirmation is for another job",
+        (g) => {
+          g.filamentConfirm!.approval.jobId = 99;
+        },
+        /confirms the filament first/,
+      ],
+      [
+        "the confirmation was already spent on an earlier start",
+        (g) => {
+          g.filamentConfirm!.approval.status = "used";
+        },
+        /confirms the filament first/,
+      ],
+      [
+        "a spool was changed after they confirmed",
+        (g) => {
+          const trays = g.state!.ams.trays.map((t) =>
+            t.trayId === 0 ? { ...t, infoIdx: "GFL99" } : t,
+          );
+          g.plan = planFilaments(needs, trays);
+        },
+        /changed since they were asked about the filament/,
+      ],
+      [
+        "the confirmation is half an hour old",
+        (g) => {
+          g.filamentConfirm!.approval.askedMs = now - 33 * 60_000;
+          g.filamentConfirm!.decision!.ms = now - 31 * 60_000;
+        },
+        /more than 30 minutes old/,
+      ],
+      [
+        "a spool was taken out and put back after they confirmed",
+        (g) => {
+          g.amsChangedMs = g.filamentConfirm!.decision!.ms + 1;
+        },
+        /changed or put back in the AMS after they confirmed/,
+      ],
+      [
+        "the answer came before the question",
+        (g) => {
+          g.filamentConfirm!.decision!.ms = g.filamentConfirm!.approval.askedMs - 1;
+        },
+        /before the ask/,
+      ],
+      [
+        "somebody else answered the question",
+        (g) => {
+          g.filamentConfirm!.decision!.by = "+15555550199";
+        },
+        /did not come from the person approving/,
+      ],
+      [
+        "it was asked from another conversation",
+        (g) => {
+          g.filamentConfirm!.approval.sessionKey = "imessage:dm:+15555550199";
+        },
+        /another conversation/,
+      ],
+      [
+        "a yes from a third person",
+        (g) => {
+          g.decision!.by = "+15555550199";
+        },
+        /not come from an approver/,
+      ],
+    ];
+    for (const [name, breakIt, why] of breaks) {
+      test(`refuses: ${name}`, () => {
+        const g = own();
+        breakIt(g);
+        const r = checkStartGate(g);
+        expect(r.ok).toBe(false);
+        expect(r.problems.join(" | ")).toMatch(why);
+      });
+    }
+
+    test("they may confirm the plate from a photo for their own print", () => {
+      const g = own();
+      g.plateLook = { verdict: "UNSURE", frameMs: now - 30_000, note: "too dark" };
+      g.plateConfirm = {
+        approval: {
+          ...approval,
+          id: 3,
+          action: "plate",
+          askedMs: now - 200_000,
+          frameMs: now - 210_000,
+        },
+        decision: { verdict: "approve", by: SELF, text: "clear", ms: now - 100_000, guid: "p" },
+      };
+      expect(checkStartGate(g).ok).toBe(true);
+      g.selfApprover = null;
+      expect(checkStartGate(g).ok).toBe(false);
+    });
+
+    test("only the person whose own DM the job was made in, and only when allowed", () => {
+      const allowed = (h: string) => h === SELF;
+      expect(selfApprover(job, allowed)).toBe(SELF);
+      expect(selfApprover(job, () => false)).toBeNull();
+      // A group has no single sender the tools can tell apart.
+      expect(
+        selfApprover({ ...job, originSession: "imessage:group:any;+;chat5550100" }, allowed),
+      ).toBeNull();
+      // A yes is read from Messages' own database, and a text conversation's replies are not in it.
+      expect(selfApprover({ ...job, originSession: `sms:dm:${SELF}` }, allowed)).toBeNull();
+      // A job in their DM that was filed for a different handle is not theirs.
+      expect(selfApprover({ ...job, requesterHandle: "+15555550199" }, allowed)).toBeNull();
+      expect(selfApprover({ ...job, requesterHandle: "" }, allowed)).toBeNull();
+    });
+  });
+
+  test("a nozzle neither side can name is not a reason to refuse; the same nozzle written two ways is the same", () => {
+    const unknownFile = good();
+    unknownFile.slicedNozzle = "";
+    expect(checkStartGate(unknownFile).ok).toBe(true);
+    const unknownPrinter = good();
+    unknownPrinter.state!.nozzle.diameter = "";
+    expect(checkStartGate(unknownPrinter).ok).toBe(true);
+    const written = good();
+    written.state!.nozzle.diameter = "0.4";
+    written.slicedNozzle = "0.40";
+    expect(checkStartGate(written).ok).toBe(true);
   });
 
   test("without Developer Mode, Bambu Connect carries the print", () => {

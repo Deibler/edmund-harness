@@ -89,9 +89,13 @@ be woken at a percent, a layer, the end (with a photo), a pause, an error, or
 a filament change. `print_slice`, `print_preview`, `print_settings`: slice with
 Bambu Studio's own engine and any setting, with every slicer warning, and look
 at the toolpaths from any side, by layer, with seams, supports and overhangs.
+`print_worklog`: the work log every conversation shares (what each is printing,
+for whom, in which colors, what each loaded spool is for, each AMS change); a
+print is filed in it before any work on it starts.
 `print_job`, `print_request_approval`, `print_start`, `print_control`: the job,
 its filament plan, the approver's yes (read from Messages), the gated start,
-and approved cancel or resume. There is no pause. `makerworld_search`,
+and approved cancel or resume. There is no pause. `print_approvers`: who the
+approver lets approve their own prints, after confirming their filament. `makerworld_search`,
 `makerworld_model`, `makerworld_download`, `makerworld_login`,
 `makerworld_package`: find, show, download, alter and package MakerWorld
 models. Details in integrations/printer/README.md and the `printing` skill.

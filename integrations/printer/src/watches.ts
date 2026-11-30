@@ -22,6 +22,22 @@ import type { Watch } from "./store.ts";
  * for that print, its own end included; unbound ones cover every print. A
  * filament watch waits for the AMS to settle, because a spool swap reads
  * as several changes while the RFID and colour are read.
+ *
+ * An error watch fires on an error that was not there at the last look. The
+ * last look is the previous report, and after a restart there is none: every
+ * error still standing then read as new, so each restart of the daemon during
+ * a print woke that print's conversation about an error it had been told of
+ * (three restarts in one morning, three wake-ups). So the watch remembers
+ * what it last saw (`baseline`, kept current by the runtime), and the first
+ * look after a restart compares with that.
+ *
+ * The watches a start sets for its own print (`auto`) leave the end of that
+ * print alone. The runtime reports the end of a print it follows itself,
+ * once, after the printer has said why it ended (ends.ts); the three watches
+ * that used to fire on a stop said three different things, one of them that
+ * the print was done. So an automatic state watch speaks only of pauses and
+ * resumes, an automatic error watch only while the print is running, and an
+ * automatic finish watch (older starts still have one) never.
  */
 
 export type EvalContext = {
@@ -48,11 +64,14 @@ export function evaluateWatch(
       if (!isActive(cur) || !samePrint || w.threshold === null || cur.percent === null) return null;
       return cur.percent >= w.threshold ? `the print reached ${cur.percent}%` : null;
     case "layer":
+      // A print that is getting ready still shows the last print's layer count.
+      if (cur.gcodeState !== "RUNNING") return null;
       if (!isActive(cur) || !samePrint || w.threshold === null || cur.layer === null) return null;
       return cur.layer >= w.threshold
         ? `the print reached layer ${cur.layer} of ${cur.totalLayers ?? "?"}`
         : null;
     case "finish":
+      if (w.auto) return null;
       if (!prev || !isActive(prev) || !ENDED.includes(cur.gcodeState)) return null;
       if (w.printKey && w.printKey !== ctx.printKey) return null;
       return cur.gcodeState === "FINISH"
@@ -60,9 +79,11 @@ export function evaluateWatch(
         : "the print stopped before finishing";
     case "state":
       if (!prev || prev.gcodeState === cur.gcodeState) return null;
+      if (w.auto && prev.gcodeState !== "PAUSE" && cur.gcodeState !== "PAUSE") return null;
       return `the printer went from ${prev.stateLabel} to ${cur.stateLabel}`;
     case "error": {
-      const fresh = newErrors(prev, cur, ctx.db);
+      if (w.auto && !isActive(cur)) return null;
+      const fresh = newErrors(prev ? errorKeys(prev) : w.baseline, cur, ctx.db);
       return fresh.length ? `the printer reported: ${fresh.map(describeError).join("; ")}` : null;
     }
     case "filament": {
@@ -89,12 +110,21 @@ export function describeTrays(st: PrinterState, ids?: number[]): string {
     .join(", ");
 }
 
-/** HMS entries and print errors in `cur` that were not in `prev`. */
-function newErrors(prev: PrinterState | null, cur: PrinterState, db: ErrorDb): DecodedError[] {
-  const key = (h: { attr: number; code: number }) => `${h.attr}:${h.code}`;
-  const had = new Set((prev?.hms ?? []).map(key));
-  const out = cur.hms.filter((h) => !had.has(key(h))).map((h) => decodeHms(h, db));
-  if (cur.printError && cur.printError !== (prev?.printError ?? 0)) {
+const hmsKey = (h: { attr: number; code: number }) => `${h.attr}:${h.code}`;
+const printErrorKey = (code: number) => `e:${code}`;
+
+/** The errors standing on the printer, as an error watch remembers them between looks. */
+export function errorKeys(st: PrinterState): string {
+  return [...st.hms.map(hmsKey), ...(st.printError ? [printErrorKey(st.printError)] : [])]
+    .sort()
+    .join("|");
+}
+
+/** HMS entries and print errors in `cur` that were not among those seen at the last look. */
+function newErrors(seenBefore: string, cur: PrinterState, db: ErrorDb): DecodedError[] {
+  const had = new Set(seenBefore.split("|").filter(Boolean));
+  const out = cur.hms.filter((h) => !had.has(hmsKey(h))).map((h) => decodeHms(h, db));
+  if (cur.printError && !had.has(printErrorKey(cur.printError))) {
     const e = decodeDeviceError(cur.printError, db);
     if (e) out.push(e);
   }

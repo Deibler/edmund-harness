@@ -177,7 +177,12 @@ export async function runModel(
   // A chat the security watch paused starts no turn until the operator
   // answers the alert (OK or UNDO) or runs `edmund watch resume`. Worded so
   // that no caller reads it as an outage to alert on or a failure to retry.
-  const paused = pausedReason(config.paths.data_dir, rawInput.sessionKey);
+  // Only a watch that enforces pauses anything: in any other mode a pause
+  // still on file was left by an earlier one, and holds nobody.
+  const paused =
+    config.watch?.mode === "enforce"
+      ? pausedReason(config.paths.data_dir, rawInput.sessionKey)
+      : null;
   if (paused) {
     log.warn("model", "turn not started: chat paused by the security watch", {
       session: rawInput.sessionKey,

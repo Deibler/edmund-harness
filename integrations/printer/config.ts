@@ -51,6 +51,11 @@ export const Schema = z
     approval_ttl_hours: z.number().positive().default(12),
     /** Progress wake-ups set automatically on every print Edmund starts, in percent. */
     auto_progress: z.array(z.number().int().min(1).max(99)).default([25, 50, 75]),
+    /**
+     * Wake the print's conversation with a photo once the first layer is
+     * down, to look for a bad one while it is still cheap to stop.
+     */
+    first_layer_check: z.boolean().default(true),
     /** Camera frames per second while someone is watching. */
     camera_fps: z.number().positive().max(5).default(1),
     /**

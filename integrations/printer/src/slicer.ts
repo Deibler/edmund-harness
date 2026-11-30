@@ -13,6 +13,9 @@ import { tmpdir } from "node:os";
 import { basename, extname, join, resolve } from "node:path";
 import { MAX_TRIANGLES, type MeshReport, countTriangles, printableMeshes } from "./mesh.ts";
 import {
+  DETAIL_KEYS,
+  DETAIL_LAYER_SECONDS,
+  type Finish,
   type Profile,
   applyOverrides,
   filamentProfileName,
@@ -51,6 +54,8 @@ export type SliceRequest = {
   filaments: FilamentChoice[];
   plate: keyof typeof BED_TYPES;
   quality?: string;
+  /** How much care the walls get (profiles.ts). Default fast: the Standard preset. */
+  finish?: Finish;
   nozzle?: string;
   settings?: Record<string, string | number | boolean>;
   copies?: number;
@@ -89,6 +94,9 @@ export type SliceResult = {
   plate: PlateInfo | null;
   bedType: string;
   process: string;
+  /** The finish it was sliced with, and the nozzle it was sliced for. */
+  finish?: Finish;
+  nozzle?: string;
   filamentProfiles: string[];
   ignored: string[];
   log: string;
@@ -409,7 +417,12 @@ export async function slice(req: SliceRequest): Promise<SliceResult> {
   const dir = profilesDir(req.slicerPath);
   const nozzle = req.nozzle || "0.4";
   const machine = machineName(nozzle);
-  const procName = processName(req.quality ?? "standard", nozzle);
+  const finish: Finish = req.finish ?? "fast";
+  const procName = processName(req.quality ?? "standard", nozzle, finish);
+  if (!procName)
+    throw new Error(
+      `there is no ${finish} finish at the ${req.quality} layer height: Bambu ships no High Quality preset for it. Use quality "standard" or finer, or finish "fast".`,
+    );
   const machineProfile = resolveProfile(dir, "machine", machine);
   let processProfile = resolveProfile(dir, "process", procName);
   const filamentNames = req.filaments.map((f) =>
@@ -421,7 +434,21 @@ export async function slice(req: SliceRequest): Promise<SliceResult> {
   // that does. A key in neither (profiles store only what differs from the
   // app's defaults, so brim_type and many others are absent) still goes to
   // the process; whether it took is read back from the G-code afterwards.
-  const overrides = req.settings ?? {};
+  // What the finish adds comes first, so anything asked for by name wins over it.
+  const overrides: Record<string, string | number | boolean> = {
+    ...(finish === "detail" ? DETAIL_KEYS : {}),
+    ...(req.settings ?? {}),
+  };
+  if (finish === "detail" && req.settings?.slow_down_layer_time === undefined) {
+    // Raised, never lowered: PETG profiles already hold a layer for 10 to 12 s.
+    filamentProfiles = filamentProfiles.map((f) => {
+      const cur = f.slow_down_layer_time;
+      const seconds = Number(Array.isArray(cur) ? cur[0] : cur);
+      if (!Number.isFinite(seconds) || seconds >= DETAIL_LAYER_SECONDS) return f;
+      const v = String(DETAIL_LAYER_SECONDS);
+      return { ...f, slow_down_layer_time: Array.isArray(cur) ? cur.map(() => v) : v };
+    });
+  }
   const forProcess: Record<string, string | number | boolean> = {};
   const forFilament: Record<string, string | number | boolean> = {};
   for (const [k, v] of Object.entries(overrides)) {
@@ -548,6 +575,8 @@ export async function slice(req: SliceRequest): Promise<SliceResult> {
       plate,
       bedType: bed.studio,
       process: procName,
+      finish,
+      nozzle,
       filamentProfiles: filamentNames,
       ignored,
       log: logPath,

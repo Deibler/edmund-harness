@@ -11,7 +11,7 @@ import { type InlineImage, prepareInlineImages } from "../model/inline-images.ts
 import {
   ensureMcpConfig,
   envelopeNeedsBrowser,
-  pickMcpConfig,
+  sessionMcpConfig,
   toolEnv,
 } from "../model/mcp-config.ts";
 import { personaFingerprint } from "../model/persona.ts";
@@ -225,10 +225,11 @@ export async function runCodex(
   const needsBrowser = !isGuest && (input.browserHint ?? envelopeNeedsBrowser(input.envelope));
   const mcpConfig = isGuest
     ? '{"mcpServers":{}}'
-    : pickMcpConfig(configs, {
+    : sessionMcpConfig(config, configs, {
         tier: tierForSessionKey(config, input.sessionKey),
         browser: needsBrowser,
-      });
+        sessionKey: input.sessionKey,
+      }).path;
   const profile = modelProfileForSession(input.sessionKey, config);
   // Effort is resolved per BACKEND, not per session. modelProfileForSession
   // answers with `[claude] effort`, which is tuned for Opus; a reasoning model

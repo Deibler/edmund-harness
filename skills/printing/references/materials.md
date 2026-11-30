@@ -1,44 +1,63 @@
 # Materials
 
-The slicer picks temperatures from Bambu's profile for each filament (by the
-spool's RFID id, else the generic profile for the material). Override only
-with a reason.
+Summary: what each filament's installed profile sets (temperatures, flow limit), what each material is good and bad at, plates, and colour.
 
-| Material | Nozzle | Bed (textured PEI) | Good for | Watch out for |
+The slicer picks the profile from the spool's RFID id, else the Generic profile for the material.
+Override only with a reason. Tags are explained in `settings.md`.
+
+## What the installed profiles set (P2S, 0.4 nozzle)
+
+| Filament | Nozzle | Bed, textured PEI | Flow limit | Notes |
 |---|---|---|---|---|
-| **PLA** (Basic, Matte) | 210-230 C | 55-65 C | Almost everything decorative; stiff, crisp detail, easy | Softens at ~55 C: no car dashboards, no dishwasher, no hot drinks |
-| **PLA Silk / Galaxy / Marble** | 210-230 C | 55-65 C | Looks | Weaker layer bonding; silk shows every flaw |
-| **PLA-CF** | 220-240 C | 55-65 C | Stiff matte parts | Abrasive (fine on this hardened nozzle), brittle |
-| **PETG** (Basic, HF) | 240-260 C | 70 C | Functional parts, outdoors (some UV), food-adjacent, water | Strings; sticks too well to smooth PEI (use glue stick as a release layer there); first layer is the usual failure on the P2S: clean plate, slower first layer |
-| **TPU** (85A-95A) | 220-240 C | 35-45 C | Flexible: bumpers, gaskets, phone cases, feet | Feed from the external spool for anything softer than 95A; slow (outer walls 20-40 mm/s); no retraction-heavy designs |
-| **ABS / ASA** | 260-280 C | 90-100 C | Heat and UV (ASA outdoors), tough | Warps without a hot chamber; on this passively heated P2S keep parts small, add brim, close the door, preheat; fumes: ventilate |
-| **PC, PA (nylon), PA-CF** | 270-300 C | 100-110 C | Engineering | Must be bone dry (the AMS 2 Pro tops out at 65 C, not enough); warps; not a beginner job |
-| **PVA / BVOH** | per profile | per profile | Dissolvable support for PLA | Absorbs water in minutes; keep sealed |
+| Bambu PLA Basic | 220 C | 55 C | 21 mm³/s | |
+| Bambu PLA Matte | 220 C | 55 C | 22 mm³/s | |
+| Bambu PLA Silk, Silk+ | 230 C | 55 C | 12 mm³/s | Slower than Basic |
+| Generic PLA (no tag) | 220 C | 55 C | 12 mm³/s | Outer walls top out at 159 mm/s (sliced here) |
+| Bambu PLA-CF | 230 C | 55 C | 15 mm³/s | No 0.2 nozzle profile |
+| Bambu PETG HF | 245 C | 70 C | 21 mm³/s | Fan 30 to 60% |
+| Bambu PETG Basic | 250 C | 70 C | 15 mm³/s | |
+| Generic PETG | 255 C | 70 C | 12 mm³/s | |
+| Bambu TPU 95A | 230 C | 35 C | 3.6 mm³/s | Very slow by design |
+| Bambu TPU for AMS | 230 C | 35 C | 18 mm³/s | |
+| Bambu ABS | 270 C | 90 C | 16 mm³/s | |
+| Bambu ASA | 270 C | 100 C | 18 mm³/s | |
+| Generic PC | 280 C | 100 C | 16 mm³/s | |
+| Generic PA (nylon) | 260 C | 100 C | 12 mm³/s | |
+| Bambu Support for PLA | 220 C | 55 C | 12 mm³/s | For support interfaces: `supports.md` |
+
+Installed preset. The flow limit caps real speed: 12 mm³/s came out as 159 mm/s for a 0.42 mm wide, 0.2 mm tall line (sliced here).
+
+## What each is for
+
+User reports and general practice, not measured here.
+
+| Material | Good for | Watch out for |
+|---|---|---|
+| **PLA** (Basic, Matte) | Almost everything decorative. Stiff, crisp detail, easy | Softens near 55 C: no car dashboards, no dishwasher, no hot drinks |
+| **PLA Silk, Galaxy, Marble** | Looks | Weaker between layers. Silk shows every flaw |
+| **PLA-CF** | Stiff matte parts | Abrasive (fine on this hardened nozzle), brittle |
+| **PETG** | Functional parts, outdoors, water | Strings when wet. Sticks too well to smooth PEI: use glue stick there |
+| **TPU** (85A to 95A) | Flexible: bumpers, gaskets, feet | Feed anything softer than 95A from the external spool. Slow |
+| **ABS, ASA** | Heat and sun (ASA outdoors), tough | Warps without a hot chamber. This chamber is not heated: keep parts small, add brim, close the door. Fumes: ventilate |
+| **PC, PA, PA-CF** | Engineering | Must be very dry. The AMS dryer is not hot enough for them (`calibration.md`). Warps |
+| **PVA, BVOH** | Dissolvable support | Soaks up water in minutes. Keep sealed |
 
 ## Plates
 
-- **Textured PEI** (default here): PLA, PETG, TPU, ABS/ASA stick; parts pop
-  off when cool; bottom shows the texture. Clean with dish soap and hot
-  water, not just alcohol; never touch the surface.
-- **Smooth PEI**: glossy bottom; PETG can bond too hard (use glue stick).
-- **Cool Plate SuperTack**: PLA at low bed temps, very grippy; not for PETG.
-- If the slice's plate and the plate on the bed differ, the first layer
-  height and bed temperature are wrong. Ask what is on the bed when unsure;
-  the printer's plate marker check also warns.
+- **Textured PEI** (the default here): PLA, PETG, TPU, ABS and ASA stick. Parts release when cool. The bottom takes the texture. Wash with dish soap and water, no acetone (Bambu wiki, "Bambu Lab Textured PEI Plate Cleaning Guide").
+- **Smooth PEI**: glossy bottom. PETG can bond too hard: glue stick as a release layer (user reports).
+- **Cool Plate SuperTack**: PLA at a 40 C bed (sliced here). Not for PETG (user reports).
+- If the plate in the slice is not the plate on the bed, the bed temperature and first layer are wrong. Ask when unsure. The printer's plate check also warns. See `first-layer.md`.
 
 ## Moisture
 
-Wet filament pops, strings, and prints weak and fuzzy. PETG, TPU, nylon, PC
-and PVA are the thirsty ones. AMS humidity shows in `printer_status`; above
-~40% for PETG/TPU, suggest drying. The AMS 2 Pro can dry PLA/PETG/TPU at up
-to 65 C (spec); a spool must not be threaded through the feeder while it
-dries at high temperature. Drying is started from the printer or Bambu
-Handy, not by Edmund.
+Wet filament pops, strings and prints weak. PETG, TPU, nylon, PC and PVA take up water fastest (user reports).
+Drying temperatures, what the AMS 2 Pro can reach, and the signs of wet filament are in `calibration.md`.
+Drying is started at the printer or in Bambu Handy, not by Edmund.
 
-## Color
+## Colour
 
-- Bambu spools report their exact color by RFID; third-party spools carry
-  whatever color was set by hand on the AMS, which may be rough.
-- Silk and matte of the "same" color look different; say so before
-  substituting.
-- White and yellow need more walls / top layers to hide infill.
+- Bambu spools report their exact colour by RFID. Other spools carry whatever colour was set by hand on the AMS.
+- Silk and matte of the "same" colour look different. Say so before substituting.
+- White and yellow need more walls and top layers to hide infill (user reports).
+- Going from a dark colour to a light one purges up to 3.5 times as much as the reverse (sliced here, `multicolor.md`).

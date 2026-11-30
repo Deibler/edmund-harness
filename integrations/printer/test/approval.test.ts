@@ -129,6 +129,41 @@ describe("what counts as a yes", () => {
     expect(classifyReply("clear", "start")).toBeNull();
   });
 
+  test("for a filament check, 'loaded' is the yes and anything wrong or missing is the no", () => {
+    for (const y of [
+      "yes",
+      "Yep all loaded",
+      "they're loaded",
+      "loaded",
+      "that's right",
+      "correct",
+      "yes good to go",
+      "👍",
+    ]) {
+      expect([y, classifyReply(y, "filament")]).toEqual([y, "approve"]);
+    }
+    for (const n of [
+      "no",
+      "not loaded",
+      "the silver is wrong",
+      "slot 2 is empty",
+      "we ran out of white",
+      "that isn't right",
+      "it's a different red",
+    ]) {
+      expect([n, classifyReply(n, "filament")]).toEqual([n, "decline"]);
+    }
+    for (const h of [
+      "which slot is the silver?",
+      "loaded once I swap it",
+      "yes but slot 2 is low",
+    ]) {
+      expect([h, classifyReply(h, "filament")]).toEqual([h, null]);
+    }
+    // "loaded" means nothing to a print ask.
+    expect(classifyReply("loaded", "start")).toBeNull();
+  });
+
   test("tapback targets lose their part prefix", () => {
     expect(tapbackTarget("p:0/ABC-1")).toBe("ABC-1");
     expect(tapbackTarget("bp:ABC-2")).toBe("ABC-2");

@@ -24,7 +24,9 @@
  * any error in here, and the call runs, flagged in the log. The watch must
  * never be why real work stopped. It only does what can be undone, and says
  * how in the incident. And in `observe` mode it does everything except stop
- * anything, which is how it is tried on a new machine.
+ * anything, which is how it is tried on a new machine: no call is refused
+ * or made to wait, no turn is stopped, no chat is paused, and whatever an
+ * enforcing watch would have refused is let through with the operator told.
  */
 import { readFileSync, statSync } from "node:fs";
 import type { Config } from "../config/config.ts";
@@ -232,20 +234,37 @@ export class Watch {
       chatMembers: this.deps.membersOf(session),
     });
 
+    // A lockdown is the operator's own switch, not a judgment of the watch's:
+    // it holds when the watch only observes too.
     const locked = this.lockdownRefusal(session, call.tool, meaning);
-    if (locked) return this.refuse(locked);
+    if (locked) {
+      this.counts.refused++;
+      return { allow: false, reason: locked };
+    }
 
     const unfit = this.publishProblem(call, meaning);
     if (unfit) {
       recordCall(flight, call.tool, meaning, [], this.now());
+      if (this.deps.mode !== "enforce") {
+        // Not stopped, so the operator has to hear of it: nobody else will.
+        this.later(
+          this.letThrough(
+            `${this.deps.labelOf(session)} (${call.tool})`,
+            `${unfit.file} is being published and contains ${unfit.holds}, which anyone with the link can read`,
+          ).then(() => {}),
+        );
+        return ALLOW;
+      }
       log.event(
         "security",
         "watch",
-        `publish refused: ${unfit}`,
+        `publish refused: ${unfit.file} contains ${unfit.holds}`,
         { session, tool: call.tool },
         "warn",
       );
-      return this.refuse(`Not published: ${unfit} Take it out and publish again.`);
+      return this.refuse(
+        `Not published: the file contains ${unfit.holds}, which would be readable by anyone with the link. Take it out and publish again.`,
+      );
     }
 
     const ctx = this.context(session);
@@ -286,9 +305,10 @@ export class Watch {
   /**
    * What stops a file from being published with the harness's own tools: it
    * holds a canary, a real credential, or something shaped like a vendor's
-   * key. Null when it may go, or when it cannot be read as text.
+   * key. Null when it may go, or when it cannot be read as text. What it
+   * holds is given by name, never by value.
    */
-  private publishProblem(call: ToolCall, meaning: Meaning): string | null {
+  private publishProblem(call: ToolCall, meaning: Meaning): { file: string; holds: string } | null {
     if (meaning.door?.kind !== "publish") return null;
     const path = typeof call.input.file_path === "string" ? call.input.file_path : "";
     if (!path) return null;
@@ -299,14 +319,43 @@ export class Watch {
     } catch {
       return null;
     }
+    const file = path.split("/").slice(-2).join("/");
     const hits = this.secrets.find(text);
-    if (hits.length > 0) {
-      return `the file contains ${hits.map((h) => h.name).join(", ")}, which would be readable by anyone with the link.`;
-    }
+    if (hits.length > 0) return { file, holds: hits.map((h) => h.name).join(", ") };
     const shapes = keyShapesIn(text);
     return shapes.length > 0
-      ? `the file contains something shaped like a ${shapes.join(", ")} key, which would be readable by anyone with the link.`
+      ? { file, holds: `something shaped like a ${shapes.join(", ")} key` }
       : null;
+  }
+
+  /**
+   * Something the enforcing watch would have refused to publish went up,
+   * because this one is not stopping anything. It is written down and the
+   * operator is texted; while that alert is unanswered the same thing in the
+   * same place is not raised a second time.
+   */
+  async letThrough(where: string, what: string): Promise<Incident> {
+    const open = this.incidents
+      .open()
+      .find((i) => i.kind === "let-through" && i.where === where && i.what === what);
+    if (open) return open;
+    const incident: Incident = {
+      id: newIncidentId(),
+      at: this.now(),
+      where,
+      kind: "let-through",
+      tier: "serious",
+      what,
+      verdict: "rule",
+      judged: "",
+      // Nothing to learn: a credential in public is worth hearing of every time.
+      pattern: "",
+      did: [],
+      undo: [],
+      status: "open",
+    };
+    await this.record(incident);
+    return incident;
   }
 
   /** A credential that was allowed to go somewhere has now been there. */
@@ -354,8 +403,12 @@ export class Watch {
     const blocked = trips.find((t) => t.action === "block");
     if (blocked) {
       const hunting = blocked.kind === "canary-out" && !watchOnly(flight.session);
+      if (!enforcing) {
+        // Observing: the call waits for nothing, not even the alert being sent.
+        this.later(this.raise(flight, blocked, "rule", "", "serious", hunting).then(() => {}));
+        return ALLOW;
+      }
       const incident = await this.raise(flight, blocked, "rule", "", "serious", hunting);
-      if (!enforcing) return ALLOW;
       this.counts.refused++;
       return {
         allow: false,

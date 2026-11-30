@@ -3,7 +3,8 @@
 Edmund's hands and eyes on a Bambu Lab printer (built and verified against a
 P2S with an AMS 2 Pro, firmware 01.03). Every conversation can read the
 printer, slice and preview, find models on MakerWorld, and ask for a print.
-A print starts only after the approver says yes in Messages.
+A print starts only after the approver says yes in Messages, or, for someone
+the approver has allowed, after their own yes and their word on the filament.
 
 ## What it does
 
@@ -13,19 +14,50 @@ A print starts only after the approver says yes in Messages.
   camera, timelapses, the model files on the printer.
 - **Wake-ups**: at a percent or layer, at the end (with a photo), on a pause
   or state change, on a new error, or when the AMS filament changes. Every
-  print Edmund starts gets progress, finish, error and pause wake-ups for the
-  conversation that asked.
+  print Edmund follows gets a look at its first layer (with a photo),
+  progress, errors and pauses for the conversation it belongs to, and one
+  report of its end, however it ends.
+- **People use the printer too, and say nothing about it.** A print stopped
+  at the printer is recorded as that, with how far it had got, and not as a
+  failure. One a person starts again at the printer is picked up, with its
+  wake-ups, and its conversation is told. A print nobody asked Edmund for is
+  written down and shown in the work log, and wakes nobody. Spool changes
+  are recorded as they happen, a spool taken out and put back unchanged
+  included.
 - **Slice with Bambu Studio's engine**, headless, with any setting, for one
   model, a multi-part multi-color assembly, or a MakerWorld project; scale,
-  rotate, recolor, pick a plate. Every slicer warning and error (overhangs
+  rotate, recolor, pick a plate. The layer height and the finish are chosen
+  separately: fast (Bambu's Standard presets), display (its High Quality
+  presets at the same layer height) or detail (display with Arachne walls
+  and slowed small loops). The finish has no default, because with one, 82
+  of the first 91 jobs went out at the fastest preset whatever they were. A
+  slice can also be made for a nozzle that is not fitted, to see what a swap
+  would cost before asking a person for it. Every slicer warning and error (overhangs
   that need support, floating parts, collisions) comes back in the app's
   words, and every requested setting is checked against the G-code's own
   config block, so nothing is silently ignored.
+- **Check the model itself on every slice** (`src/designcheck.ts`): the
+  shared CAD environment's `cad-check` measures the sliced file as it will
+  print (closed, standing on the plate, walls, overhangs, bridges, fine
+  detail, colors that overlap, color changes by layer) and marks what it
+  flags in a picture. The slicer reports none of these; a coupon with
+  strokes down to 0.18 mm slices with "warnings: none". It never blocks a
+  slice: when it is not installed, silent or slow, the slice says the model
+  was not measured.
 - **Preview** the toolpaths from any side, by feature or filament, one layer
   at a time, with seams in red, supports or overhangs picked out, plus an
   analysis (layers, seams aligned or scattered, supports, bridges, filament
   changes, time by feature). A small software renderer draws them, so it
   works with the screen locked.
+- **One work log for every conversation**: before any work on a print starts
+  its conversation files what it is, who it is for and the colors it will
+  use. Every conversation reads the whole log: each piece of work and where
+  it stands, the filament it needs and whether that is loaded, what each
+  loaded spool is for, and each change in the AMS with its time. A
+  conversation writes those three things once; the rest is derived (where an
+  entry stands from its jobs, a sliced print's colors from its file, what is
+  loaded from the printer), and an entry nobody works on lapses after two
+  days, so nothing has to be kept up for it to stay true.
 - **Jobs and approval**: a sliced file becomes a job; the requester's design
   OK is recorded; the filament plan says which slot each color comes from
   and exactly what to load or swap; the ask goes to the approver (in the
@@ -112,6 +144,61 @@ A print starts only after the approver says yes in Messages.
   it.
 - A yes is spent once (a failed start gives it back), and two starts of the
   same job cannot both win.
+- **Approving your own prints.** The approver can let a person approve the
+  prints they ask for in their own DM (`print_approvers`, in the approver's
+  DM: the tool sends the approver the question and only their yes in chat.db
+  turns it on; revoking is immediate). For such a job that person's yes
+  counts as the approver's does, and the gate then also wants their yes,
+  under 30 minutes old, to a question naming each spool and its slot: the
+  AMS reports what it was told, and a spool set by hand is whatever the
+  person who set it said. That confirmation is void the moment the plan or
+  any tray it uses changes. They may also confirm the plate from a photo for
+  their own print. Never in a group, where the tools cannot tell members
+  apart, and never for a cancel or a resume.
+- **Filed first.** A job that is not in the work log does not start, and the
+  tools refuse to slice for print or to create a job before the entry exists.
+- **An end nobody saw.** A print's end is seen as a step between two status
+  reports, and a restart across that step used to leave the job "printing"
+  for ever, to be mistaken for the next print that ended. Every few seconds
+  a job marked printing that the printer is no longer running is closed from
+  what the printer says now, or as "ended" when it has moved on, and its
+  conversation is told, unless it is found days late.
+- **How a print ended** (`src/ends.ts`). The printer says FAILED for a stop
+  by a person and for its own fault alike, and names the cause afterwards
+  (measured: "The task was canceled" 3 to 28 seconds later; the eleven
+  prints first recorded as failed were all stops). So a stop is recorded at
+  once and named when the cause arrives, within a minute: stopped at the
+  printer by a person, Edmund's own approved cancel, a fault in Bambu's
+  words, or no reason given. The conversation gets one message, after that.
+  The three wake-ups a start used to set all fired on a stop, one of them
+  saying the print was done. An end that was seen and not yet told when the
+  daemon stopped is told by the next one.
+- **Whose print is it** (`identifyPrint`). A print that begins is Edmund's
+  own (he marks the job before he sends it), or a job that ended short
+  within two days and that a person started again at the printer under the
+  same name (picked up, attempt counted, no approval asked of anyone), or a
+  person's own (logged after 30 seconds, never attributed to a job). A
+  finished job printed again from the printer's history is a person's own
+  print, not a retry.
+- **A nozzle is changed by hand too.** A sliced file says which nozzle it is
+  for; a job sliced for another nozzle than the one fitted does not start.
+- **Settings that mislead are caught before the slice** (`src/setting-rules.ts`).
+  `flush_into_objects` for a whole print turns a two colour part into one
+  colour with no warning, so it is refused. A scarf seam asked for without
+  its companion key is written into the file and changes nothing, so the key
+  is added. And when a design assigns a filament that the slice prints
+  nothing with, the result says so.
+- **Photos seconds apart share the light** (`snapshot`). Edmund's look at the
+  plate and the independent check follow each other within seconds. Each
+  used to switch the chamber light on and off around its own frame, reading
+  the light's state from a report that trails a command, so the second photo
+  was taken in the dark whenever there was no daylight (measured on two
+  frames 3 s apart: brightness 116, then 21). That is why 32 of 80 plate
+  checks were unsure. A light switched on for a photo is now held for the
+  next one and switched off once.
+- **A filament confirmation does not outlive a spool change.** Any change in
+  the AMS after someone confirmed their filament voids it, the same
+  settings re-loaded included: a spool set by hand is whatever was put in.
 
 ## How it fits together
 
@@ -140,8 +227,10 @@ port; its accessibility tree carries every label and the DOM classes
 
 ## Data
 
-- `data/printer/printer.db`: jobs, approvals, watches, events.
-- `data/printer/jobs/<id>/`: plate render, final photo, timelapse.
+- `data/printer/printer.db`: jobs, approvals, watches, events (among them
+  each AMS change), the work log, and who approves their own prints.
+- `data/printer/jobs/<id>/`: plate render, first-layer photo, final photo
+  or the photo taken when it stopped, timelapse.
 - `data/printer/frames/`: camera frames (kept a day).
 - `data/printer/live/`: the stream's HLS segments, while someone watches.
 - `data/printer/live-tokens.json`: the pages the camera host may stream to.
@@ -156,6 +245,11 @@ port; its accessibility tree carries every label and the DOM classes
 
 `bun test ./integrations/printer/test`: protocol framing, state parsing,
 error decoding, color and filament planning, approvals against a temporary
-chat.db, every start-gate condition, watches, G-code analysis and rendering,
+chat.db, every start-gate condition (self-approval and its filament check
+included), the work log and what is derived for it, how a print ends and
+what a person at the printer does to it (played to the runtime as the
+reports a printer sends), the chamber light across photos, the finishes
+(sliced for real where Bambu Studio is installed), every setting key the
+skill teaches against the table of keys the slicer accepts, watches, G-code analysis and rendering,
 slicer log and config parsing, the page, the store's races, structural
 guards, and the runtime's HTTP surface.

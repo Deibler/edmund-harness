@@ -265,7 +265,7 @@ nobody placed, and on a new import cycle between files.
 | What a turn recalls | `memory` |
 | What a turn reads and schedules | `cron`, `persona`, `research`, `skills` |
 | The model runtime | `model` (with `claude`, `codex`), `alerts`, `gating` |
-| Transports and registries | `imessage`, `sms`, `grok`, `integrations`, `guests`, `security`, `announce`, `triggers` |
+| Transports and registries | `imessage`, `sms`, `grok`, `integrations`, `guests`, `security`, `announce`, `triggers`, `connections` |
 | State and local services | `sessions`, `spend`, `media`, `voice`, `web`, `refresh`, `concierge`, `shelf` |
 | Foundation | `util`, `db`, `config`, `tools`, `jev`, `portal` |
 

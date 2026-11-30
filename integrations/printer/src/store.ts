@@ -20,7 +20,12 @@ export type JobStatus =
   | "printing"
   | "finished"
   | "failed"
-  | "cancelled";
+  | "cancelled"
+  /** Over, but nobody saw how: Edmund was not running when it ended and the printer has moved on. */
+  | "ended";
+
+/** A job in one of these is over, however it ended. */
+export const OVER: JobStatus[] = ["finished", "failed", "cancelled", "declined", "ended"];
 
 export type Job = {
   id: number;
@@ -53,14 +58,24 @@ export type Job = {
   endNote: string;
   finalPhoto: string;
   timelapse: string;
+  /** The entry in the shared work log this print is filed under. Null only for jobs older than the log. */
+  workId: number | null;
+  /** How far the print had got when it ended short of the end, in percent. Null when it finished or nobody saw. */
+  endPercent: number | null;
+  /** How it came out, in Edmund's or the person's words, recorded after it was looked at. */
+  outcome: string;
+  /** How many times this job's print has been started: once by Edmund, then once for each restart at the printer. */
+  attempts: number;
 };
 
 /**
- * What the approver is asked: to start a print, cancel or resume one, or
- * (when Edmund's plate check is unsure) to confirm from a photo that the
- * plate is clear.
+ * What someone is asked: to start a print, cancel or resume one, (when
+ * Edmund's plate check is unsure) to confirm from a photo that the plate is
+ * clear, (from a person who approves their own prints) to confirm that the
+ * spools the print will use are the right ones and are loaded, or (from an
+ * approver) to let a person approve their own prints from then on.
  */
-export type ApprovalAction = "start" | "cancel" | "resume" | "plate";
+export type ApprovalAction = "start" | "cancel" | "resume" | "plate" | "filament" | "grant";
 type ApprovalStatus = "pending" | "approved" | "declined" | "used" | "expired";
 
 export type Approval = {
@@ -83,6 +98,45 @@ export type Approval = {
   target: string;
   /** For a plate confirmation: the capture time (frame id) of the photo the approver was shown. */
   frameMs: number | null;
+};
+
+/** A filament a piece of work means to use, as filed: material and "#RRGGBB". */
+export type WorkFilament = { type: string; color: string };
+
+/**
+ * One entry in the shared work log: what a conversation is making, for whom,
+ * and in which colors. Filed before any work on the print starts, and read
+ * by every conversation, which is how each of them knows what the printer
+ * and the AMS are being used for. See worklog.ts.
+ */
+export type Work = {
+  id: number;
+  sessionKey: string;
+  title: string;
+  /** Who it is for, by name. */
+  who: string;
+  /** What the print is, in a sentence or two, for someone who has not seen the conversation. */
+  summary: string;
+  /** The colors it means to use, as filed. Once it has sliced jobs, theirs are what counts. */
+  filaments: WorkFilament[];
+  /** Set when its conversation gave it up. */
+  closedMs: number | null;
+  closeNote: string;
+  createdMs: number;
+  touchedMs: number;
+};
+
+/** Someone the approver lets approve their own prints, from their own conversation. */
+export type SelfApprover = {
+  handle: string;
+  name: string;
+  askedMs: number;
+  /** The ask the approver answered, when it was granted in conversation. */
+  askId: number | null;
+  /** Null until an approver's yes is found. */
+  grantedMs: number | null;
+  grantedBy: string;
+  revokedMs: number | null;
 };
 
 export type WatchKind = "progress" | "layer" | "finish" | "state" | "error" | "filament";
@@ -179,6 +233,27 @@ CREATE TABLE IF NOT EXISTS events (
   kind TEXT NOT NULL,
   detail TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS work (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_key TEXT NOT NULL,
+  title TEXT NOT NULL,
+  who TEXT NOT NULL DEFAULT '',
+  summary TEXT NOT NULL DEFAULT '',
+  filaments TEXT NOT NULL DEFAULT '[]',
+  closed_ms INTEGER,
+  close_note TEXT NOT NULL DEFAULT '',
+  created_ms INTEGER NOT NULL,
+  touched_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS self_approvers (
+  handle TEXT PRIMARY KEY,
+  name TEXT NOT NULL DEFAULT '',
+  asked_ms INTEGER NOT NULL,
+  ask_id INTEGER,
+  granted_ms INTEGER,
+  granted_by TEXT NOT NULL DEFAULT '',
+  revoked_ms INTEGER
+);
 CREATE INDEX IF NOT EXISTS approvals_pending ON approvals(status);
 CREATE INDEX IF NOT EXISTS watches_active ON watches(active);
 `;
@@ -223,6 +298,37 @@ function toJob(r: Row): Job {
     endNote: String(r.end_note),
     finalPhoto: String(r.final_photo),
     timelapse: String(r.timelapse),
+    workId: r.work_id == null ? null : Number(r.work_id),
+    endPercent: r.end_percent == null ? null : Number(r.end_percent),
+    outcome: String(r.outcome ?? ""),
+    attempts: Number(r.attempts ?? 1),
+  };
+}
+
+function toWork(r: Row): Work {
+  return {
+    id: Number(r.id),
+    sessionKey: String(r.session_key),
+    title: String(r.title),
+    who: String(r.who),
+    summary: String(r.summary),
+    filaments: json<WorkFilament[]>(r.filaments, []),
+    closedMs: r.closed_ms == null ? null : Number(r.closed_ms),
+    closeNote: String(r.close_note),
+    createdMs: Number(r.created_ms),
+    touchedMs: Number(r.touched_ms),
+  };
+}
+
+function toSelfApprover(r: Row): SelfApprover {
+  return {
+    handle: String(r.handle),
+    name: String(r.name),
+    askedMs: Number(r.asked_ms),
+    askId: r.ask_id == null ? null : Number(r.ask_id),
+    grantedMs: r.granted_ms == null ? null : Number(r.granted_ms),
+    grantedBy: String(r.granted_by),
+    revokedMs: r.revoked_ms == null ? null : Number(r.revoked_ms),
   };
 }
 
@@ -286,6 +392,99 @@ export class PrinterStore {
     );
     if (!cols.includes("frame_ms"))
       this.db.exec("ALTER TABLE approvals ADD COLUMN frame_ms INTEGER");
+    const jobCols = (this.db.query("PRAGMA table_info(jobs)").all() as Row[]).map((c) =>
+      String(c.name),
+    );
+    const added: Array<[string, string]> = [
+      ["work_id", "INTEGER"],
+      ["end_percent", "INTEGER"],
+      ["outcome", "TEXT NOT NULL DEFAULT ''"],
+      ["attempts", "INTEGER NOT NULL DEFAULT 1"],
+    ];
+    for (const [name, type] of added) {
+      if (jobCols.includes(name)) continue;
+      try {
+        this.db.exec(`ALTER TABLE jobs ADD COLUMN ${name} ${type}`);
+      } catch {
+        // Another process opening the store at the same moment added it first.
+      }
+    }
+    this.fileJobsOlderThanTheLog();
+    this.nameStopsForWhatTheyWere();
+  }
+
+  /**
+   * Until 2026-11-30 a print stopped by a person at the printer was recorded
+   * as failed, with no reason: the printer says FAILED at once and names the
+   * cause ("The task was canceled", 0300_400C) 3 to 28 seconds later, and
+   * the job was settled on the first report. Every one of the eleven
+   * "failed" prints on the first deployment was a person stopping it. The
+   * cause is on record, in the wake-up the error watch fired, so once, each
+   * failed job with that code within a minute and a half of its end is
+   * called what it was.
+   */
+  private nameStopsForWhatTheyWere(): void {
+    const version = () =>
+      Number((this.db.query("PRAGMA user_version").get() as Row | null)?.user_version ?? 0);
+    if (version() >= 2) return;
+    this.db
+      .transaction(() => {
+        if (version() >= 2) return;
+        this.db
+          .query(
+            `UPDATE jobs SET status = 'cancelled',
+               end_note = CASE WHEN end_note = '' THEN 'Stopped at the printer by a person.' ELSE end_note END
+             WHERE status = 'failed' AND ended_ms IS NOT NULL AND EXISTS (
+               SELECT 1 FROM events e WHERE e.kind = 'watch_fired'
+                 AND (e.job_id = jobs.id OR e.job_id IS NULL)
+                 AND (e.detail LIKE '%0300_400C%' OR e.detail LIKE '%0500_400E%')
+                 AND e.ms BETWEEN jobs.ended_ms - 5000 AND jobs.ended_ms + 90000)`,
+          )
+          .run();
+        this.db.exec("PRAGMA user_version = 2");
+      })
+      .immediate();
+  }
+
+  /**
+   * The work log is newer than the jobs table. Once, when the log arrives,
+   * every job that is still open and was touched in the last day is filed
+   * under an entry made from the job itself, so a print already underway is
+   * in the log and its next plate is not refused for being unfiled. Older
+   * jobs stay unfiled until someone picks them up again.
+   */
+  private fileJobsOlderThanTheLog(): void {
+    const version = () =>
+      Number((this.db.query("PRAGMA user_version").get() as Row | null)?.user_version ?? 0);
+    if (version() >= 1) return;
+    this.db
+      .transaction(() => {
+        if (version() >= 1) return;
+        const rows = this.db
+          .query(
+            `SELECT * FROM jobs WHERE work_id IS NULL AND updated_ms > ?
+               AND status NOT IN (${OVER.map(() => "?").join(",")}) ORDER BY id`,
+          )
+          .all(Date.now() - 24 * 3600_000, ...OVER) as Row[];
+        for (const job of rows.map(toJob)) {
+          const w = this.db
+            .query(
+              `INSERT INTO work (session_key, title, who, filaments, created_ms, touched_ms)
+               VALUES (?, ?, ?, ?, ?, ?) RETURNING id`,
+            )
+            .get(
+              job.originSession,
+              job.title,
+              job.requester,
+              JSON.stringify(job.needs.map((n) => ({ type: n.type, color: n.color }))),
+              job.createdMs,
+              job.updatedMs,
+            ) as Row;
+          this.db.query("UPDATE jobs SET work_id = ? WHERE id = ?").run(Number(w.id), job.id);
+        }
+        this.db.exec("PRAGMA user_version = 1");
+      })
+      .immediate();
   }
 
   close(): void {
@@ -329,14 +528,16 @@ export class PrinterStore {
     weightG: number;
     settings: Record<string, unknown>;
     preview: string;
+    /** The work log entry it is filed under. */
+    workId?: number | null;
   }): Job {
     const now = Date.now();
     const token = randomBytes(16).toString("hex");
     const r = this.db
       .query(
         `INSERT INTO jobs (token, title, requester, requester_handle, origin_session, origin_chat, file, source,
-           plate, plate_type, needs, estimate_s, weight_g, settings, preview, status, created_ms, updated_ms)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?) RETURNING id`,
+           plate, plate_type, needs, estimate_s, weight_g, settings, preview, work_id, status, created_ms, updated_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?) RETURNING id`,
       )
       .get(
         token,
@@ -354,6 +555,7 @@ export class PrinterStore {
         j.weightG,
         JSON.stringify(j.settings),
         j.preview,
+        j.workId ?? null,
         now,
         now,
       ) as Row;
@@ -379,7 +581,7 @@ export class PrinterStore {
       where.push("origin_session = ?");
       args.push(opts.session);
     }
-    if (opts.open) where.push("status NOT IN ('finished','failed','cancelled','declined')");
+    if (opts.open) where.push(`status NOT IN (${OVER.map((x) => `'${x}'`).join(",")})`);
     const sql = `SELECT * FROM jobs ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY id DESC LIMIT ?`;
     return (this.db.query(sql).all(...args, opts.limit ?? 20) as Row[]).map(toJob);
   }
@@ -390,6 +592,81 @@ export class PrinterStore {
       .query("SELECT * FROM jobs WHERE status IN ('starting','printing') ORDER BY id DESC LIMIT 1")
       .get() as Row | null;
     return r ? toJob(r) : null;
+  }
+
+  /** Every job marked as printing, oldest first: normally one, more when an end went unseen. */
+  printingJobs(): Job[] {
+    return (
+      this.db.query("SELECT * FROM jobs WHERE status = 'printing' ORDER BY id").all() as Row[]
+    ).map(toJob);
+  }
+
+  /** The job Edmund is in the middle of sending to the printer, if any. */
+  startingJob(): Job | null {
+    const r = this.db
+      .query("SELECT * FROM jobs WHERE status = 'starting' ORDER BY id DESC LIMIT 1")
+      .get() as Row | null;
+    return r ? toJob(r) : null;
+  }
+
+  /**
+   * The newest job whose print ran before, did not finish, ended since
+   * `sinceMs`, and goes by this task name on the printer: the one a person
+   * has started again at the printer.
+   */
+  jobStartedAgain(task: string, sinceMs: number): Job | null {
+    if (!task) return null;
+    const r = this.db
+      .query(
+        `SELECT * FROM jobs WHERE started_ms IS NOT NULL AND status IN ('cancelled','failed','ended')
+           AND ended_ms >= ? AND (remote_name = ? OR title = ?) ORDER BY ended_ms DESC, id DESC LIMIT 1`,
+      )
+      .get(sinceMs, task, task) as Row | null;
+    return r ? toJob(r) : null;
+  }
+
+  /**
+   * Jobs that ended since `sinceMs` and whose conversation has not been told:
+   * an end is marked pending when it is seen and reported when it is told,
+   * and a restart can fall between the two.
+   */
+  endsNotReported(sinceMs: number): Job[] {
+    return (
+      this.db
+        .query(
+          `SELECT j.* FROM jobs j WHERE j.ended_ms >= ?
+             AND j.status IN (${OVER.map((x) => `'${x}'`).join(",")})
+             AND EXISTS (SELECT 1 FROM events p WHERE p.job_id = j.id AND p.kind = 'end_pending'
+               AND NOT EXISTS (SELECT 1 FROM events r WHERE r.job_id = j.id
+                 AND r.kind = 'end_reported' AND r.id > p.id))
+           ORDER BY j.id`,
+        )
+        .all(sinceMs) as Row[]
+    ).map(toJob);
+  }
+
+  /** Prints the printer ran that Edmund did not start, newest first: when each began and how it ended. */
+  outsidePrints(sinceMs: number, limit = 6): Array<{ ms: number; kind: string; detail: string }> {
+    return (
+      this.db
+        .query(
+          `SELECT ms, kind, detail FROM events WHERE kind IN ('outside_print_started','outside_print_ended')
+             AND ms >= ? ORDER BY id DESC LIMIT ?`,
+        )
+        .all(sinceMs, limit) as Row[]
+    ).map((r) => ({ ms: Number(r.ms), kind: String(r.kind), detail: String(r.detail) }));
+  }
+
+  /** The jobs filed under these work log entries. */
+  jobsOfWork(workIds: number[]): Job[] {
+    if (workIds.length === 0) return [];
+    return (
+      this.db
+        .query(
+          `SELECT * FROM jobs WHERE work_id IN (${workIds.map(() => "?").join(",")}) ORDER BY id`,
+        )
+        .all(...workIds) as Row[]
+    ).map(toJob);
   }
 
   updateJob(id: number, patch: Partial<Omit<Job, "id" | "token" | "createdMs">>): void {
@@ -413,6 +690,10 @@ export class PrinterStore {
       end_note: patch.endNote,
       final_photo: patch.finalPhoto,
       timelapse: patch.timelapse,
+      work_id: patch.workId,
+      end_percent: patch.endPercent,
+      outcome: patch.outcome?.slice(0, 600),
+      attempts: patch.attempts,
     };
     const set = Object.entries(cols).filter(([, v]) => v !== undefined);
     if (set.length === 0) return;
@@ -537,6 +818,178 @@ export class PrinterStore {
         "UPDATE approvals SET status = 'expired' WHERE id = ? AND status IN ('pending','approved')",
       )
       .run(id);
+  }
+
+  /* ── the work log ────────────────────────────────────────────────────── */
+
+  createWork(w: {
+    sessionKey: string;
+    title: string;
+    who: string;
+    summary: string;
+    filaments: WorkFilament[];
+  }): Work {
+    const now = Date.now();
+    const r = this.db
+      .query(
+        `INSERT INTO work (session_key, title, who, summary, filaments, created_ms, touched_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+      )
+      .get(
+        w.sessionKey,
+        w.title.slice(0, 200),
+        w.who.slice(0, 100),
+        w.summary.slice(0, 600),
+        JSON.stringify(w.filaments),
+        now,
+        now,
+      ) as Row;
+    const work = this.work(Number(r.id))!;
+    this.log("work_filed", `#${work.id} ${work.title} for ${work.who || "unknown"}`);
+    return work;
+  }
+
+  work(id: number): Work | null {
+    const r = this.db.query("SELECT * FROM work WHERE id = ?").get(id) as Row | null;
+    return r ? toWork(r) : null;
+  }
+
+  /** Entries touched since `sinceMs`, or that still have a job that is not over, newest first. */
+  recentWork(sinceMs: number): Work[] {
+    return (
+      this.db
+        .query(
+          `SELECT * FROM work WHERE touched_ms >= ?
+             OR id IN (SELECT work_id FROM jobs WHERE work_id IS NOT NULL
+                       AND (updated_ms >= ? OR status IN ('starting','printing')))
+           ORDER BY id DESC LIMIT 60`,
+        )
+        .all(sinceMs, sinceMs) as Row[]
+    ).map(toWork);
+  }
+
+  updateWork(
+    id: number,
+    patch: Partial<Pick<Work, "title" | "who" | "summary" | "filaments">>,
+  ): void {
+    const cols: Record<string, unknown> = {
+      title: patch.title?.slice(0, 200),
+      who: patch.who?.slice(0, 100),
+      summary: patch.summary?.slice(0, 600),
+      filaments: patch.filaments ? JSON.stringify(patch.filaments) : undefined,
+    };
+    const set = Object.entries(cols).filter(([, v]) => v !== undefined);
+    this.db
+      .query(
+        `UPDATE work SET ${set.map(([k]) => `${k} = ?, `).join("")}touched_ms = ? WHERE id = ?`,
+      )
+      .run(...(set.map(([, v]) => v) as string[]), Date.now(), id);
+  }
+
+  /** Work was done on this entry just now (a slice, a job, an ask), so it is not lapsing. */
+  touchWork(id: number): void {
+    this.db.query("UPDATE work SET touched_ms = ? WHERE id = ?").run(Date.now(), id);
+  }
+
+  /** Its conversation gave it up. A later touch does not reopen it. */
+  closeWork(id: number, note: string): void {
+    this.db
+      .query("UPDATE work SET closed_ms = ?, close_note = ? WHERE id = ? AND closed_ms IS NULL")
+      .run(Date.now(), note.slice(0, 300), id);
+  }
+
+  /* ── what the AMS held, and when it changed ──────────────────────────── */
+
+  /** The AMS as last recorded, and when, to tell what changed while nobody was watching. */
+  lastAmsState(): { fingerprint: string; trays: unknown[]; ms: number } | null {
+    const r = this.db
+      .query("SELECT ms, detail FROM events WHERE kind = 'ams_state' ORDER BY id DESC LIMIT 1")
+      .get() as Row | null;
+    const state = r ? json<{ fingerprint: string; trays: unknown[] } | null>(r.detail, null) : null;
+    return state && r ? { ...state, ms: Number(r.ms) } : null;
+  }
+
+  /** Record what the AMS holds now, and each change that got it there, in words. */
+  recordAms(state: { fingerprint: string; trays: unknown[] }, changes: string[]): void {
+    for (const c of changes) this.log("ams_changed", c);
+    this.log("ams_state", JSON.stringify(state));
+  }
+
+  amsChanges(sinceMs: number, limit = 8): Array<{ ms: number; detail: string }> {
+    return (
+      this.db
+        .query(
+          "SELECT ms, detail FROM events WHERE kind = 'ams_changed' AND ms >= ? ORDER BY id DESC LIMIT ?",
+        )
+        .all(sinceMs, limit) as Row[]
+    ).map((r) => ({ ms: Number(r.ms), detail: String(r.detail) }));
+  }
+
+  /* ── people who approve their own prints ─────────────────────────────── */
+
+  /**
+   * Put someone forward to approve their own prints. It counts for nothing
+   * until `confirmSelfApprover` records an approver's yes; asking again for
+   * someone already allowed changes nothing.
+   */
+  proposeSelfApprover(handle: string, name: string, askId: number | null): void {
+    this.db
+      .query(
+        `INSERT INTO self_approvers (handle, name, asked_ms, ask_id) VALUES (?, ?, ?, ?)
+         ON CONFLICT(handle) DO UPDATE SET name = excluded.name, asked_ms = excluded.asked_ms,
+           ask_id = excluded.ask_id,
+           granted_ms = CASE WHEN revoked_ms IS NULL THEN granted_ms ELSE NULL END,
+           revoked_ms = NULL`,
+      )
+      .run(handle, name, Date.now(), askId);
+  }
+
+  /** An approver said yes. `askId` ties the yes to the ask it answered; null when the operator grants it directly. */
+  confirmSelfApprover(handle: string, by: string, askId: number | null, ms = Date.now()): boolean {
+    const changed = this.db
+      .query(
+        `UPDATE self_approvers SET granted_ms = ?, granted_by = ?
+         WHERE handle = ? AND granted_ms IS NULL AND revoked_ms IS NULL
+           AND ((ask_id IS NULL AND ? IS NULL) OR ask_id = ?)`,
+      )
+      .run(ms, by, handle, askId, askId).changes;
+    if (changed === 1) this.log("self_approval_on", `${handle} by ${by}`);
+    return changed === 1;
+  }
+
+  revokeSelfApprover(handle: string): boolean {
+    const changed = this.db
+      .query("UPDATE self_approvers SET revoked_ms = ? WHERE handle = ? AND revoked_ms IS NULL")
+      .run(Date.now(), handle).changes;
+    if (changed === 1) this.log("self_approval_off", handle);
+    return changed === 1;
+  }
+
+  /** Everyone put forward and not revoked; `grantedMs` says which of them are allowed. */
+  selfApprovers(): SelfApprover[] {
+    return (
+      this.db
+        .query("SELECT * FROM self_approvers WHERE revoked_ms IS NULL ORDER BY asked_ms")
+        .all() as Row[]
+    ).map(toSelfApprover);
+  }
+
+  selfApproverByAsk(askId: number): SelfApprover | null {
+    const r = this.db
+      .query("SELECT * FROM self_approvers WHERE ask_id = ? AND revoked_ms IS NULL")
+      .get(askId) as Row | null;
+    return r ? toSelfApprover(r) : null;
+  }
+
+  /** True when an approver has allowed this handle to approve its own prints. */
+  approvesOwnPrints(handle: string): boolean {
+    return (
+      this.db
+        .query(
+          "SELECT 1 FROM self_approvers WHERE handle = ? AND granted_ms IS NOT NULL AND revoked_ms IS NULL",
+        )
+        .get(handle) !== null
+    );
   }
 
   /* ── watches ─────────────────────────────────────────────────────────── */

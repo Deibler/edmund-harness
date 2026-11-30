@@ -1,5 +1,7 @@
 # When something goes wrong
 
+Summary: reading Bambu error codes, and what to do when a print stops, pauses or fails. For flaws on a part that did print (seams, stringing, rough surfaces, missing text), open `defects.md`.
+
 Always look first: `printer_camera` and `printer_status` (errors come
 decoded in Bambu's own words with the code). Then say what you see, what it
 probably means, and what you would do. Cancelling and resuming need the
@@ -19,12 +21,14 @@ approver's yes; pausing is never yours to do.
 
 ## Common failures
 
+User reports and Bambu's error text, not measured here. `defects.md` has the settings to change, with their sources.
+
 | What you see | Likely cause | What to do |
 |---|---|---|
-| Nothing sticks / first layer peels | Dirty plate, wrong plate for the slice, wet PETG | Wash plate with dish soap, check plate matches slice, dry filament |
+| Nothing sticks / first layer peels | Dirty plate, wrong plate for the slice, wet PETG | Wash plate with dish soap, check plate matches slice, dry filament. Then `first-layer.md` |
 | First layer smashed or rough | Wrong plate type in slice, Z offset | Re-slice for the plate actually on the bed |
-| Spaghetti (loose strands) | Part detached or an overhang without support | The printer's AI may pause it; tell the approver; re-slice with supports or brim |
-| Stringing | Wet filament (PETG, TPU), temp too high | Dry it; lower nozzle temp 5-10 C |
+| Spaghetti (loose strands) | Part detached or an overhang without support | The printer's AI may pause it; tell the approver; re-slice with supports or brim (`supports.md`, `first-layer.md`) |
+| Stringing | Wet filament (PETG, TPU), temp too high | Dry it (`calibration.md`); lower nozzle temp 5-10 C |
 | Layer shift | Collision with curled edges, belt | Look at the photo; tell the approver |
 | Under-extrusion / gaps | Clog, wet filament, tangle | Check AMS errors; the printer detects clogs (nozzle clog pause) |
 | AMS feed / tangle errors (07xx) | Spool tangled, cardboard dust, buffer | Someone has to look at the AMS; describe the slot |
@@ -35,5 +39,5 @@ approver's yes; pausing is never yours to do.
 ## After a failure
 
 - Save what you learned to the person's memory (what failed, what fixed it).
-- Offer the next attempt with the change, the new time, and what to expect.
+- Offer the next attempt with one change, the new time, and what to expect. Slice it and read the result before offering.
 - Partial prints: the timelapse shows where it went wrong; fetch it.

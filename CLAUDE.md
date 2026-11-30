@@ -146,6 +146,18 @@ Five things that are easy to get wrong:
   or `.test` never leave the machine. And a site is known as a whole
   (`siteOf`), so in a test each role needs a second-level name of its own.
 
+**`observe` has to hold at every place the mode is read, not only in the
+hook.** It means alerted and never stopped. Until 2026-11-30 two places broke
+it. A pause an enforcing watch wrote stayed in `data/watch/state.json` and
+went on refusing that chat's turns whatever the mode became: the runner now
+asks the mode, and a watch started in any other mode lets the pauses go
+(`releasePauses`). And a publish with a credential in it was let through with
+nobody told, by a log line that said "refused": it now raises `let-through`,
+from the hook and from `scripts/publish-gate.ts`. A lockdown is the other
+way round: it is the operator's switch, so its refusals hold under `observe`
+too. A pause also loses more than the turn in front of it: scheduled jobs
+for that chat are marked fired and refused, and are not run later.
+
 It runs as the same user as the model. It catches mistakes and injections,
 not something that already owns the account.
 
@@ -496,6 +508,108 @@ daemon's only thread:
 boot's load went. The shape to look for next time: a query that was cheap
 when it was written, on a table that has since grown, with a comment still
 quoting the old cost (this one said 200 ms).
+
+## A person's own MCP server is loaded for their conversation and no other
+`src/connections/`: someone texts the address of an MCP server, `connect_mcp`
+answers with a link, they sign in on the service's own page, and from its next
+turn that one DM has the server's tools as `mcp__acct-<name>__*`.
+`[mcp_servers]` is one login for a tier of people. This is one login for one
+person: `sessionMcpConfig` (`src/model/mcp-config.ts`) writes that
+conversation a config of its own, and no other worker is started with it.
+
+What servers ask of a new client, measured 2026-11-29 on twenty public ones
+(18 answered):
+
+- **14 let a client register itself.** Nothing is needed from anybody.
+- **4 register nobody** (Hevy, GitHub, Asana, HubSpot) and only accept an app
+  they issued credentials to. Those go in `[connections.clients]`; where the
+  service has API keys instead there is `[connections.keyed]`
+  (`config.example.toml`). Until one is there the tool says so, and a retry
+  changes nothing.
+- **2 ask for no login** and are connected before the tool returns.
+- **Hevy is two special cases at once.** Its metadata names `https://hevy.com`
+  as the authorization server, and that address serves the website's HTML
+  where the document should be; the document is on the MCP server's own
+  origin. And its endpoint is `/mcp` while people paste the bare host; the
+  server's metadata names the endpoint, so it is taken from there.
+
+Six things that are easy to get wrong:
+
+- **The worker is given a process, not an address and a token**
+  (`bridge.ts`). A warm worker lives for hours and a token for about one, so
+  the token is read from the store for each request and renewed there. The
+  tool list is answered from what the server said last time, so a worker's
+  start never waits on someone else's server (a list that waited would hold
+  every cold start for that person). A login that has died stays loaded with
+  its tools, and the call is answered with what to do about it.
+- **Every address a server names is called through `net.ts`.** The token
+  endpoint in a metadata document is an address a stranger chose; unchecked,
+  it is a way to make this machine call itself. The token itself goes to the
+  connection's own origin and nowhere else.
+- **A renewal is taken under a lease.** A worker's bridge, a second worker's
+  and the dashboard can all notice a token has run out, and a server that
+  rotates refresh tokens accepts each one once.
+- **The sign-in pages are the dashboard's, not the daemon's**
+  (`dashboard/server/routes/connect.ts`). `restart_daemon` does not load a
+  change to them: on the day this was built the daemon had the tool for 13
+  minutes while every link would have answered "not found" (none had been
+  sent). `edmund restart --dashboard` is the restart that counts.
+- **A tool's name is not what limits it.** A tool whose whole name was 82
+  characters was listed and called (CLI 2.1.332). A filter written on the
+  belief that 64 was the limit would have hidden working tools.
+- **A client is tied to the address it was registered with.** A tunnel's
+  address can change, so a registered client whose redirect address is no
+  longer ours is registered again when the person taps, not kept.
+
+`tests/_fake-mcp-service.ts` is a stand-in that puts a client through each of
+the measured shapes, PKCE and rotation included. What has been run for real:
+discovery against the 16 servers that want a login, read-only, with the
+production address checks; and the whole sign-in against the stand-in, ending
+with the real CLI calling a tool through the bridge as the person who signed
+in. A sign-in at a real provider needs a person and had not been done when
+this was written.
+
+Left out on purpose: sub-agents (their runner uses the shared config, so a
+person's server is not theirs), anything but tools (no resources or prompts
+are bridged), and telling the service to forget the login on disconnect (it
+is deleted here; the person removes the app on their side).
+
+## A step between two reports is lost, or invented, across a restart
+Found twice in the printer on 2026-11-30. Its runtime saw a print end as a
+step from an active report to FINISH, and an error as one that the previous
+report did not have. A restart has no previous report. A print that ended
+across one stayed `printing` for two days and would have been taken for the
+next print to end; and every restart during a print announced the standing
+errors as new (3 of 3 that morning, each a cold turn in the printing chat).
+What only the last report holds has to be recoverable from the system of
+record: a job is closed from what the printer says now (`closeUnseenEnds`),
+and an error watch remembers what it last saw (`baseline`). When something
+fires on an edge, ask what a restart in the middle of the edge does.
+
+## A report trails a command, and one event told three times
+Two more from the printer, 2026-11-30. Each photo switched the chamber light
+on, took a frame and switched it off, reading the light's state from the
+printer's report. The next photo, seconds later, read "on" from a report
+that had not caught up with the switch-off and photographed a dark chamber:
+32 of 80 plate checks were unsure, and the approver was sent a photo to
+confirm 46 times. After commanding a device, believe the command over its
+report for a few seconds (`lightIsOn`). And every start set three wake-ups
+(state, finish, error) that all fired when a person stopped the print, each
+with different advice, one of them "tell them it is done". The printer says
+FAILED at once and why 3 to 28 seconds later, so every stop had been
+recorded as a failure. One event gets one report, sent when its cause is
+known (`settle`, `src/ends.ts`).
+
+## The printer's tools are loaded by live sessions as you edit them
+Each conversation's tool server imports `integrations/printer/` when its
+worker starts, and the daemon's printer runtime keeps what it loaded at
+boot. So a save is live for the next worker at once, before any restart:
+add an export before the import that uses it, and never break a guard in
+the checkout to see a test fail. Break it in a copy (`rsync` the tree
+without `node_modules`, `sandbox`, `data`, `logs`, `persona` and `.git`,
+link `node_modules`: 36 MB, a few seconds); the one test that fails there on
+its own asks `git` about an ignore rule. And do not run a suite in the
+background while editing what it reads.
 
 ## stdout is sacred in MCP servers
 `src/mcp/server.ts` speaks JSON-RPC over stdout. A stray `console.log` corrupts
