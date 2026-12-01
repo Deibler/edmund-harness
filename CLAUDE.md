@@ -457,7 +457,7 @@ and with the bridge loaded into a stand-in process, a host that hung up
 with a request in flight killed it 39 times in 40, and never in 60 with
 nothing in flight.
 
-Fixed in imcore-bridge (`SO_NOSIGPIPE` on the dialled socket), which also
+Fixed in imcore-bridge 0.2.5 (`SO_NOSIGPIPE` on the dialled socket), which also
 dials the moment a host binds instead of on a timer of up to 5 s, and does
 not wait to adopt a Messages that is not running. Its `test/native.test.ts`
 runs the real connection code in a stand-in process.
