@@ -10,7 +10,7 @@
         "ajv": "^8.20.0",
         "cloudflare": "^7.1.0",
         "hono": "^4.13.5",
-        "imcore-bridge": "https://github.com/Deibler/imcore-bridge/releases/download/v0.2.4/imcore-bridge-0.2.4.tgz",
+        "imcore-bridge": "https://github.com/Deibler/imcore-bridge/releases/download/v0.2.5/imcore-bridge-0.2.5.tgz",
         "meshoptimizer": "1.3.0",
         "smol-toml": "^1.8.0",
         "twilio": "6.2.0",
@@ -375,7 +375,7 @@
 
     "cors": ["cors@2.8.6", "", { "dependencies": { "object-assign": "^4", "vary": "^1" } }, "sha512-tJtZBBHA6vjIAaF6EnIaq6laBBP9aq/Y3ouVJjEfoHbRBcHBAHYcMh/w8LDrk2PvIMMq8gmopa5D4V8RmbrxGw=="],
 
-    "cross-spawn": ["cross-spawn@7.0.6", "", { "dependencies": { "path-key": "^3.1.0", "shebang-command": "^2.0.0", "which": "^2.0.1" } }, "sha512-uV2QOWP2nWzsy2aMp8aRibhi9dlzF5Hgh5SHaB9OiTGEyDTiJJyx0uy51QXdyWbtAHNua4XJzUKca3OzKUd3vA=="],
+    "cross-spawn": ["cross-spawn@7.1.2", "", { "dependencies": { "path-key": "^3.1.0", "shebang-command": "^2.0.0", "which": "^2.0.1" } }, "sha512-8BPK2r+sKWC8sDinRwLwrFMq2lXTBBwzYYEB9LiCznfMurOi4FOvQflq3XOLGG+HPdMSVpe+k/s96+AtDEOgPg=="],
 
     "dayjs": ["dayjs@1.11.23", "", {}, "sha512-QDTCU0M0MxR3hQfnlDJfwekQiaanm1ubOD231u73WBckQ/fsamwRLiE2GBz6D3a/xF1NgfiDLJjXBa1hYOYTtQ=="],
 
@@ -495,7 +495,7 @@
 
     "iconv-lite": ["iconv-lite@0.7.2", "", { "dependencies": { "safer-buffer": ">= 2.1.2 < 3.0.0" } }, "sha512-im9DjEDQ55s9fL4EYzOAv0yMqmMBSZp6G0VvFyTMPKWxiSBHUj9NW/qqLmXUwXrrM7AvqSlTCfvqRb0cM8yYqw=="],
 
-    "imcore-bridge": ["imcore-bridge@https://github.com/Deibler/imcore-bridge/releases/download/v0.2.4/imcore-bridge-0.2.4.tgz", { "bin": { "imcore-bridge": "./dist/bin/imcore-bridge.js" } }],
+    "imcore-bridge": ["imcore-bridge@https://github.com/Deibler/imcore-bridge/releases/download/v0.2.5/imcore-bridge-0.2.5.tgz", { "bin": { "imcore-bridge": "./dist/bin/imcore-bridge.js" } }],
 
     "import-meta-resolve": ["import-meta-resolve@4.2.0", "", {}, "sha512-Iqv2fzaTQN28s/FwZAoFq0ZSs/7hMAHJVX+w8PZl3cY19Pxk6jFFalxQoIfW2826i/fDLXv8IiEZRIT0lDuWcg=="],
 
