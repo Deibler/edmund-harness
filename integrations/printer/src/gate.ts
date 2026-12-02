@@ -22,6 +22,12 @@ import type { Approval, Job } from "./store.ts";
  * does, and then they must also have confirmed, just before, that the spools
  * the print will use are the right ones and are loaded. And every print is
  * filed in the shared work log before it starts (worklog.ts).
+ *
+ * A third, from the same person: the approver can say yes from a group they
+ * are in, on either line. So "the conversation that asked for it" is the one
+ * the print belongs to now. That is where it was made, until a conversation
+ * with an approver in it asks for its go-ahead and takes it over (ask.ts).
+ * The yes is still read from the record of the chat the ask went to.
  */
 
 /**

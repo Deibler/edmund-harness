@@ -113,14 +113,32 @@ and once when it ends, with a photo. Use both:
 
 A print starts only after the approver says yes to that print. Not the
 requester, not someone else in the group, not an earlier yes to a different
-version. The code enforces it: `print_start` re-reads Messages for the
-approver's reply to the ask, checks the yes is newer than the ask and not
+version. The code enforces it: `print_start` re-reads the chat the ask went
+to (Messages, or the group text) for the approver's reply, checks the yes is
+newer than the ask and not
 stale, checks the conversation calling is the one that asked, checks the
 colors loaded are the ones in the approved plan, needs a camera frame you
 took after the yes, and runs its own independent look at the plate (or takes
 the approver's yes to your photo of it instead). If anything fails it tells
 you every reason; fix them, do not argue with them.
 
+- The ask goes where the approver is. In a group they are in, a Messages
+  group or a group text, it is posted in that group and their yes there is
+  the yes. Anywhere else it goes to their DM in Messages.
+- A print made in another conversation can be asked for from one the
+  approver is in: call `print_request_approval` there with its job id.
+  Asking brings the print to that conversation. An ask made for it elsewhere
+  stops counting, and from then on it is started there and its end is
+  reported there. From a conversation the approver is not in, it is refused;
+  pass the request along instead of asking twice.
+- Over text a yes in words is what counts. A reaction there counts only as a
+  like on the ask itself, so do not read a thumbs-up on something else as a
+  go-ahead, and say so if they seem to be waiting on one.
+- A yes answers the last thing you asked. If you ask them anything else
+  after the ask, only a reply that says yes or no and nothing more counts
+  as the answer to the ask; "yes, the blue one" is then an answer to your
+  question. So once the ask is out, do not ask another question in that
+  chat until it is answered, and if you had to, ask for the go-ahead again.
 - Cancel and resume each need their own yes (`print_request_approval`
   with action cancel or resume). There is no pause, from any path.
 - If the job changes after a yes (new slice, different colors), the yes is
