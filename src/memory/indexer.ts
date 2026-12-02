@@ -136,6 +136,21 @@ export type IndexerConfig = {
   standDown?: () => boolean;
 };
 
+/** One row of the text-message line's transcript, as the indexer needs it. */
+type SmsIndexRow = {
+  id: number;
+  /** The handle for a one-to-one conversation, the Conversation SID for a group. */
+  conversation: string;
+  atMs: number;
+  fromMe: boolean;
+  fromHandle: string;
+  body: string;
+  messageSid: string | null;
+};
+
+/** Transcript rows with an id above `afterId`, oldest first, at most `limit`. */
+export type SmsRowReader = (afterId: number, limit: number) => SmsIndexRow[];
+
 export class Indexer {
   private indexing = false;
   private personFilesDir: string | null;
@@ -159,6 +174,20 @@ export class Indexer {
    * silently indexes nothing.
    */
   private skillsDir: string = resolve(import.meta.dir, "..", "..", "skills");
+
+  /**
+   * The text-message line's transcript, when there is one (attachSms).
+   * chat.db is the only thing indexMessages reads, so until 2026-12-02 not
+   * one text sent or received on that line could be recalled: not in the
+   * conversation it was said in, and not from the same person's iMessage.
+   */
+  private smsRows: SmsRowReader | null = null;
+
+  /** Give the indexer the SMS transcript to index. A reader, not the store:
+   *  memory sits beside sms in the layering and must not import it. */
+  attachSms(reader: SmsRowReader): void {
+    this.smsRows = reader;
+  }
 
   constructor(
     private chatDb: ChatDb,
@@ -198,7 +227,7 @@ export class Indexer {
     }
     this.indexing = true;
     try {
-      const m = await this.indexMessages();
+      const m = (await this.indexMessages()) + (await this.indexSmsMessages());
       // Group files ride the "people" counter — same row kind, same
       // profile-lore role, not worth a fourth coverage bar.
       const p =
@@ -427,6 +456,75 @@ export class Indexer {
     }
 
     this.store.setWatermark("msg.rowid", maxRowId);
+    return indexed;
+  }
+
+  /**
+   * The SMS transcript, the same way: one row per text, under the chat guid
+   * the turn itself runs under (`sms:<handle or Conversation SID>`), so a
+   * "this chat" search in an SMS conversation finds what was said in it.
+   */
+  private async indexSmsMessages(): Promise<number> {
+    if (!this.smsRows) return 0;
+    const watermark = this.store.getWatermark("sms.rowid");
+    const rows = this.smsRows(watermark, this.cfg.chunkSize);
+    if (rows.length === 0) return 0;
+    const minMs = this.cfg.backfillDays > 0 ? Date.now() - this.cfg.backfillDays * 86_400_000 : 0;
+
+    let maxId = watermark;
+    const candidates: Array<{ row: SmsIndexRow; ref: string; text: string }> = [];
+    for (const r of rows) {
+      maxId = Math.max(maxId, r.id);
+      if (r.atMs < minMs) continue;
+      const bare = r.body.trim();
+      if (bare.length < this.cfg.minChars) continue;
+      const day = new Date(r.atMs).toISOString().slice(0, 10);
+      const speaker = r.fromMe ? "me" : r.fromHandle || "them";
+      // The ref is the guid the SMS history tools use for the same row.
+      const ref = `msg:${r.messageSid ? `sms-${r.messageSid}` : `sms-row-${r.id}`}`;
+      if (this.store.hasRef(ref)) continue;
+      candidates.push({
+        row: r,
+        ref,
+        // "by text": recalled into the same person's iMessage conversation,
+        // the line it was said on is part of what was said.
+        text: `[${day}] ${speaker} (by text): ${bare}`.slice(0, this.cfg.maxChars),
+      });
+    }
+
+    let indexed = 0;
+    for (let i = 0; i < candidates.length; i += this.cfg.batchSize) {
+      const slice = candidates.slice(i, i + this.cfg.batchSize);
+      try {
+        const result = await this.provider.embed(slice.map((s) => s.text));
+        this.store.upsert(
+          slice.map((s, idx): IndexRow => {
+            const vec = result.vectors[idx]!;
+            normalize(vec);
+            return {
+              ref: s.ref,
+              kind: "message",
+              chatGuid: `sms:${s.row.conversation}`,
+              sender: s.row.fromMe ? "me" : s.row.fromHandle || null,
+              ts: s.row.atMs,
+              text: s.text,
+              vec,
+              model: result.model,
+            };
+          }),
+        );
+        indexed += slice.length;
+      } catch (e) {
+        log.warn("recall", "sms embed batch failed; will retry next tick", {
+          err: (e as Error).message,
+          batch: slice.length,
+        });
+        // Stop here so the watermark never passes a row that is not indexed.
+        this.store.setWatermark("sms.rowid", slice[0]!.row.id - 1);
+        return indexed;
+      }
+    }
+    this.store.setWatermark("sms.rowid", maxId);
     return indexed;
   }
 

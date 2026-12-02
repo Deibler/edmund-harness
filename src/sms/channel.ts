@@ -4,8 +4,10 @@ import type { Config } from "../config/config.ts";
 import type { InboundMessage } from "../imessage/types.ts";
 import { normalizeHandle } from "../sessions/key.ts";
 import { log } from "../util/log.ts";
+import { admitSmsSender } from "./admission.ts";
 import { type TwilioCreds, fetchConversationParticipants } from "./client.ts";
 import { estimateInboundUsd } from "./costs.ts";
+import { type HeldSender, dueHeldNotices, foldHeldIntoTranscript, heldNoticeText } from "./held.ts";
 import { classifyKeyword, keywordReply } from "./inbound.ts";
 import {
   type FetchMessageMedia,
@@ -16,7 +18,7 @@ import {
   pruneStagedMedia,
   sdkMessageMediaFetcher,
 } from "./media.ts";
-import { type SmsChannelDelivery, createSmsSender } from "./sender.ts";
+import { type SmsChannelDelivery, type SmsDeliverArgs, createSmsSender } from "./sender.ts";
 import { smsChatGuidFor, smsGroupKeyFor, smsKeyFor } from "./session.ts";
 import type { SmsStore } from "./store.ts";
 
@@ -46,11 +48,7 @@ import type { SmsStore } from "./store.ts";
 export type SmsRuntime = {
   store: SmsStore;
   /** Registered with setSmsDeliverer. */
-  deliverer: (args: {
-    chatGuid: string;
-    isGroup: boolean;
-    text: string;
-  }) => Promise<SmsChannelDelivery>;
+  deliverer: (args: SmsDeliverArgs) => Promise<SmsChannelDelivery>;
   /** Handle a validated onMessageAdded webhook. */
   onMessageAdded: (params: Record<string, string>) => Promise<void>;
   /** deps.sms providers for history + group roster. */
@@ -59,7 +57,20 @@ export type SmsRuntime = {
     groupInfo: (
       conversationSid: string,
     ) => { friendlyName: string | null; participants: string[] } | null;
+    /** How often a number writes on this line (announce/eligibility.ts). */
+    engagement: {
+      activeDays: (handle: string, sinceMs: number) => string[];
+      firstSeenMs: (handle: string) => number | null;
+    };
   };
+  /**
+   * Report held texts that are due, and arm the timer for the rest. Runs by
+   * itself after a text is held and once after start; exposed so a test can
+   * move the clock instead of waiting for it.
+   */
+  flushHeld: (now?: number) => void;
+  /** Cancel the held-text timer. The store is closed by whoever opened the channel. */
+  stop: () => void;
 };
 
 export function createSmsChannel(opts: {
@@ -74,6 +85,17 @@ export function createSmsChannel(opts: {
    *  admission gate when [sms].allowlist is empty and unknown senders are
    *  not explicitly allowed. */
   isKnownSender?: (handle: string) => boolean;
+  /** A name for a number, from the operator's books or learned in
+   *  conversation. For the report of a held text; opens nothing. */
+  describeSender?: (handle: string) => string | null;
+  /**
+   * Wake the operator's own conversation with this system event. Called
+   * when a text from a number that is not admitted has been held. Absent
+   * (no operator configured) the same words go to the log as a warning.
+   */
+  notifyOperator?: (text: string) => void;
+  /** The operator's time zone, for the times in that report. */
+  timeZone?: string;
   statusCallbackUrl?: string;
   /** The REST lookup of a message's attached media. Defaults to the Twilio
    *  SDK; tests pass the record they want Twilio to return. */
@@ -124,6 +146,50 @@ export function createSmsChannel(opts: {
       replyToGuid: null,
     };
   };
+
+  // ── held texts ─────────────────────────────────────────────────────────
+  // One timer, armed for the next moment a report could be due. What is due
+  // is read from the store each time, so a restart loses nothing: the first
+  // look after start reports whatever the last process had not.
+  let heldTimer: ReturnType<typeof setTimeout> | null = null;
+  const armHeld = (atMs: number | null): void => {
+    if (heldTimer) clearTimeout(heldTimer);
+    heldTimer = null;
+    if (atMs === null) return;
+    // Never tighter than a second: a wrong clock must not make this spin.
+    const delay = Math.max(1_000, atMs - Date.now());
+    heldTimer = setTimeout(() => flushHeld(), delay);
+    heldTimer.unref?.();
+  };
+  const flushHeld = (now = Date.now()): void => {
+    const { due, nextCheckMs } = dueHeldNotices(store.held(), now, store.lastHeldNoticeMs());
+    if (due.length > 0) {
+      const senders: HeldSender[] = due.map((texts) => ({
+        handle: texts[0]!.handle,
+        label: opts.describeSender?.(texts[0]!.handle) ?? null,
+        texts,
+      }));
+      const text = heldNoticeText(senders, { timeZone: opts.timeZone });
+      try {
+        if (opts.notifyOperator) opts.notifyOperator(text);
+        else log.warn("sms", "held texts, and no operator conversation to tell", { text });
+        store.markHeldNotified(
+          due.flat().map((t) => t.messageSid),
+          now,
+        );
+        log.info("sms", "operator told of held texts", {
+          senders: senders.map((s) => s.handle).join(","),
+          texts: due.flat().length,
+        });
+      } catch (err) {
+        // Not marked, so the next look tries again.
+        log.warn("sms", "could not report held texts", { err: String(err) });
+      }
+    }
+    armHeld(nextCheckMs);
+  };
+  // After start, not during it: whoever is told may not be wired yet.
+  armHeld(Date.now() + 5_000);
 
   /**
    * Classify a Conversation on first sight: fetch participants once, count
@@ -207,7 +273,12 @@ export function createSmsChannel(opts: {
           helpText: sms.help_text,
         });
         if (reply)
-          await deliverer({ chatGuid: smsChatGuidFor(author), isGroup: false, text: reply });
+          await deliverer({
+            chatGuid: smsChatGuidFor(author),
+            isGroup: false,
+            text: reply,
+            system: true,
+          });
         return; // never a model turn
       }
       if (kw === "start") {
@@ -225,7 +296,12 @@ export function createSmsChannel(opts: {
           helpText: sms.help_text,
         });
         if (reply)
-          await deliverer({ chatGuid: smsChatGuidFor(author), isGroup: false, text: reply });
+          await deliverer({
+            chatGuid: smsChatGuidFor(author),
+            isGroup: false,
+            text: reply,
+            system: true,
+          });
         return;
       }
       if (kw === "help") {
@@ -241,25 +317,33 @@ export function createSmsChannel(opts: {
           helpText: sms.help_text,
         });
         if (reply)
-          await deliverer({ chatGuid: smsChatGuidFor(author), isGroup: false, text: reply });
+          await deliverer({
+            chatGuid: smsChatGuidFor(author),
+            isGroup: false,
+            text: reply,
+            system: true,
+          });
         return;
       }
     }
 
     // Admission. SMS sessions do not pass through the iMessage gate
     // (shouldAccept) or the guest-tier machinery — this enqueue IS the door,
-    // so the check lives here, on the only path in. Order: explicit
-    // allowlist beats everything; otherwise known contacts are admitted;
-    // strangers only if allow_unknown_senders was deliberately switched on.
-    const admitted = (handle: string): boolean => {
-      if (sms.allowlist.length > 0) return sms.allowlist.map(normalizeHandle).includes(handle);
-      if (opts.isKnownSender?.(handle)) return true;
-      return sms.allow_unknown_senders;
-    };
+    // so the check lives here, on the only path in. The rule is in
+    // admission.ts.
+    const admitted = (handle: string): boolean =>
+      admitSmsSender(handle, { sms, store, isKnownSender: opts.isKnownSender }).admitted;
     if (!isGroup && !admitted(author)) {
-      log.info("sms", "sender not admitted — ignored", { handle: author });
+      // Kept, and the operator told: a text that is dropped here is one
+      // nobody ever learns was sent.
+      const fresh = store.hold({ messageSid, conversationSid, handle: author, body });
+      log.info("sms", "sender not admitted — text held", { handle: author, messageSid });
+      if (fresh) flushHeld();
       return;
     }
+    // Admitted now, and held before (they were let in by a send or a group
+    // since): what they said then belongs in the history this turn reads.
+    if (!isGroup) foldHeldIntoTranscript(store, author);
     // A group is admitted through its people: anyone can add a number to a
     // group MMS, so membership alone proves nothing. At least one participant
     // (or the author) must themselves be admitted or the room is ignored.
@@ -362,11 +446,17 @@ export function createSmsChannel(opts: {
     store,
     deliverer,
     onMessageAdded,
+    flushHeld,
+    stop: () => armHeld(null),
     depsProviders: {
       history: (conversationId, limit) => store.recentLines(conversationId, limit),
       groupInfo: (conversationSid) => {
         const g = store.groupInfo(conversationSid);
         return g ? { friendlyName: g.friendlyName, participants: g.participants } : null;
+      },
+      engagement: {
+        activeDays: (handle, sinceMs) => store.inboundDays(handle, sinceMs),
+        firstSeenMs: (handle) => store.firstInboundMs(handle),
       },
     },
   };

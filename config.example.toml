@@ -367,10 +367,14 @@ normalize_to_gsm7 = true
 # Twilio Advanced Opt-Out answers STOP/HELP/START at the service level; leave
 # true so we don't double-reply to keywords. Local consent is enforced anyway.
 carrier_handles_keywords = true
-# Who may start an SMS conversation. Empty allowlist = contacts the operator
-# can name (config contacts + macOS address book). Strangers require
-# allow_unknown_senders = true — SMS sessions live outside the guest-tier
-# machinery, so this is the door, closed by default.
+# Who may start an SMS conversation. With an empty allowlist: contacts the
+# operator can name (config contacts + macOS address book), anyone the
+# assistant texted first, anyone in a group text on this line with a named
+# contact, and anyone the operator let in (the `sms_admit` tool). A text from
+# anyone else is held, not dropped, and the operator's own conversation is
+# told who texted and what they said. A non-empty allowlist decides alone.
+# allow_unknown_senders = true answers every number — SMS sessions live
+# outside the guest-tier machinery, so this is the door, closed by default.
 allowlist = []
 allow_unknown_senders = false
 # Lines of SMS transcript shown on a cold start (chat.db knows nothing here).
@@ -519,6 +523,11 @@ port = 4747
 #                     # (cloudflared, ngrok, tailscale funnel). Used by tools that
 #                     # build links for the user's phone, e.g. the portal.
 #                     # Leave empty to fall back to http://<LAN-IP>:<port> (same-Wi-Fi only).
+# texts_app = ""      # The Texts app: the SMS line as a messaging app, in a window
+#                     # of its own (the dashboard's /texts page). Build it with
+#                     # native/texts-app/build.sh, which prints its path; put the
+#                     # path here and the dashboard opens it, in the background,
+#                     # whenever the harness starts. Empty: opened only by hand.
 
 # Instant-share: serve model-generated artifacts (HTML reports, charts, apps)
 # over a temporary authenticated Cloudflare tunnel. The daemon injects this

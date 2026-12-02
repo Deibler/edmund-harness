@@ -740,6 +740,7 @@ async function handleBatchInner(
     chatDb,
     contacts,
     guestTier: guest ? "guest" : null,
+    sms: deps.sms?.engagement,
   };
 
   // A capability this person might want to hear about, if any. Chosen once

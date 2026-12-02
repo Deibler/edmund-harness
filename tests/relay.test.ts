@@ -502,7 +502,7 @@ describe("relay tools read the running turn's depth", () => {
   test("runModel records the depth before either CLI runs the turn", () => {
     const model = readFileSync(join(import.meta.dir, "../src/model/runner.ts"), "utf8");
     const write = model.indexOf(
-      "store.setTurnDepth(rawInput.sessionKey, rawInput.inboundDepth ?? 0)",
+      "store.setTurnDepth(rawInput.sessionKey, rawInput.inboundDepth ?? 0, rawInput.senderHandle)",
     );
     expect(write).toBeGreaterThan(0);
     expect(write).toBeLessThan(model.indexOf("await runCodex(input, config, store)"));

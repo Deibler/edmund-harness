@@ -80,6 +80,9 @@ export function isLiveProfileChunk(ref: string): boolean {
 export type AutoRecallOptions = {
   /** Chat guid for scope filter. */
   chatGuid: string;
+  /** Other chats that are this same conversation (SearchScope `also`):
+   *  the person's conversation on the other line, a second chat.db row. */
+  alsoChatGuids?: string[];
   /** Master switch — see config `memory_recall.suggest_skills`, which records
    *  the measurement that keeps it off by default. */
   suggestSkills?: boolean;
@@ -304,7 +307,7 @@ export async function autoRecall(
   let recent: SearchHit[];
   try {
     recent = store.search(qvec, {
-      scope: { kind: "this-chat", chatGuid: opts.chatGuid },
+      scope: { kind: "this-chat", chatGuid: opts.chatGuid, also: opts.alsoChatGuids },
       rowKinds: RECALL_KINDS,
       queryText: text,
       sparseRescue: false,
@@ -345,7 +348,7 @@ export async function autoRecall(
   if (deepLimit > 0 && splitMs > 0) {
     try {
       deep = store.search(qvec, {
-        scope: { kind: "this-chat", chatGuid: opts.chatGuid },
+        scope: { kind: "this-chat", chatGuid: opts.chatGuid, also: opts.alsoChatGuids },
         rowKinds: RECALL_KINDS,
         queryText: text,
         sparseRescue: false,
@@ -416,7 +419,7 @@ export async function autoRecall(
       try {
         const hits = store
           .search(qvec, {
-            scope: { kind: "this-chat", chatGuid: opts.chatGuid },
+            scope: { kind: "this-chat", chatGuid: opts.chatGuid, also: opts.alsoChatGuids },
             rowKinds: RECALL_KINDS,
             queryText: text,
             sparseRescue: false,
@@ -457,7 +460,7 @@ export async function autoRecall(
   if (opts.senderHandle && senderLimit > 0) {
     try {
       senderInChat = store.search(qvec, {
-        scope: { kind: "this-chat", chatGuid: opts.chatGuid },
+        scope: { kind: "this-chat", chatGuid: opts.chatGuid, also: opts.alsoChatGuids },
         senderFilter: opts.senderHandle,
         rowKinds: ["message"],
         queryText: text,

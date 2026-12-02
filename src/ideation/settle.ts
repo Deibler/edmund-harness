@@ -11,9 +11,11 @@ import { readPersonFile } from "../persona/crud.ts";
 import { ContactBook } from "../sessions/contacts.ts";
 import { type SessionKey, chatIdFromKey } from "../sessions/key.ts";
 import { chatGuidsForSession } from "../sessions/session-scope.ts";
+import { SmsStore } from "../sms/store.ts";
 import { log } from "../util/log.ts";
 import { sweepDeliveries } from "./delivery.ts";
 import { isHeld } from "./pacing.ts";
+import { smsConversationOf, sweepSmsDeliveries } from "./sms-source.ts";
 import { type Ideation, IdeationStore } from "./store.ts";
 
 /**
@@ -321,7 +323,16 @@ export function pageStillToGive(
   let store: IdeationStore | null = null;
   try {
     store = new IdeationStore(config.paths.data_dir);
-    if (chatDb) {
+    const conversation = smsConversationOf(sessionKey);
+    if (conversation) {
+      // The link, if it was given, is in the text-message line's transcript.
+      const sms = new SmsStore(config.paths.data_dir);
+      try {
+        sweepSmsDeliveries(store, sms, sessionKey, conversation);
+      } finally {
+        sms.close();
+      }
+    } else if (chatDb) {
       const contacts = new ContactBook(config.contacts ?? []);
       const guids = chatGuidsForSession(sessionKey as SessionKey, chatDb, contacts);
       sweepDeliveries(store, chatDb, sessionKey, guids);

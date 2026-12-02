@@ -100,11 +100,12 @@ describe("sms inbound DM", () => {
     expect(channel.store.recentLines("+15551230001", 5).length).toBe(0);
   });
 
-  test("an unknown sender is ignored by default", async () => {
+  test("an unknown sender reaches no turn by default (held: see sms-admission.test.ts)", async () => {
     const { channel, enqueued } = makeChannel({}, []);
     channel.store.registerConversation("CHdm1", "dm", "+15551230001");
     await channel.onMessageAdded(dmParams());
     expect(enqueued.length).toBe(0);
+    expect(channel.store.held("+15551230001").length).toBe(1);
   });
 
   test("allow_unknown_senders opens the door deliberately", async () => {

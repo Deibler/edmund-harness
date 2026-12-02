@@ -12,6 +12,7 @@ import { sweepDeliveries } from "./delivery.ts";
 import { mayRun, runIdeator } from "./ideator.ts";
 import { nextLookMs } from "./pacing.ts";
 import { firstName, heldPage, heldPageText } from "./settle.ts";
+import { type SmsSource, smsConversationOf, sweepSmsDeliveries } from "./sms-source.ts";
 import type { IdeationStore } from "./store.ts";
 
 /**
@@ -38,12 +39,15 @@ export type ObserverDeps = {
   contacts: ContactBook;
   store: IdeationStore;
   agents: AgentStore;
+  /** The text-message line's transcript, when the line is on. Without it a
+   *  conversation on that line is never looked at. */
+  sms?: SmsSource | null;
   /** Guest and vouched DMs share the `imessage:dm:` namespace; main.ts wires
    *  the same rule that keeps them out of ghost outreach. */
   isExcludedSession?: (sessionKey: SessionKey) => boolean;
 };
 
-/** `people = ["*"]`: everyone in a one-to-one iMessage chat who isn't a guest. */
+/** `people = ["*"]`: everyone in a one-to-one chat, on either line, who isn't a guest. */
 const EVERYONE = "*";
 
 /**
@@ -58,10 +62,16 @@ export function eligible(
   contacts: ContactBook,
   sessionKey: SessionKey,
   isExcludedSession?: (sessionKey: SessionKey) => boolean,
+  smsOn = false,
 ): boolean {
   if (!config.ideation.enabled) return false;
   if (hostAccess(config) !== "full") return false;
-  if (!sessionKey.startsWith("imessage:dm:")) return false;
+  // One-to-one, on either line. A conversation on the text-message line
+  // counts only when its transcript can be read (sms-source.ts): looked at
+  // through chat.db it is an empty chat, and every pass would be wasted.
+  const oneToOne =
+    sessionKey.startsWith("imessage:dm:") || (smsOn && smsConversationOf(sessionKey) !== null);
+  if (!oneToOne) return false;
   if (isExcludedSession?.(sessionKey)) return false;
   if (config.ideation.people.includes(EVERYONE)) return true;
   const handle = contacts.canon(chatIdFromKey(sessionKey));
@@ -79,11 +89,9 @@ export class IdeationObserver {
   ) {}
 
   onMainReplied(sessionKey: SessionKey): void {
-    const { config, contacts, isExcludedSession } = this.deps;
-    if (this.stopped || !eligible(config, contacts, sessionKey, isExcludedSession)) return;
+    if (this.stopped || !this.mayLookAt(sessionKey)) return;
     try {
-      const guids = chatGuidsForSession(sessionKey, this.deps.chatDb, this.deps.contacts);
-      const n = sweepDeliveries(this.deps.store, this.deps.chatDb, sessionKey, guids);
+      const n = this.sweep(sessionKey);
       if (n > 0) log.info("ideation", "page link delivered", { session: sessionKey, n });
     } catch (err) {
       log.warn("ideation", "delivery sweep failed", { err: (err as Error).message });
@@ -105,10 +113,10 @@ export class IdeationObserver {
    * chat.db a moment after the send and must not be offered again.
    */
   heldPageBlock(sessionKey: SessionKey, nowMs = Date.now()): { id: string; block: string } | null {
-    const { config, contacts, isExcludedSession, store, chatDb } = this.deps;
-    if (this.stopped || !eligible(config, contacts, sessionKey, isExcludedSession)) return null;
+    const { store } = this.deps;
+    if (this.stopped || !this.mayLookAt(sessionKey)) return null;
     try {
-      sweepDeliveries(store, chatDb, sessionKey, chatGuidsForSession(sessionKey, chatDb, contacts));
+      this.sweep(sessionKey);
       const page = heldPage(store, sessionKey, nowMs);
       if (!page) return null;
       log.info("ideation", "held page offered in this turn", {
@@ -120,6 +128,24 @@ export class IdeationObserver {
       log.warn("ideation", "held page check failed", { err: (err as Error).message });
       return null;
     }
+  }
+
+  private mayLookAt(sessionKey: SessionKey): boolean {
+    const { config, contacts, isExcludedSession, sms } = this.deps;
+    return eligible(config, contacts, sessionKey, isExcludedSession, Boolean(sms));
+  }
+
+  /** Mark the pages whose link has been sent, on whichever line the conversation is. */
+  private sweep(sessionKey: SessionKey): number {
+    const { store, chatDb, contacts, sms } = this.deps;
+    const conversation = smsConversationOf(sessionKey);
+    if (conversation) return sms ? sweepSmsDeliveries(store, sms, sessionKey, conversation) : 0;
+    return sweepDeliveries(
+      store,
+      chatDb,
+      sessionKey,
+      chatGuidsForSession(sessionKey, chatDb, contacts),
+    );
   }
 
   private nameFor(sessionKey: SessionKey): string {

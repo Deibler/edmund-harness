@@ -33,7 +33,7 @@ import { loadPortalSecret, portalGeneration, portalToken, portalUrl } from "../p
 import type { ContactBook } from "../sessions/contacts.ts";
 import type { SessionKey } from "../sessions/key.ts";
 import { log } from "../util/log.ts";
-import { checkEligibility } from "./eligibility.ts";
+import { type SmsEngagement, checkEligibility } from "./eligibility.ts";
 import { type Announcement, AnnouncementStore } from "./store.ts";
 
 export type OfferDeps = {
@@ -42,6 +42,8 @@ export type OfferDeps = {
   chatDb: ChatDb;
   contacts: ContactBook;
   guestTier: string | null;
+  /** The text-message line's engagement (eligibility.ts); absent with the line off. */
+  sms?: SmsEngagement;
   /** Injectable so tests neither open the real db nor need a secret file. */
   store?: AnnouncementStore;
   now?: () => number;
@@ -75,10 +77,14 @@ export function pickOffer(sessionKey: SessionKey, deps: OfferDeps): Offer | null
     const live = store.liveAnnouncements(now);
     if (live.length === 0) return null;
 
+    // The same person's conversation on the other line. They are one person:
+    // told on one line is told, and the cooldown runs across both.
+    const sibling = otherLineKey(sessionKey);
     for (const announcement of live) {
       const existing = store.delivery(announcement.id, sessionKey);
       // Terminal states are terminal. Told once is the whole promise.
       if (existing?.state === "delivered" || existing?.state === "exhausted") continue;
+      if (sibling && store.delivery(announcement.id, sibling)?.state === "delivered") continue;
       if (existing && existing.offers >= cfg.max_offers) {
         store.markExhausted(announcement.id, sessionKey);
         continue;
@@ -97,9 +103,14 @@ export function pickOffer(sessionKey: SessionKey, deps: OfferDeps): Offer | null
         // The global cooldown asks "how long since they heard about
         // something ELSE" — this announcement's own prior offers are
         // governed by reoffer_cooldown_days and max_offers above.
-        lastOfferMs: store.lastOfferMs(sessionKey, announcement.id),
+        lastOfferMs: Math.max(
+          store.lastOfferMs(sessionKey, announcement.id),
+          // Anything they were offered on the other line counts, this one included.
+          sibling ? store.lastOfferMs(sibling) : 0,
+        ),
         config: cfg,
         minActiveDaysOverride: announcement.min_active_days,
+        sms: deps.sms,
         now,
       });
       if (!eligibility.eligible) return null;
@@ -131,6 +142,16 @@ export function pickOffer(sessionKey: SessionKey, deps: OfferDeps): Offer | null
   } finally {
     if (owned) store.close();
   }
+}
+
+/**
+ * A person's one-to-one conversation on the other line, by key, or null when
+ * there cannot be one (a group, an email address, anything that is not a DM).
+ */
+export function otherLineKey(sessionKey: SessionKey): SessionKey | null {
+  const m = /^(imessage|sms):dm:(\+?\d{8,15})$/.exec(sessionKey);
+  if (!m) return null;
+  return `${m[1] === "sms" ? "imessage" : "sms"}:dm:${m[2]}`;
 }
 
 /**

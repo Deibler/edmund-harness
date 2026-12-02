@@ -24,7 +24,9 @@ import { GhostPrefsStore } from "../../src/ghost/prefs.ts";
 import { ChatDb } from "../../src/imessage/db.ts";
 import { AddressBook } from "../../src/sessions/address-book.ts";
 import { ContactBook } from "../../src/sessions/contacts.ts";
+import { LearnedNames } from "../../src/sessions/learned-names.ts";
 import { StateStore } from "../../src/sessions/store.ts";
+import { SmsStore } from "../../src/sms/store.ts";
 import { SpendLedger } from "../../src/spend/ledger.ts";
 import { withAccessLog } from "../../src/util/access-log.ts";
 import { useBlocklist } from "../../src/util/blocklist.ts";
@@ -62,7 +64,11 @@ import { recallRoutes } from "./routes/recall.ts";
 import { recoveryRoutes } from "./routes/recovery.ts";
 import { sessionsRoutes } from "./routes/sessions.ts";
 import { skillsRoutes } from "./routes/skills.ts";
+import { smsRoutes } from "./routes/sms.ts";
+import { configureLabels } from "./services/labels.ts";
 import { LogTail } from "./services/logTail.ts";
+import { lazySmsSender } from "./services/smsSender.ts";
+import { textsAppPath } from "./services/textsApp.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "../..");
 const WEB_DIST = resolve(REPO_ROOT, "dashboard/web/dist");
@@ -103,6 +109,15 @@ async function main() {
   const addressBook = new AddressBook();
   const contacts = new ContactBook(config.contacts, addressBook);
   const chatDb = new ChatDb(config.paths.chat_db);
+  // The text-message line's own records, for the Texts page. Opened only
+  // when the line is on.
+  const smsStore = config.sms.enabled ? new SmsStore(config.paths.data_dir) : null;
+  const learnedNames = new LearnedNames(config.paths.data_dir);
+  const learnedName = (h: string) => learnedNames.get(contacts.canon(h));
+  // Every page names a conversation through one helper; this is what lets
+  // it name one on the text-message line.
+  configureLabels({ sms: smsStore, learnedName });
+  const smsSender = lazySmsSender(config, smsStore);
   // Generation-credit wallets + the runner that turns recorded payments
   // into OpenRouter limits (immediately after a webhook, and on a sweep).
   const credits = new CreditStore(config.paths.data_dir);
@@ -172,7 +187,15 @@ async function main() {
   api.route("/config", configRoutes());
   api.route("/daemon", daemonRoutes());
   api.route("/media", mediaRoutes({ state, contacts, chatDb }));
-  api.route("/messages", messagesRoutes({ state, chatDb, contacts }));
+  api.route(
+    "/messages",
+    messagesRoutes({
+      state,
+      chatDb,
+      contacts,
+      sms: smsStore ? { store: smsStore, sender: smsSender } : null,
+    }),
+  );
   api.route("/activity", activityRoutes({ state, crons, agents, contacts, chatDb, tail }));
   api.route("/alerts", alertsRoutes({ alerts }));
   api.route("/skills", skillsRoutes({ config, repoRoot: REPO_ROOT }));
@@ -181,10 +204,31 @@ async function main() {
   api.route("/recall", recallRoutes({ config, repoRoot: REPO_ROOT }));
   api.route("/recovery", recoveryRoutes({ state, contacts, chatDb, config }));
   api.route("/people", peopleRoutes({ state, contacts, chatDb, config, repoRoot: REPO_ROOT }));
-  api.route("/contacts", contactsRoutes());
+  api.route(
+    "/contacts",
+    contactsRoutes({
+      state,
+      contacts,
+      sms: smsStore,
+      learnedName,
+      ownHandles: config.self.handles,
+    }),
+  );
   api.route("/pool", poolRoutes({ config }));
   api.route("/metrics", metricsRoutes({ ledger: new SpendLedger(config.paths.data_dir) }));
   api.route("/credits", creditsRoutes({ config, store: credits, state, contacts, chatDb }));
+  api.route(
+    "/sms",
+    smsRoutes({
+      config,
+      store: smsStore,
+      state,
+      crons,
+      contacts,
+      learnedName,
+      sender: smsSender,
+    }),
+  );
   app.route("/api", api);
 
   // SPA fallback — serve built assets. In dev the user hits Vite on :5173.
@@ -221,6 +265,7 @@ async function main() {
   });
   console.log(`[dashboard] ready at http://${config.dashboard.bind}:${config.dashboard.port}`);
   console.log(`[dashboard] web dist: ${distExists ? WEB_DIST : "(missing — dev mode only)"}`);
+  openTextsApp(config.dashboard.texts_app);
 
   // ── Public-only listener ─────────────────────────────────────────────
   // What the standing cloudflared tunnel points at. Serves EXCLUSIVELY the
@@ -288,11 +333,35 @@ async function main() {
     state.close();
     alerts.close();
     bgJobs.close();
+    smsStore?.close();
+    learnedNames.close();
     chatDb.close();
     process.exit(0);
   };
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
+}
+
+/**
+ * Open the Texts app when [dashboard].texts_app names one. `open -g` starts
+ * it without bringing it forward, and does nothing to one already running,
+ * so a restart of the dashboard neither steals the screen nor piles up
+ * windows. A path that is not there is said once and is not an error: the
+ * app is a convenience, and the page it shows is served either way.
+ */
+function openTextsApp(configured: string): void {
+  const path = textsAppPath(configured, process.env.HOME ?? "");
+  if (!path) return;
+  if (!existsSync(path)) {
+    console.warn(`[dashboard] texts_app is set but not there: ${path}`);
+    return;
+  }
+  try {
+    Bun.spawn(["/usr/bin/open", "-g", "-a", path], { stdout: "ignore", stderr: "ignore" });
+    console.log(`[dashboard] opened ${path}`);
+  } catch (err) {
+    console.warn(`[dashboard] could not open ${path}: ${String(err)}`);
+  }
 }
 
 main().catch((err) => {

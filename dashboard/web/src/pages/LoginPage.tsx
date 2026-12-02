@@ -16,9 +16,11 @@ export function LoginPage() {
   // biome-ignore lint/correctness/useExhaustiveDependencies: setErr is a stable setState identity
   useEffect(() => setErr(null), [pin]);
 
+  // Where the person was going when they were asked to sign in. The Texts
+  // app opens /texts: sent to "/" after the PIN, it showed the dashboard.
+  const dest = (loc.state as { from?: string } | null)?.from ?? "/";
   if (loading) return null;
   if (status?.authenticated) {
-    const dest = (loc.state as { from?: string } | null)?.from ?? "/";
     return <Navigate to={dest} replace />;
   }
 
@@ -29,7 +31,7 @@ export function LoginPage() {
     setSubmitting(true);
     try {
       await login(pin);
-      nav("/", { replace: true });
+      nav(dest, { replace: true });
     } catch (e) {
       setErr(e instanceof Error ? e.message : "login failed");
     } finally {

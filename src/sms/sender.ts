@@ -45,6 +45,18 @@ export type SmsChannelDelivery = {
   silenced: boolean;
 };
 
+export type SmsDeliverArgs = {
+  chatGuid: string;
+  isGroup: boolean;
+  text: string;
+  /**
+   * A reply the line sends by rule (a carrier keyword answer), not something
+   * the assistant chose to say. It does not open the door to the recipient:
+   * a stranger who texts HELP is still a stranger.
+   */
+  system?: boolean;
+};
+
 export type SmsSenderOpts = {
   config: Config;
   creds: TwilioCreds;
@@ -70,11 +82,7 @@ type SmsMediaDelivery =
 export type SmsSender = {
   store: SmsStore;
   /** Route by chat guid: `sms:CH…` is a room, `sms:+1…` is a person. */
-  deliver: (args: {
-    chatGuid: string;
-    isGroup: boolean;
-    text: string;
-  }) => Promise<SmsChannelDelivery>;
+  deliver: (args: SmsDeliverArgs) => Promise<SmsChannelDelivery>;
   /** Send one file as MMS into the conversation, with an optional caption. */
   deliverMedia: (args: {
     chatGuid: string;
@@ -97,7 +105,7 @@ export function createSmsSender(opts: SmsSenderOpts): SmsSender {
 
   /** One DM body over the Messages API, with consent enforced HERE — the last
    *  gate before money and reach. */
-  const sendDm = async (to: string, body: string): Promise<SmsChannelDelivery> => {
+  const sendDm = async (to: string, body: string, system = false): Promise<SmsChannelDelivery> => {
     const consent = store.checkConsent(to);
     if (!consent.allowed) {
       return {
@@ -125,6 +133,10 @@ export function createSmsSender(opts: SmsSenderOpts): SmsSender {
       });
       if (res.ok) {
         sentChunks.push(chunk);
+        // Whoever the assistant texts may text back. This is the one place
+        // every DM send passes, so a reply can never again be refused
+        // because the send went out by some other route.
+        if (!system) store.admit(to, "texted-first");
         const segments = segmentCount(chunk);
         store.record({
           conversation: normalizeHandle(to),
@@ -197,11 +209,7 @@ export function createSmsSender(opts: SmsSenderOpts): SmsSender {
     return { sent: sentChunks.length, sentChunks, errors, silenced: false };
   };
 
-  const deliver = async (args: {
-    chatGuid: string;
-    isGroup: boolean;
-    text: string;
-  }): Promise<SmsChannelDelivery> => {
+  const deliver = async (args: SmsDeliverArgs): Promise<SmsChannelDelivery> => {
     if (!isSmsChatGuid(args.chatGuid)) {
       return {
         sent: 0,
@@ -212,7 +220,7 @@ export function createSmsSender(opts: SmsSenderOpts): SmsSender {
     }
     const conversationId = args.chatGuid.slice("sms:".length);
     if (conversationId.startsWith("CH")) return sendGroup(conversationId, args.text);
-    return sendDm(conversationId, args.text);
+    return sendDm(conversationId, args.text, args.system === true);
   };
 
   /**
@@ -301,6 +309,7 @@ export function createSmsSender(opts: SmsSenderOpts): SmsSender {
       return { ok: false, error: `couldn't post the file: ${String(err)}` };
     }
 
+    if (!isGroup) store.admit(target, "texted-first");
     const noun = mediaNoun({ contentType: prepared.contentType });
     store.record({
       conversation: isGroup ? conversationSid : normalizeHandle(target),

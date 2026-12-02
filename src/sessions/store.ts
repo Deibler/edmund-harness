@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { openDb } from "../db/open.ts";
-import { type SessionKey, isRetiredSession } from "./key.ts";
+import { type SessionKey, isRetiredSession, normalizeHandle } from "./key.ts";
 
 export type SessionRecord = {
   sessionKey: SessionKey;
@@ -184,6 +184,8 @@ export class StateStore {
     // In-place column adds for DBs that predate these columns. Each ALTER
     // is wrapped so a re-run on an already-migrated DB is a no-op.
     for (const sql of [
+      // Whose message started the turn (turnSender). Null for a scheduled turn.
+      "ALTER TABLE turn_depth ADD COLUMN sender TEXT",
       "ALTER TABLE sessions ADD COLUMN last_recovery_attempt_ms INTEGER NOT NULL DEFAULT 0",
       "ALTER TABLE sessions ADD COLUMN last_error_class TEXT",
       "ALTER TABLE sessions ADD COLUMN last_error_at_ms INTEGER NOT NULL DEFAULT 0",
@@ -341,12 +343,35 @@ export class StateStore {
     );
   }
 
-  /** Record the relay depth of the turn this session is starting. */
-  setTurnDepth(sessionKey: SessionKey, depth: number, atMs = Date.now()): void {
+  /**
+   * Record the turn this session is starting: its relay depth, and whose
+   * message started it. `sender` is null for a turn nobody's message started
+   * (a scheduled job, a relay arriving), and is written every time so that a
+   * later turn never inherits the person who started an earlier one.
+   */
+  setTurnDepth(
+    sessionKey: SessionKey,
+    depth: number,
+    sender: string | null = null,
+    atMs = Date.now(),
+  ): void {
     this.q(
-      `INSERT INTO turn_depth(session_key, depth, at_ms) VALUES (?, ?, ?)
-         ON CONFLICT(session_key) DO UPDATE SET depth = excluded.depth, at_ms = excluded.at_ms`,
-    ).run(sessionKey, depth, atMs);
+      `INSERT INTO turn_depth(session_key, depth, at_ms, sender) VALUES (?, ?, ?, ?)
+         ON CONFLICT(session_key) DO UPDATE SET
+           depth = excluded.depth, at_ms = excluded.at_ms, sender = excluded.sender`,
+    ).run(sessionKey, depth, atMs, sender ? normalizeHandle(sender) : null);
+  }
+
+  /**
+   * Whose message started the session's current turn, or null. In a DM that
+   * is the person the session belongs to; in a group it is the one way a
+   * tool can know which of the people in the room asked.
+   */
+  turnSender(sessionKey: SessionKey): string | null {
+    const row = this.q("SELECT sender FROM turn_depth WHERE session_key = ?").get(sessionKey) as
+      | { sender: string | null }
+      | undefined;
+    return row?.sender ?? null;
   }
 
   /** The relay depth of the session's current turn; 0 when none was recorded. */

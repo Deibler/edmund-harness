@@ -2,8 +2,9 @@ import { PageHeader } from "@/components/layout/PageHeader";
 import { Button } from "@/components/ui/Button";
 import { Card, CardBody, CardHeader } from "@/components/ui/Card";
 import { useToast } from "@/components/ui/Toast";
-import { useContacts, useSaveContacts } from "@/features/contacts/useContacts";
-import type { ContactDto } from "@api/types";
+import { useContacts, useSaveContacts, useUnsavedPeople } from "@/features/contacts/useContacts";
+import { relativeTime } from "@/lib/time";
+import type { ContactDto, UnsavedPersonDto } from "@api/types";
 import { useEffect, useRef, useState } from "react";
 
 /**
@@ -17,6 +18,7 @@ type DraftRow = { id: number; value: ContactDto };
 
 export function ContactsPage() {
   const { data, isLoading } = useContacts();
+  const unsaved = useUnsavedPeople();
   const save = useSaveContacts();
   const toast = useToast();
   const [draft, setDraft] = useState<DraftRow[]>([]);
@@ -49,6 +51,22 @@ export function ContactsPage() {
     setDirty(true);
   }
 
+  /** Start a contact for someone who has none, with what is known filled in. */
+  function addPerson(p: UnsavedPersonDto) {
+    setDraft((cur) => [
+      ...cur,
+      {
+        id: nextId.current++,
+        value: { name: p.learnedName ?? "", handles: [p.handle], notes: "" },
+      },
+    ]);
+    setDirty(true);
+  }
+
+  // Someone already in the draft is on their way to being saved.
+  const drafted = new Set(draft.flatMap((r) => r.value.handles));
+  const toName = (unsaved.data?.people ?? []).filter((p) => !drafted.has(p.handle));
+
   async function persist() {
     const cleaned = draft
       .map(({ value: c }) => ({
@@ -62,6 +80,7 @@ export function ContactsPage() {
       const res = await save.mutateAsync(cleaned);
       toast.push({ tone: "ok", title: "Contacts saved", description: `backup: ${res.backup}` });
       setDirty(false);
+      void unsaved.refetch();
     } catch (e) {
       toast.push({ tone: "danger", title: "Save failed", description: (e as Error).message });
     }
@@ -138,6 +157,40 @@ export function ContactsPage() {
           ))}
         </div>
       )}
+      {toName.length > 0 ? (
+        <Card className="mt-6">
+          <CardHeader title="People without a saved name" />
+          <CardBody>
+            <p className="text-xs text-muted mb-3">
+              Everyone the assistant has a conversation with, on iMessage or the text-message line,
+              that neither this list nor Contacts.app can name. Adding one here names them on every
+              page and lets them text the SMS line as a known contact.
+            </p>
+            <div className="divide-y divide-border">
+              {toName.map((p) => (
+                <div key={p.handle} className="flex items-center gap-3 py-2 text-sm">
+                  <div className="min-w-0 flex-1">
+                    <div className="font-mono">
+                      {p.handle}
+                      {p.learnedName ? (
+                        <span className="font-sans text-muted"> · called {p.learnedName}</span>
+                      ) : null}
+                    </div>
+                    <div className="text-xs text-muted truncate">
+                      {p.lines.map((l) => (l === "sms" ? "SMS" : "iMessage")).join(" and ")} ·{" "}
+                      {p.seenIn.join("; ")}
+                      {p.lastSeenMs ? ` · last heard ${relativeTime(p.lastSeenMs)}` : ""}
+                    </div>
+                  </div>
+                  <Button size="sm" onClick={() => addPerson(p)}>
+                    Add as contact
+                  </Button>
+                </div>
+              ))}
+            </div>
+          </CardBody>
+        </Card>
+      ) : null}
     </div>
   );
 }

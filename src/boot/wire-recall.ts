@@ -18,10 +18,11 @@ import { sandboxDir } from "../persona/sandbox.ts";
 import { anyVoiceLive } from "../sessions/call-binding.ts";
 import type { ContactBook } from "../sessions/contacts.ts";
 import type { SessionKey } from "../sessions/key.ts";
-import { chatGuidsForSession } from "../sessions/session-scope.ts";
+import { chatGuidsForSession, relatedChatGuids } from "../sessions/session-scope.ts";
 import type { StateStore } from "../sessions/store.ts";
 import { skillVisibleTo } from "../skills/author.ts";
 import { readDb } from "../skills/installer.ts";
+import { SmsStore } from "../sms/store.ts";
 import { humanCount, progressBar } from "../util/log.ts";
 
 /**
@@ -194,6 +195,13 @@ export function wireRecall(args: {
       // conversation rather than only the one they were written in.
       PERSONA_DIR,
     );
+    // The text-message line's transcript is indexed beside chat.db's. Its
+    // own handle on the store: the channel's is created later in the boot,
+    // and SQLite is content with two readers.
+    if (config.sms.enabled) {
+      const smsTranscript = new SmsStore(config.paths.data_dir);
+      indexer.attachSms((afterId, limit) => smsTranscript.rowsAfter(afterId, limit));
+    }
     const adaptiveThreshold = config.memory_recall.adaptive_retick_threshold;
     const kickPath = resolve(config.paths.data_dir, "run", "recall-reindex.kick");
     let lastCoverageLogAt = 0;
@@ -330,6 +338,9 @@ export function wireRecall(args: {
         }
         const result = await autoRecall(queryText, provider!, store!, {
           chatGuid,
+          // One person, two lines: what they said by text is in reach of
+          // their iMessage conversation, and the other way round.
+          alsoChatGuids: sessionKey ? relatedChatGuids(sessionKey, chatDb, contacts) : undefined,
           limit: config.memory_recall.auto_recall_limit,
           minScore: config.memory_recall.auto_recall_min_score,
           // Being addressed by name is not a subject to search for.

@@ -110,6 +110,7 @@ import { makeSkillSuggester } from "./skills/suggest.ts";
 import { createSmsChannel } from "./sms/channel.ts";
 import { resolveTwilioCreds } from "./sms/creds.ts";
 import { startSmsServer } from "./sms/server.ts";
+import { SmsStore } from "./sms/store.ts";
 import { ensureTwilioWebhooks } from "./sms/twilio-config.ts";
 import { startWatch } from "./watch/runtime.ts";
 
@@ -326,6 +327,9 @@ async function main() {
   };
   const ghostObserver = new GhostObserver(ghostDeps);
   ghostObserver.start();
+  // Set once the SMS channel is up (below): how the sweep learns of a reply
+  // on the text-message line, which chat.db never sees.
+  let smsFirstInboundAfter: ((id: string, sinceMs: number) => number | null) | undefined;
   // Engagement-outcome backfill: stamp engaged/ignored on proactive fires
   // from observable behavior (did the user text back within the window?).
   // Without this, every fire stays outcome=null forever and engagement
@@ -333,7 +337,7 @@ async function main() {
   const outcomeSweep = setInterval(
     () => {
       try {
-        sweepFireOutcomes({ prefs: ghostPrefs, chatDb, state, contacts });
+        sweepFireOutcomes({ prefs: ghostPrefs, chatDb, state, contacts, smsFirstInboundAfter });
       } catch (err) {
         console.error("[brown-nose-outcome] sweep failed", err);
       }
@@ -353,6 +357,9 @@ async function main() {
         contacts,
         store: new IdeationStore(config.paths.data_dir),
         agents: new AgentStore(config.paths.data_dir),
+        // Its own handle on the transcript: the channel's store is made
+        // further down, and this only reads.
+        sms: config.sms.enabled ? new SmsStore(config.paths.data_dir) : null,
         isExcludedSession: isGuestExcludedSession,
       })
     : undefined;
@@ -794,11 +801,35 @@ async function main() {
         // contacts or the macOS address book. The admission gate when no
         // explicit allowlist is configured.
         isKnownSender: (h) => contacts.displayName(h) !== null,
+        describeSender: (h) => contacts.label(h),
+        // A held text is reported in the operator's own conversation, as a
+        // system event the assistant answers: it says who texted and can be
+        // told to let them in. With no such conversation the alert path
+        // carries the bare fact instead.
+        notifyOperator: (text) => {
+          const operator = config.alerts.operator_handle.trim();
+          const key = operator ? `imessage:dm:${contacts.canon(operator)}` : null;
+          if (key && state.getSession(key)) {
+            crons.create({
+              sessionKey: key,
+              systemEvent: text,
+              schedule: { kind: "once", atMs: Date.now() },
+              gracePeriodMs: null,
+            });
+            return;
+          }
+          void alert.notify({
+            category: "sms-held",
+            error:
+              "A text to the SMS line was held: the sender is not admitted. `edmund logs` has it.",
+          });
+        },
         statusCallbackUrl: config.sms.public_base_url
           ? `${config.sms.public_base_url.replace(/\/+$/, "")}/sms/status`
           : undefined,
       });
       setSmsDeliverer(smsChannel.deliverer);
+      smsFirstInboundAfter = (id, sinceMs) => smsChannel.store.firstInboundAfter(id, sinceMs);
       deps.sms = smsChannel.depsProviders;
       ghostDeps.sms = smsChannel.depsProviders;
       // Public origin resolution: an explicit public_base_url (a stable named
@@ -875,6 +906,7 @@ async function main() {
           clearInterval(smsRepointInterval);
           setSmsDeliverer(null);
           smsServer.stop();
+          smsChannel.stop();
           smsChannel.store.close();
         },
       };

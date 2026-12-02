@@ -17,13 +17,12 @@ import {
   isBrownNoseEvent,
 } from "../../../src/ghost/queue.ts";
 import { runGhostTick } from "../../../src/ghost/think.ts";
-import { getGroupParticipants } from "../../../src/imessage/participants.ts";
 import { sandboxDir } from "../../../src/persona/sandbox.ts";
 import type { ContactBook } from "../../../src/sessions/contacts.ts";
 import type { SessionKey } from "../../../src/sessions/key.ts";
 import { chatIdFromKey, isGroupSession } from "../../../src/sessions/key.ts";
 import type { StateStore } from "../../../src/sessions/store.ts";
-import { sessionLabel } from "../services/labels.ts";
+import { sessionChannel, sessionLabel, sessionMembers } from "../services/labels.ts";
 
 type Deps = {
   state: StateStore;
@@ -56,17 +55,8 @@ export function brownnoseRoutes(deps: Deps): Hono {
   const app = new Hono();
   const labelDeps = { contacts: deps.contacts, chatDb: deps.chatDb };
 
-  /** Group member display names (groups only). */
-  const membersOf = (key: SessionKey): string[] => {
-    if (!isGroupSession(key)) return [];
-    try {
-      return getGroupParticipants(deps.chatDb, chatIdFromKey(key)).map(
-        (h) => deps.contacts.displayName(h) ?? h,
-      );
-    } catch {
-      return [];
-    }
-  };
+  /** Group member display names (groups only), on either line. */
+  const membersOf = (key: SessionKey): string[] => sessionMembers(key, labelDeps);
 
   app.get("/", (c) => {
     const sessions = deps.state.listSessions();
@@ -97,6 +87,7 @@ export function brownnoseRoutes(deps: Deps): Hono {
         sessionKey: key,
         label: sessionLabel(key, labelDeps),
         isGroup: isGroupSession(key),
+        channel: sessionChannel(key),
         members: membersOf(key),
         lastInboundMs: s.lastInboundMs || null,
         lastOutboundMs: s.lastOutboundMs || null,
@@ -177,6 +168,7 @@ export function brownnoseRoutes(deps: Deps): Hono {
       sessionKey: key,
       label: sessionLabel(key, labelDeps),
       isGroup: isGroupSession(key),
+      channel: sessionChannel(key),
       handle: chatIdFromKey(key),
       members: membersOf(key),
       lastInboundMs: session?.lastInboundMs || null,

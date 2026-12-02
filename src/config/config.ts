@@ -426,19 +426,21 @@ export const ConfigSchema = z.object({
         .default(
           "This is an automated assistant line. Reply STOP to unsubscribe. Msg & data rates may apply.",
         ),
-      /** Numbers allowed to start a conversation. Empty = anyone who texts in
-       *  (still subject to the normal DM gate and guest tiers). */
+      /** Numbers allowed to start a conversation. With entries, this list
+       *  alone decides. Empty = the rule in src/sms/admission.ts: people the
+       *  operator can name, people the line already has a tie to. */
       allowlist: z.array(z.string()).default([]),
       /** History lines pulled from the SMS transcript on a cold start. */
       history_messages: z.number().int().nonnegative().default(20),
       /** Loopback port the daemon's webhook listener binds. The named
        *  Cloudflare tunnel is the only route in from outside. */
       webhook_port: z.number().int().positive().default(4790),
-      /** Admit SMS from numbers the contact book has never heard of. Off by
-       *  default: a phone number is publicly dialable in a way an iMessage
-       *  address is not, and an unknown sender reaching the model would
-       *  arrive OUTSIDE the guest-tier machinery (sms sessions are not
-       *  imessage:dm: keys). Turning this on is a deliberate act. */
+      /** Admit SMS from numbers nobody has ever heard of. Off by default: a
+       *  phone number is publicly dialable in a way an iMessage address is
+       *  not, and an unknown sender reaching the model would arrive OUTSIDE
+       *  the guest-tier machinery (sms sessions are not imessage:dm: keys).
+       *  Turning this on is a deliberate act. Off, such a text is held and
+       *  the operator told (src/sms/held.ts); it is never dropped. */
       allow_unknown_senders: z.boolean().default(false),
     })
     .default({}),
@@ -898,6 +900,12 @@ export const ConfigSchema = z.object({
        *  (scripts/setup-portal-tunnel.sh). The PIN dashboard/API/SPA stay
        *  on `port` and are never exposed. */
       public_port: z.number().int().positive().default(4749),
+      /** Path of the Texts app, the window onto the dashboard's /texts page
+       *  (native/texts-app/build.sh builds it and prints the path). When set,
+       *  the dashboard opens it, in the background, each time it starts: the
+       *  SMS line's window is then there whenever the harness is. Empty, the
+       *  app is only ever opened by hand. A leading `~/` is the home folder. */
+      texts_app: z.string().default(""),
     })
     .default({
       port: 4747,
@@ -906,6 +914,7 @@ export const ConfigSchema = z.object({
       session_days: 30,
       external_url: "",
       public_port: 4749,
+      texts_app: "",
     }),
   /** `[cloudflare]` — owned by integrations/cloudflare-browser/config.ts. */
   cloudflare: z.unknown().optional(),

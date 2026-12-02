@@ -5,6 +5,7 @@ import { chatIdFromKey, isGroupSession } from "../../sessions/key.ts";
 import { StateStore } from "../../sessions/store.ts";
 import { genId } from "../../util/ids.ts";
 import type { ToolContext } from "../context.ts";
+import { relayOrigin, smsDirectory } from "./contacts.ts";
 import type { ToolDef } from "./types.ts";
 
 /**
@@ -83,8 +84,7 @@ export function errandTools(ctx: ToolContext): ToolDef[] {
           );
         }
         const originatorHandle = chatIdFromKey(ctx.sessionKey);
-        const originatorDisplayName =
-          ctx.contacts.displayName(originatorHandle) ?? originatorHandle;
+        const originatorDisplayName = ctx.contacts.label(originatorHandle) ?? originatorHandle;
 
         const errands = new ErrandStore(ctx.dataDir);
         const state = new StateStore(ctx.dataDir);
@@ -104,6 +104,9 @@ export function errandTools(ctx: ToolContext): ToolDef[] {
             groupChatId: args.group_chat_id,
             inboundDepth: state.turnDepth(ctx.sessionKey),
             errandId: pendingId,
+            // The answer comes back by report_errand, but a follow-up should
+            // still reach the asker on the line they are on.
+            replyTo: relayOrigin(ctx, state).replyTo,
           },
           {
             config: ctx.config,
@@ -111,6 +114,8 @@ export function errandTools(ctx: ToolContext): ToolDef[] {
             contacts: ctx.contacts,
             state,
             crons: ctx.cron,
+            // A contact who is only on the text-message line is asked there.
+            sms: smsDirectory(ctx),
           },
         );
         if (!result.ok) return err(result.error);

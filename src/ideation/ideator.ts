@@ -11,7 +11,14 @@ import { getSpendLedger, recordSpend } from "../spend/ledger.ts";
 import { easternDate, easternDateTime } from "../util/clock.ts";
 import { repliedBetween } from "./delivery.ts";
 import { dailyGate, pageGate } from "./pacing.ts";
-import { verifyRecurrence } from "./recurrence.ts";
+import { type RecurrenceCheck, type RecurrenceRule, verifyRecurrence } from "./recurrence.ts";
+import {
+  type SmsSource,
+  smsConversationOf,
+  smsLines,
+  smsRepliedBetween,
+  verifySmsRecurrence,
+} from "./sms-source.ts";
 import { type IdeationStore, type InterestThread, threadKey } from "./store.ts";
 
 /**
@@ -114,17 +121,19 @@ export type IdeatorDeps = {
   chatDb: ChatDb;
   contacts: ContactBook;
   store: IdeationStore;
+  /** The text-message line's transcript, when the line is on (sms-source.ts). */
+  sms?: SmsSource | null;
 };
 
 // ─── the transcript ────────────────────────────────────────────────────
 
-/** A month of the conversation, their lines numbered by chat.db row so they can be cited. */
-function buildTranscript(
+/** A month of an iMessage conversation, from chat.db. */
+function chatDbLines(
   chatDb: ChatDb,
   chatGuids: string[],
   sinceMs: number,
   untilMs: number,
-): { text: string; theirLines: number } {
+): HistoryLine[] {
   const byRow = new Map<number, HistoryLine>();
   for (const guid of chatGuids) {
     for (const l of getRecentMessages(chatDb, guid, Number.MAX_SAFE_INTEGER, 4000)) {
@@ -132,7 +141,12 @@ function buildTranscript(
         byRow.set(l.rowId, l);
     }
   }
-  const lines = [...byRow.values()].sort((a, b) => a.timestampMs - b.timestampMs);
+  return [...byRow.values()];
+}
+
+/** A month of the conversation, their lines numbered by row so they can be cited. */
+function buildTranscript(unsorted: HistoryLine[]): { text: string; theirLines: number } {
+  const lines = [...unsorted].sort((a, b) => a.timestampMs - b.timestampMs);
   const clean = (s: string) => s.replace(/￼/g, "[attachment]").replace(/\s+/g, " ").trim();
   const render = (replyChars: number, from: number) =>
     lines
@@ -278,6 +292,8 @@ export function pickCandidate(
   ctx: {
     chatDb: ChatDb;
     chatGuids: string[];
+    /** Checks a thread's cited rows, for a conversation chat.db does not hold. */
+    verify?: (rowIds: number[], rule: RecurrenceRule) => RecurrenceCheck;
     nowMs: number;
     /** When a non-failed page was last made for this thread, by thread key. */
     lastBuiltMs: (threadKey: string) => number | null;
@@ -285,7 +301,9 @@ export function pickCandidate(
 ): { threads: VerifiedThread[]; pick: Pick | null; turnedDown: IdeatorResult["turnedDown"] } {
   const rule = { nowMs: ctx.nowMs, windowDays: WINDOW_DAYS, minDays: MIN_DAYS };
   const threads: VerifiedThread[] = out.threads.map((t) => {
-    const check = verifyRecurrence(ctx.chatDb, ctx.chatGuids, t.evidence, rule);
+    const check = ctx.verify
+      ? ctx.verify(t.evidence, rule)
+      : verifyRecurrence(ctx.chatDb, ctx.chatGuids, t.evidence, rule);
     return {
       label: t.label,
       category: t.category,
@@ -353,9 +371,14 @@ export function mayRun(
 ): { ok: true } | { ok: false; why: string } {
   // How often one person gets a page (src/ideation/pacing.ts), then how many
   // anyone gets today, then money.
-  const guids = chatGuidsForSession(sessionKey, deps.chatDb, deps.contacts);
+  const conversation = smsConversationOf(sessionKey);
+  const sms = conversation ? deps.sms : null;
+  if (conversation && !sms) return { ok: false, why: "the text-message line is off" };
+  const guids = conversation ? [] : chatGuidsForSession(sessionKey, deps.chatDb, deps.contacts);
   const pace = pageGate(deps.store.listForSession(sessionKey), nowMs, (from, to) =>
-    repliedBetween(deps.chatDb, guids, from, to),
+    conversation && sms
+      ? smsRepliedBetween(sms, conversation, from, to)
+      : repliedBetween(deps.chatDb, guids, from, to),
   );
   if (!pace.ok) return pace;
   const today = dailyGate(deps.store.allBuildsSince(nowMs - DAY));
@@ -384,7 +407,12 @@ export async function runIdeator(
 ): Promise<IdeatorResult> {
   const nowMs = opts.asOfMs ?? Date.now();
   const handle = chatIdFromKey(sessionKey);
-  const chatGuids = chatGuidsForSession(sessionKey, deps.chatDb, deps.contacts);
+  // A conversation on the text-message line is read from that line's own
+  // transcript and from nowhere else: the same person's iMessage chat is a
+  // different conversation, with pages of its own.
+  const conversation = smsConversationOf(sessionKey);
+  const sms = conversation ? (deps.sms ?? null) : null;
+  const chatGuids = conversation ? [] : chatGuidsForSession(sessionKey, deps.chatDb, deps.contacts);
   const empty = (outcome: IdeatorResult["outcome"], reason: string): IdeatorResult => ({
     outcome,
     reason,
@@ -393,9 +421,16 @@ export async function runIdeator(
     pick: null,
     turnedDown: [],
   });
-  if (chatGuids.length === 0) return empty("skipped", "no chat for this session");
+  if (conversation ? !sms : chatGuids.length === 0) {
+    return empty("skipped", "no chat for this session");
+  }
 
-  const transcript = buildTranscript(deps.chatDb, chatGuids, nowMs - WINDOW_DAYS * DAY, nowMs);
+  const sinceMs = nowMs - WINDOW_DAYS * DAY;
+  const transcript = buildTranscript(
+    conversation && sms
+      ? smsLines(sms, conversation, sinceMs, nowMs)
+      : chatDbLines(deps.chatDb, chatGuids, sinceMs, nowMs),
+  );
   if (transcript.theirLines < MIN_DAYS) return empty("skipped", "too little conversation");
   const person = readPersonFile(handle);
   const built = deps.store
@@ -475,6 +510,10 @@ export async function runIdeator(
   const { threads, pick, turnedDown } = pickCandidate(out, {
     chatDb: deps.chatDb,
     chatGuids,
+    verify:
+      conversation && sms
+        ? (rowIds, rule) => verifySmsRecurrence(sms, conversation, rowIds, rule)
+        : undefined,
     nowMs,
     lastBuiltMs: (key) => {
       const last = deps.store.lastForThread(sessionKey, key);
