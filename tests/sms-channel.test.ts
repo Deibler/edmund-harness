@@ -23,6 +23,9 @@ type Enq = {
   msg: { text: string; isGroup: boolean; fromHandle: string; chatGuid: string; service: string };
 };
 
+// Each channel arms a timer when it is made; a test stops what it started.
+let started: { stop: () => void }[] = [];
+
 function makeChannel(smsOver: Record<string, unknown> = {}, known: string[] = ["+15551230001"]) {
   const enqueued: Enq[] = [];
   const pipeline = {
@@ -36,6 +39,7 @@ function makeChannel(smsOver: Record<string, unknown> = {}, known: string[] = ["
     ownNumber: OWN,
     isKnownSender: (h) => known.includes(h),
   });
+  started.push(channel);
   return { channel, enqueued };
 }
 
@@ -54,6 +58,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   globalThis.fetch = realFetch;
+  for (const c of started) c.stop();
+  started = [];
 });
 
 const dmParams = (over: Record<string, string> = {}) => ({

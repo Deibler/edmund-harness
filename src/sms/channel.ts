@@ -7,7 +7,13 @@ import { log } from "../util/log.ts";
 import { admitSmsSender } from "./admission.ts";
 import { type TwilioCreds, fetchConversationParticipants } from "./client.ts";
 import { estimateInboundUsd } from "./costs.ts";
-import { type HeldSender, dueHeldNotices, foldHeldIntoTranscript, heldNoticeText } from "./held.ts";
+import {
+  HELD_QUIET_MS,
+  type HeldSender,
+  dueHeldNotices,
+  foldHeldIntoTranscript,
+  heldNoticeText,
+} from "./held.ts";
 import { classifyKeyword, keywordReply } from "./inbound.ts";
 import {
   type FetchMessageMedia,
@@ -69,7 +75,10 @@ export type SmsRuntime = {
    * move the clock instead of waiting for it.
    */
   flushHeld: (now?: number) => void;
-  /** Cancel the held-text timer. The store is closed by whoever opened the channel. */
+  /**
+   * Stop looking for held texts, for good: no timer is left and the store is
+   * not read again. The store is closed by whoever opened the channel.
+   */
   stop: () => void;
 };
 
@@ -152,6 +161,7 @@ export function createSmsChannel(opts: {
   // is read from the store each time, so a restart loses nothing: the first
   // look after start reports whatever the last process had not.
   let heldTimer: ReturnType<typeof setTimeout> | null = null;
+  let stopped = false;
   const armHeld = (atMs: number | null): void => {
     if (heldTimer) clearTimeout(heldTimer);
     heldTimer = null;
@@ -161,32 +171,45 @@ export function createSmsChannel(opts: {
     heldTimer = setTimeout(() => flushHeld(), delay);
     heldTimer.unref?.();
   };
+  // Nothing in here may throw. The timer that calls it has no caller to
+  // catch anything, and an uncaught exception ends the daemon: a store that
+  // could not be read would end it again five seconds into every start.
   const flushHeld = (now = Date.now()): void => {
-    const { due, nextCheckMs } = dueHeldNotices(store.held(), now, store.lastHeldNoticeMs());
-    if (due.length > 0) {
-      const senders: HeldSender[] = due.map((texts) => ({
-        handle: texts[0]!.handle,
-        label: opts.describeSender?.(texts[0]!.handle) ?? null,
-        texts,
-      }));
-      const text = heldNoticeText(senders, { timeZone: opts.timeZone });
-      try {
-        if (opts.notifyOperator) opts.notifyOperator(text);
-        else log.warn("sms", "held texts, and no operator conversation to tell", { text });
-        store.markHeldNotified(
-          due.flat().map((t) => t.messageSid),
-          now,
-        );
-        log.info("sms", "operator told of held texts", {
-          senders: senders.map((s) => s.handle).join(","),
-          texts: due.flat().length,
-        });
-      } catch (err) {
-        // Not marked, so the next look tries again.
-        log.warn("sms", "could not report held texts", { err: String(err) });
-      }
+    if (stopped) return;
+    let nextCheckMs: number | null;
+    try {
+      const look = dueHeldNotices(store.held(), now, store.lastHeldNoticeMs());
+      nextCheckMs = look.nextCheckMs;
+      if (look.due.length > 0) reportHeld(look.due, now);
+    } catch (err) {
+      // What is held is still in the store, so a later look finds it.
+      log.warn("sms", "could not look for held texts", { err: String(err) });
+      nextCheckMs = Date.now() + HELD_QUIET_MS;
     }
     armHeld(nextCheckMs);
+  };
+  const reportHeld = (due: HeldSender["texts"][], now: number): void => {
+    const senders: HeldSender[] = due.map((texts) => ({
+      handle: texts[0]!.handle,
+      label: opts.describeSender?.(texts[0]!.handle) ?? null,
+      texts,
+    }));
+    const text = heldNoticeText(senders, { timeZone: opts.timeZone });
+    try {
+      if (opts.notifyOperator) opts.notifyOperator(text);
+      else log.warn("sms", "held texts, and no operator conversation to tell", { text });
+      store.markHeldNotified(
+        due.flat().map((t) => t.messageSid),
+        now,
+      );
+      log.info("sms", "operator told of held texts", {
+        senders: senders.map((s) => s.handle).join(","),
+        texts: due.flat().length,
+      });
+    } catch (err) {
+      // Not marked, so the next look tries again.
+      log.warn("sms", "could not report held texts", { err: String(err) });
+    }
   };
   // After start, not during it: whoever is told may not be wired yet.
   armHeld(Date.now() + 5_000);
@@ -447,7 +470,10 @@ export function createSmsChannel(opts: {
     deliverer,
     onMessageAdded,
     flushHeld,
-    stop: () => armHeld(null),
+    stop: () => {
+      stopped = true;
+      armHeld(null);
+    },
     depsProviders: {
       history: (conversationId, limit) => store.recentLines(conversationId, limit),
       groupInfo: (conversationSid) => {

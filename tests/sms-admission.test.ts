@@ -58,6 +58,26 @@ function makeChannel(
   return { channel, enqueued, notices, dataDir };
 }
 
+/**
+ * Every timer set while this is in place is collected and never run, so a
+ * test can run one itself instead of waiting for it.
+ */
+function captureTimers(): { callbacks: (() => void)[]; restore: () => void } {
+  const real = globalThis.setTimeout;
+  const callbacks: (() => void)[] = [];
+  globalThis.setTimeout = ((cb: () => void) => {
+    callbacks.push(cb);
+    // A real handle, already spent, so clearing it and unref both work.
+    return real(() => {}, 0);
+  }) as unknown as typeof setTimeout;
+  return {
+    callbacks,
+    restore: () => {
+      globalThis.setTimeout = real;
+    },
+  };
+}
+
 const realFetch = globalThis.fetch;
 let sent: string[] = [];
 beforeEach(() => {
@@ -167,6 +187,53 @@ describe("a text from a number that is not admitted", () => {
     expect(bare.store.held(STRANGER)[0]!.notifiedMs).not.toBeNull();
     bare.stop();
     channel.stop();
+  });
+
+  // The look runs from a timer, where a throw has no caller: it ends the
+  // process. Found when a suite removed a channel's data folder and the look
+  // armed at start failed whichever test was running five seconds later.
+  test("the timer's look survives a store that cannot be read, and looks again", () => {
+    const timers = captureTimers();
+    try {
+      const { channel } = makeChannel();
+      const armedAtStart = timers.callbacks.splice(0);
+      expect(armedAtStart.length).toBeGreaterThan(0);
+      channel.store.held = () => {
+        throw new Error("disk I/O error");
+      };
+      for (const look of armedAtStart) expect(look).not.toThrow();
+      // Armed again: the texts are still in the store for a later look.
+      expect(timers.callbacks.length).toBe(1);
+      channel.stop();
+    } finally {
+      timers.restore();
+    }
+  });
+
+  test("a stopped channel never reads the store again, and still holds a late text", async () => {
+    const timers = captureTimers();
+    try {
+      const { channel } = makeChannel();
+      channel.store.registerConversation("CHdmStranger", "dm", STRANGER);
+      const armedAtStart = timers.callbacks.splice(0);
+      channel.stop();
+      const held = channel.store.held.bind(channel.store);
+      let reads = 0;
+      channel.store.held = (handle?: string) => {
+        reads++;
+        return held(handle);
+      };
+      // A timer that was already firing, a look asked for, and a text that
+      // was still on its way in when the channel stopped.
+      for (const look of armedAtStart) look();
+      channel.flushHeld(Date.now() + HELD_QUIET_MS + 1_000);
+      await channel.onMessageAdded(dm(STRANGER, "are you still there"));
+      expect(reads).toBe(0);
+      expect(timers.callbacks.length).toBe(0);
+      expect(held(STRANGER).length).toBe(1);
+    } finally {
+      timers.restore();
+    }
   });
 });
 

@@ -75,6 +75,8 @@ type Enq = {
 };
 
 let dirs: string[] = [];
+// Each channel arms a timer when it is made; a test stops what it started.
+let started: { stop: () => void }[] = [];
 let mcsStatus = 200;
 let fetchCalls: { url: string; auth: string | null }[] = [];
 const realFetch = globalThis.fetch;
@@ -108,6 +110,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   globalThis.fetch = realFetch;
+  for (const c of started) c.stop();
+  started = [];
   for (const d of dirs) rmSync(d, { recursive: true, force: true });
   dirs = [];
 });
@@ -144,6 +148,7 @@ function makeChannel(media: unknown[] | null = restMedia) {
     participants: [AUTHOR, OTHER],
   });
   channel.store.registerConversation(DM_CONV, "dm", AUTHOR);
+  started.push(channel);
   return { channel, enqueued, lookups };
 }
 
