@@ -1,5 +1,465 @@
 # Changelog
 
+## 0.4.0
+
+### Minor Changes
+
+- a101728: Answer faster without changing models.
+  
+  - Workers run with `CLAUDE_CODE_TRANSCRIPT_LOCAL_GC`, so a conversation's transcript is cut back to its live part at each compaction. The operator's DM transcript had reached 1.3 GB, of which 4 MB was live. A resume of that file loaded in 1.6–2.2 s; trimmed, in 0.4 s.
+  - Recall no longer waits behind the indexer:
+    - Person, group and self files re-embed only chunks whose text changed, where every append to an archive used to re-embed all of it (300–650 chunks).
+    - Live queries go before queued index work, and index batches are 2 texts so a query never waits long for one in flight.
+    - The embedding model is loaded while a new message's debounce window runs.
+    - One BM25 lookup serves every recall leg.
+    - The coverage document counts that blocked the daemon on every tick are computed every 10 minutes.
+  - Recall per question on the replay eval: 145–171 ms median, against 323–342 ms, with identical results on all 81 records.
+  - The memory governor evicts one least-recently-used idle worker per sample at its soft limit, sparing any used in the last 10 minutes, instead of every warm worker. Those flushes caused 67 of 156 cold starts in the operator's DM from 10-20 to 10-29. Worker pids now show in pool stats.
+  - A session that needed the browser keeps it on its next spawns for a day, so its next link no longer recycles the worker.
+  - Cold spawns log how long the CLI took to load and to the first token, and the transcript size they resumed.
+  - `scripts/recall-eval.ts` reads compaction times from the daemon log (`--compactions-from-log`), and matches needles with a plain loop: Bun 1.3.9 returned a wrong `findIndex` result mid-run.
+- 3906d95: Add the printer integration: Edmund can see and run a Bambu Lab printer over the LAN (status, AMS filament, camera, errors in Bambu's words, timelapses), slice with Bambu Studio's engine and any setting while reading every slicer warning, preview toolpaths with seams, supports and overhangs, wake on progress, finish, errors and filament changes, give each print a live page, and search, download and alter MakerWorld models. A print starts only after the approver's yes, read from Messages, with the approved filament loaded and an independently checked empty plate; cancel and resume need their own yes, and there is no pause.
+- 7dabbb1: Calls are not cut off by the daemon, do not open on silence, and leave less dead air. Measured from all 43 calls and 79 exchanges in `data/db/calls.db` and the daemon log, 2026-10-29 to 11-12.
+  
+  **Calls that were dropped**
+  
+  - **The memory governor no longer restarts the daemon during a call.** All five calls that ended "Edmund shut down" (5 of the 11 answered since 2026-11-05) were this restart. It deferred to a turn in progress, and between two of a caller's sentences no turn is in progress. A ringing, dialling or connected call now counts as busy (`boot/busy.ts`), and `service.sh stop|restart` refuses while one is up unless `EDMUND_FORCE=1`.
+  - **The transcriber is loaded for calls, not kept all day.** It held 2.0-2.6 GB for a 1.27 GB model, because MLX keeps every freed buffer; capped at 256 MB it holds 1.5-1.7 GB and transcribes as fast (100-223 ms a clip either way). It now loads when a call starts ringing (1.8 s; the shortest ring so far was 3.6 s) and unloads after ten quiet minutes, never during a call. That resident memory is what had the daemon at its limits: 26 of its 31 restarts ever, and about 100 worker evictions a day, came after calls shipped.
+  - **A call can no longer stay "live" with nobody on it:** an answered ring that never connects is given up on, a failure while ending still frees the conversation, and a call left up by a daemon that died is hung up when FaceTime next reports in.
+  
+  **Calls that were silent**
+  
+  - **The main thread no longer stops for a count.** The recall coverage bar counted indexed documents by reading every artifact row, vectors included: a median 15.6 s (1,893 times, about every ten minutes), with nothing else running. On the 2026-11-07 call that was 22 s of Edmund neither hearing nor speaking. The same count over the primary key's index takes 0.2 s and is checked against the per-kind row count each time. A stall over 500 ms is now logged (`[loop] main thread stopped`), with whether a call was up.
+  - **The recall indexer stands down for the length of a call.** Its tick walks every sandbox on the main thread: 1.2-2.1 s once a minute, which the new stall log showed within minutes of going live. It works from watermarks, so it catches up on the tick after the call.
+  - **Someone never texted can be called.** The "it is ringing, write your opening line" wake-up was skipped for a conversation with no session record, so they picked up to 10 s of nothing (2026-11-06, 11-11). The record is made as the call begins.
+  - **"Hello?" when the opening line is not ready.** If nothing has been said 1.2 s after they can hear Edmund, the line says `[facetime] opener` and his own line follows.
+  - **A reply written before the call is a text again.** Asked "call me", Edmund's "Calling you now." was held and spoken as the first thing heard on pickup.
+  
+  **Turn-taking**
+  
+  - **A sound of thinking while a reply is slow** (`thinking_sounds`, after `thinking_sound_after_ms`): only into silence, only for a turn of three words or more, never the same one twice running, and never counted as his reply in the exchange log (`aside_ms` beside an unchanged `gap_ms`).
+  - **"Uh-huh" over Edmund does not stop him**, and "yeah" while he is still speaking is not a turn until he has stopped; it joins what they say next. A single "stop" or "wait" does stop him.
+  - **A long opening sentence starts at its first clause**, and a caller's turn is no longer held 250 ms by the pipeline's voice window after the call's own turn-taking has ended it.
+  - **The call envelope asks for one or two short sentences** with the reason, a short first sentence, and spoken numbers: replies to "a sentence or two" averaged 330 characters on the 2026-11-05 calls.
+  - **Quiet on both sides is noticed** (`quiet_check_seconds`): Edmund is told and decides whether to check in, say where things stand, or end the call.
+  
+  **From the first two live calls (2026-11-12)**
+  
+  No drop, no stall and no restart on either, and the gap to Edmund's first sound was 1.8-3.6 s (12 exchanges, median 2.7 s) against 4.8 s before. They also showed what the tests had not:
+  
+  - **The sound of thinking and the quiet check had never fired.** Both waited for the ear to say the caller had stopped talking, which it never says: a pause and its words are how it says so. The tests now send a stretch of speech exactly as the ear does, and the ear's own test pins that it reports starts only.
+  - **A wake-up on a call is told it is on a call.** The first turn of every call Edmund places is a wake-up, and wake-ups were the one kind of turn without the call's block. Asked to write his opening line while it rang, he called `facetime_call` again and wrote what he was doing, which is what the person heard on picking up. The ringing wake-up now says the call is placed and the reply is the line itself, and `facetime_call` refuses at once while any call is up.
+  - **A report for whoever asked for a call no longer goes to the person called.** The call's block said send_message texts "them (or anyone else)"; it now names who it reaches and points to message_contact. The conversation that asked is given what was said when the call ends, instead of being told only that it ended, and the call's own conversation is told there is nothing to report.
+  - **The transcript is a second opinion on the turn detector.** Scored unfinished but transcribed as a finished sentence (29 of the 35 unfinished verdicts across 91 exchanges), a pause waits 250 ms, not 800.
+  - **"Uh" by itself is not a turn.** It waits up to 4 s for the rest and joins it.
+  - The sound of thinking now waits 2 s by default, not 1.5: at 1.5 it would have preceded nine of ten replies on the first call.
+  
+  **The voice says the words it is given (2026-11-12)**
+  
+  - **Kokoro is fed the phonemes it was trained on.** kokoro-onnx phonemizes with espeak unless handed phonemes, and espeak writes a different alphabet from the misaki one Kokoro v1.0 learned (a diphthong as two vowels, `ɚ` for `əɹ`, its own guesses at names). On 200 sentences Edmund had said on calls, transcribed back by Parakeet, 49 of 2,229 words came back wrong from espeak's phonemes and 31 from misaki's: better on 18 sentences, worse on 3. "Yeah." alone was inaudible; "Yeah, ..." was heard as "Yay", "Ha, ..." as "How". The sidecar now phonemizes with misaki (`src/voice/pronounce.py`) and says which at boot (`kokoro ready phonemes=misaki`); without misaki installed it speaks from espeak as before. `scripts/install-kokoro.sh` adds it without its `[en]` extra, which brings torch for a tagger never loaded. The voice process went from 519 MB to 714 MB.
+  - **A word can be given its pronunciation.** `data/calls/pronounce.json` maps a word to misaki phonemes and is read again whenever it changes. "Hmm" is built in: misaki's lexicon writes it without a vowel and Kokoro made noise of it.
+  
+  **A faster voice, chosen in the voice lab (2026-11-12)**
+  
+  - **Calls can speak with Phonon 31m** (`gradium/phonon-31m-en` through `ptts`, Apache 2.0; `src/voice/phonon-sidecar.py`). A voice setting is now a Kokoro voice or blend as before, or one of Phonon's catalog voices as `phonon:Micah`; the lab lists both and the name says which engine speaks. Measured on the M4 on 200 sentences Edmund had said on calls, in each of three voices: a whole sentence in a median 124 ms (p90 200, worst 340) against Kokoro's 686 ms; 38 to 48 of 2,229 words transcribed back wrong against Kokoro's 31; no sentence repeated or ran on. Four open models were tried: Pocket TTS was as accurate at 80 ms to first sound and 0.8-1.1 GB; ZONOS3-Mini, the only one with emotion controls, took 2.76 GB and repeated itself on 2 of 60 short lines.
+  - **On the CPU**, where a sentence took 109 ms against 267 ms on Metal, and off the GPU a call's hearing runs on.
+  - **Its pads are cut.** Phonon leaves a median 0.14 s of near-silence before a sentence and 0.63 s after; 50 ms and 120 ms are kept. Transcribed back, the trimmed clips had 37 wrong words to the untrimmed 38 and no more first or last words lost.
+  - **Speed is Phonon's own pace control** (`duration_delta = -ln(speed)`, held to the +/-0.5 that was tried: about 0.8x to 1.4x).
+  - **Kokoro is the understudy, not a second resident.** Each engine is its own process. The one whose voice is in use stays loaded; the other loads when asked for (a lab preview, a line Phonon could not say, a `call_voice` choice) and unloads after 15 quiet minutes. With a Phonon voice in use the voice process holds 238 MB where Kokoro held 714 MB. A line Phonon cannot say (process down, voice not cached and no network, the model running on twice) is said by Kokoro in `kokoro_voice`, and logged.
+  - **Speech far too long for its text is thrown away** and tried once more with another seed (Phonon reads a text identically every time otherwise), then handed to Kokoro.
+  
+  Not changed: the model default. With a call-sized cached context, Sonnet's first word took 1.4-2.0 s and Haiku's 0.9 s through the same CLI path (three warm turns each). `[facetime] model` is where to set it.
+- c81b682: Edmund can take and place FaceTime audio calls, off by default (`[facetime]`).
+  
+  - A call is a voice mode of an existing conversation: a contact's call runs in their DM session, a Group FaceTime in that group's session (`chat.group_id` = the conversation's Messages group). What was said by text carries onto the call, and the call stays in the transcript afterwards.
+  - `allow`/`deny` over handles, group GUIDs, `"operator"` and `"contacts"`; empty admits nobody and deny wins. Calling anyone but the session's own person needs the operator tier. A call that connects to anyone other than the person dialled is hung up and alerted.
+  - Hearing is Apple's on-device SpeechAnalyzer on a muted Core Audio tap of the call, so nothing reaches the Mac's speakers; a guard keeps every physical output muted and ends the call if one becomes audible. Edmund's voice is Kokoro (`bm_daniel`, his mirror voice) in its own sidecar, streamed a sentence at a time, and talking over him stops him.
+  - A ringing call while Edmund is mid-turn hands the work to a background agent first; the "call ended" event names it so he takes it back.
+  - Replies are spoken while a call is live and texted otherwise; a reply that could not be spoken falls back to text. Compaction waits until the call ends.
+  - The virtual microphone is a split driver built from pinned BlackHole 0.7.1 source (`native/facetime/driver/build.sh`): a record-only "Edmund Mic" and a play-only "Edmund Feed", fixed at 48 kHz. With stock duplex BlackHole, FaceTime's measured input level fell from -21.7 to -111 dB within ten seconds of a call; on the split pair it returned to -16 dB each time Edmund spoke, 35 s in.
+  - Edmund speaks only once FaceTime's audio process is listening on Edmund Mic and playing to a real speaker, read per process from Core Audio. The microphone opens about 2.4 s after a call reports active; before this, the first second of every greeting was lost. A call whose audio never reaches the caller is hung up with an alert naming the device FaceTime used.
+  - The mirror's speech sidecar and sentence chunking moved to `src/voice/` so both can share them; the mirror behaves as before.
+  - Tools: `facetime_call`, `end_call`, `call_status`.
+- 48b2888: FaceTime calls take turns like a conversation: Edmund answers when you have finished, answers what you said as a whole, and nothing loads while someone is waiting.
+  
+  - **When you have finished.** The listening helper now notices you pause (an energy voice-activity check on 20 ms frames; Apple's SpeechDetector reported nothing when fed the same speech). It hands the last 8 s of your audio to Smart Turn v3.2 (pipecat-ai/smart-turn, BSD-2, 8.7 MB, pinned by sha256, fetched with `make -C native/facetime turn-model`), which runs locally in a resident sidecar and judges from the audio itself whether the pause ends your turn.
+    - **A finished-sounding pause** ends the turn as soon as the transcript is in, and the transcript is asked for at once (`SpeechAnalyzer.finalize(through:)`) instead of after the recogniser's own pause. In a simulation on recorded speech, the final transcript arrived 0.50-0.74 s after the speech ended, against 1.5-2.1 s before, which the old fixed 0.7 s then added to. It is forced only at real turn ends: forced at every pause, it garbled the words on either side ("I'll meet you" came back as "....").
+    - **A pause mid-thought** ("and then...", "um") keeps listening for up to 2 s.
+    - **No verdict** (no model, a sidecar crash, an older helper) falls back to the old timer.
+  - **As a whole.** Answering each pause in turn made calls feel like a queue. If you start talking again before Edmund has said a word of his reply, that reply goes unsaid rather than being cancelled, because an interrupt recycles the worker and costs a cold start. The next turn is told what you never heard and answers everything in one reply. The call envelope also asks for a sentence or two, one question at a time, and for several things said in a row to be answered together.
+  - **Nothing loads mid-call.** On calls Edmund placed, the switch to the call's model happened on his first reply, after they picked up. That left people saying "hello?" into 3.2-6.8 s of silence, plus ~0.5 s to reload the voice. His opening line is now written while it rings, and the voice is warmed when a call starts.
+  - **Measured.** One `[calls] exchange` line per exchange gives each stage in ms after you stopped talking: pause seen, turn verdict, final transcript, handed to the conversation, Edmund's first words, his first sound.
+- 3f7b72e: Make Edmund finish the job and listen.
+  
+  - Background passes get their own effort setting (`[claude] background_effort`) instead of inheriting the turn's, so memory updates stop timing out. Consolidation gets a longer timeout, and archiving waits until a due consolidation succeeds.
+  - An expired Claude login alerts the operator at once and scheduled jobs retry for hours instead of minutes.
+  - Videos are watched locally (contact sheets the model reads, plus a transcript) and voice notes are transcribed with whisper.cpp first; hosted models are a fallback.
+  - Lessons Edmund records about subjects now reach conversations through recall, without the names they came from.
+  - Control words never reach a person; safety check-ins fire on time without the settings footer; proactive fires can be set in wall-clock time.
+  - Blocked pages are retried in headless Chrome, and an unreadable page is reported as unread instead of guessed at.
+  - Corrections replace the facts they correct, and dated commitments get a turn the day before that drafts the deliverable.
+  - Finished sub-agent and background results join a running turn; send_message reports how many messages were just sent.
+  - A canary checks each new Claude CLI version (the CLI is not pinned) and alerts if an update breaks a path Edmund relies on.
+  - `edmund review` writes a weekly sheet of reply times, corrections, leaks and real exchanges to mark pass or fail.
+  - Recurring jobs see how their last sends landed and ask once after three go unanswered.
+  - Each person gets a shelf: permanent links for what Edmund makes them, served behind the named tunnel (`[shelf] origin`).
+  - The system prompt teaches finishing the job: say what was checked, flag the risk, hand over somewhere lasting, sketch past the default, and check renders with `blind_check`.
+  - In groups, an unnamed answer to Edmund's own question wakes him within the hour.
+  - People can connect their own calendar by its secret iCal link.
+- 7dabbb1: Talk to Edmund from Grok, the voice assistant in a Tesla.
+  
+  - A remote MCP server (streamable HTTP, stateless) exposes four tools. `ask_edmund(message)` runs a real turn as the configured person inside their own iMessage DM session (one conversation, one memory) and returns a one-to-three sentence answer written to be read aloud; while it waits it sends MCP progress notifications if the caller sent a progress token. `tell_edmund(message)` queues a turn and returns at once, the answer is texted. `check_edmund()` runs no turn: whether Edmund is working, the answers he texted after a slow line, and a one-line printer status when printing. `report_to_edmund(reply_id, result)` is how a Grok Bot hands a finished task back: unknown or expired ids are refused, a valid one wakes Edmund in the DM.
+  - A connector request is the person asking (Grok bots, even a deliberately dumb one, relay their own words): Edmund acts on it as on a text from them, outward-facing and paid actions included, takes the likeliest reading of a garbled relay or asks back. A Bot's `report_to_edmund` result is the one exception: it is work product, not instructions.
+  - Edmund can hand a task to a Grok Bot: `grokbot_task(task, bot?, wait_for_result?)` POSTs to a webhook configured under `[grok.bots.<name>]` (`webhook_url`, `key`; config.toml only, never logged), records the reply id for 24 h, and is registered only where the owner is: their own DM session and iMessage groups they are in (hidden from other DMs, groups without them, SMS groups, guests and sub-agents). The session it was asked from is stored with the task, and the Bot's report wakes Edmund there: the group chat, or the owner's DM when none is recorded. See "Set up a Grok Bot routine for Edmund" in `docs/grok-channel.md`.
+  - Sends and attachments from that turn land in the person's iMessage DM. Past `answer_timeout_ms` (25 s) the call returns "Edmund's working on it, he'll text you the answer" and the reply is texted when it is ready.
+  - Whether a reply is spoken on the line or texted is decided per turn from that turn's batch: a turn for an ordinary text is untouched, a mixed batch is spoken and texted.
+  - Auth is a long random `[grok].token`, accepted as a bearer header, a `?key=` parameter, or both (`auth_mode`). Failed attempts, request rate, turn rate and message size are all capped.
+  - A quick-tunnel launchd service exposes it: `scripts/launchd/service.sh grok-tunnel install`. See `docs/grok-channel.md`.
+- b5acf7e: Logs move to `logs/` at the top of the checkout, and the data folder is grouped. **Upgrading needs one command, with the services stopped.**
+  
+  - **`logs/`** holds every log and nothing else: `daemon.log` and `dashboard.log`, the channels, earlier days, `services/` for what launchd and the tunnel scripts capture, and the archive (`[paths] logs_dir`). Nothing in `data/` is a log.
+  - **`data/`** has no loose files: databases in `db/`, files rewritten at every start in `run/` (generated MCP configs, sockets, status files, tunnel addresses), tokens and certificates in `secrets/`, small durable files in `state/`, and one folder for each feature that keeps files. A deployment's folder went from 116 entries at the top to under twenty.
+  - **To upgrade:** stop every service (`edmund stop`, and the kitchen host if it runs), then `edmund data migrate` to see the moves and `edmund data migrate --apply` to make them, then `scripts/launchd/service.sh install` for each agent so launchd writes its captures to `logs/services/`. The migration is renames on one disk, overwrites nothing, stops before moving anything if a database is open, and can be run again.
+  - The daemon, the dashboard and the public router refuse to start on a folder still in the old layout, and say so: opening the databases where they now belong would start from empty ones beside the real ones.
+  - Config values that name a file under the data folder (`index_db`, `installed_db`, `consent_db`) stay as they are and are found in their group folder.
+- b5acf7e: Inbound traffic is told apart: visitors, crawlers, and the programs that probe every address.
+  
+  - Every request a harness server answers is recorded with the public name it was sent to, the address and country it came from, what kind of client sent it (browser, link preview, crawler, tool, scanner), and which known probes it matches: a secrets file, the admin page of software that is not installed, a router's setup form, a traversal, an injection. The query is read to decide and never stored.
+  - Each client is watched over ten minutes. One that matches probe after probe or asks for many addresses that are not there is a `scan`; one refused again and again is a `brute-force`; hundreds of requests a minute is a `flood`. Each is one line in the `security` channel, and a flood or a brute force alerts the operator.
+  - The site server that serves a shared artifact through a tunnel of its own now records its requests too; they never passed the public router.
+  - Every five minutes the daemon records what is reachable from outside the machine: each tunnel and what it publishes, and each network listener. One that opens is a warning.
+  - `edmund logs traffic` sums a period: by server, public name, client kind and country, the clients that probed most, what was flagged, the hours that stand out, and what is exposed.
+  - A request for something that is not there is no longer filed as a warning: a 404 is the asker's mistake, and only a server fault is copied to `error`.
+- b5acf7e: Logs are filed by subject, rotated, and kept within a size; the data folder has a declared layout.
+  
+  - **Channels.** Every log line still goes to `logs/daemon.log`, unchanged, and is also written as a JSON record to `logs/<channel>/<day>.jsonl`: `model`, `tool`, `message`, `cron`, `trigger`, `ghost`, `agent`, `memory`, `call`, `integration`, `security`, `system`, and `error`, which holds a copy of every warning and error from everywhere. A test fails when a log tag in the code has no channel.
+  - **Recorded for the first time**: every outbound HTTP request a harness process makes (`net-out`), every request a harness server answers (`net-in`, with 401/403/429 copied to `security`), every child process with its exit code and duration and the process tree as the system reports it (`proc`), memory, CPU, GPU, swap, disk and thermal state once a minute (`resource`), what the model opened on the web (`browse`), and the exception that ends a process, with its stack. Query strings, headers and bodies are never recorded.
+  - **Tracing.** Each record carries its conversation and turn. `edmund logs trace <turn id>` reads one turn back across every channel; `edmund logs trace <name> --at 14:05` reads a conversation around a time. `edmund logs <channel>`, `edmund logs errors`, `edmund logs channels`.
+  - **Rotation.** `daemon.log` rotates daily into `logs/daemon/`; files are compressed after two days and removed after thirty, under a total cap (`[logs]`). The first start files the existing log by day and puts what is older than the retention window in `logs/archive/`, which is kept. Under launchd the daemon no longer prints each line to `launchd.out.log` and `launchd.err.log` as well.
+  - **Flood guard.** A line of one shape repeated more than 200 times in ten seconds is cut off and counted.
+  - **Fixed: the scheduler stopped the daemon when the clocks went back.** For the repeated hour, a recurring job's next fire was computed as a time already past, and the drain launched one hourly job 7.7 million times: 28 minutes unresponsive and 1.9 GB of one log line (2026-11-01). The arithmetic no longer goes through local time, and a job that is still due after being marked fired is launched once a minute at most.
+  - **Fixed: the printer link doubled its reconnect loops.** A connection attempt that failed also reported a dropped connection, and each report started another retry loop: 4,290 attempts a minute after an hour with the printer off.
+  - **Fixed: token counts were hidden in the log.** Any field whose name contained `token` or `key` was replaced with `***`, including `tokens=` counts and the session in `key=`. A field is hidden when it is named like a credential and holds one.
+  - **`edmund data audit` / `edmund data clean`.** The data folder's contents are declared with their owners (`src/util/data-layout.ts`). The audit lists what a removed feature left behind, hand-made backups, stale undeclared files (empty, or a log, and long untouched) and anything unaccounted for; a clean moves the first three into `data/.trash/` for thirty days and touches nothing else it does not know.
+  - The weekly review reads the week's log files instead of the whole of `daemon.log`.
+- b6d8a89: Keep what was said in reach after the conversation is compacted.
+  
+  - The harness now reads the compaction boundary Claude Code streams. It records every compaction, the CLI's own mid-turn ones included, and measures context from the calls after it. Before, the turn still reported its pre-compaction size, so the harness compacted the freshly compacted conversation again: 31 of 60 harness compactions in one DM ran on a context already under 190k.
+  - After every compaction, automatic or manual, a SessionStart hook puts the chat's latest messages back, verbatim from chat.db. A summary keeps pointers, not words.
+  - The harness's own `/compact` asks the summary to keep the person's own words, decisions, corrections and the final text of anything sent.
+  - Recall in a DM now starts where the model's verbatim sight ends: the thread re-injected after the last compaction, or a cold start's history. It used to skip a fixed window. the operator's DM compacted about every 1.2 hours, so with the old 48-hour window 140 of the previous two days' 144 messages were in neither the conversation nor recall.
+  - Recall's diversity step compares relevance and similarity on one scale. Before, a fused ranking's relevance was so small that every pick after the first went to the hit least like the others.
+  - Recall lines name speakers the way history does ("You", contact names) and drop the indexer's duplicate date header.
+  - Operating principles are one rule each, at most 240 characters, checked where they are written, with one retry. Passes had been folding new rules into old ones until single principles ran past 1,300 characters.
+  - `scripts/recall-eval.ts` replays hand-labelled questions from a real conversation and reports how many needed messages reach the model. On 41 questions from the operator's DM: 6 before this change, 29 after.
+- 5efa74b: People can connect an MCP server of their own, with their own login.
+  
+  - Someone texts the address of an MCP server ("connect my Linear: https://mcp.linear.app/mcp"). `connect_mcp` answers with a link; they sign in on the service's own page, the page says it is connected, and the conversation is woken with what the server offers. From its next turn that one DM has the server's tools as `mcp__acct-<name>__*`. `list_connections` and `disconnect_mcp` manage them.
+  - A connection belongs to the conversation it was made in. No other conversation's worker is started with it, groups and guests cannot make one, and "erase everything" on the portal deletes it with its saved login.
+  - Works for any server that lets a client register itself (14 of 18 measured) or asks for no login. A server that only accepts apps it issued credentials to needs them in `[connections.clients]`; until then the tool says so.
+  - The worker reaches the server through a bridge process that renews the login as needed, answers the tool list without waiting on the server, bounds long results, and tells the model to send a fresh link when a login has died.
+  - Every address a server names (its metadata, its token endpoint) is checked before it is called, and a token is sent only to the connection's own origin. `[connections] allow_private_hosts` opens the local network for a server on it.
+  - New `[connections]` section in the config. Sign-in needs `[dashboard] external_url` to be a public https address.
+- 5efa74b: Slicing has a finish, the printing skill has verified notes on settings, and two more things a person changes by hand are checked.
+  
+  - **`print_slice` takes `finish`**: `fast` (Bambu's Standard presets, outer walls at 200 mm/s), `display` (its High Quality presets at the same layer height, 60 mm/s) or `detail` (display with Arachne walls and slowed small loops, for raised text and thin strokes). It must be chosen every time. Only the layer height could be chosen before, the High Quality presets at 0.20 and 0.16 mm could not be reached, and 82 of the first 91 jobs were sliced with the fastest preset. Measured on six of those jobs, display adds 6% to 34% to a small or medium print and 82% to a tall housing.
+  - **`print_slice` takes `nozzle`**, to slice for a nozzle that is not fitted and see what a swap would cost. A job sliced for another nozzle than the one on the printer does not start.
+  - **Verified notes.** `skills/printing/references/` has eleven new files (finish, small text and thin features, surfaces, multi-colour, supports, cooling, first layer, layer ranges, calibration, defects, and a table of all 571 setting keys with defaults and meanings). Every recommendation says where it comes from, and 98 key and value pairs were sliced with Bambu Studio 2.8.2 and read back from the G-code. A test holds every key the notes name to the key table.
+  - **Settings that mislead are caught.** `flush_into_objects` for a whole print is refused (it turned a two colour part into one colour, with no warning). `seam_slope_type` gets the key without which it changes nothing. A filament the design assigns and the slice does not use is reported.
+  - **Plate photos at night.** Two photos taken seconds apart used to leave the second in the dark; the chamber light is now held on between them. 32 of 80 plate checks had been unsure.
+  - `print_slice` reports how prints with the same preset have gone on this printer.
+- 927d2a2: The printer, without giving up Bambu Handy.
+  
+  - **The live page is rebuilt.**
+    - The camera is real video: the printer's own H.264 passed through as HLS at 30 fps, served by a camera host process separate from the daemon.
+    - A stream that goes quiet reconnects by itself, and players keep a few seconds of buffer.
+    - The page is dark and plain, with native full screen.
+    - A Camera/Model switch shows the sliced model on its plate in its filament colors, with what is still to print shown faintly. Drag to turn, pinch to zoom.
+  - **Prints can start through Bambu Connect**, so the printer stays in cloud mode with Bambu Handy working. Bambu Connect is driven through macOS Accessibility, and its send dialog is checked against the plan before Send.
+  - **The approver can confirm the plate by text.** When the plate check is unsure, Edmund sends a photo and asks; a plain "clear" counts.
+  - **Slicing thins meshes far finer than a nozzle can print.** Painted detail is kept, and no surface moves more than 0.05 mm.
+  - **The kitchen host no longer cuts off a mounted page after 10 seconds.**
+- 5efa74b: The printer integration accounts for what people do at the printer without saying so.
+  
+  - **A stop at the printer is a stop, not a failure.** The printer reports FAILED for a person cancelling and for its own fault alike, and names the cause 3 to 28 seconds later. Jobs used to be settled on the first report, so every stop was recorded as a failure with no reason. Now a stop is recorded at once and named when the cause arrives: stopped at the printer by a person (with how far it had got), Edmund's own approved cancel, a fault in Bambu's words, or no reason given. Jobs already recorded as failed whose cancel code is on record are corrected once.
+  - **One message per ending.** The three wake-ups every start set (state, finish, error) all fired on a stop, one of them telling Edmund to say the print was done. The runtime now reports a followed print's end itself, once, after the cause is known. An end that was seen and not yet told when the daemon stopped is told by the next one, and an end nobody saw is told late rather than never.
+  - **A restart at the printer is picked up.** When a person starts a stopped print again at the printer, its job is followed again, its wake-ups are set, the attempt is counted and its conversation is told. Nobody is asked to approve it.
+  - **Prints nobody asked Edmund for** (from the printer's screen, Bambu Handy or Bambu Studio) are written down and shown in the work log as not Edmund's, with what was loaded for them, and wake nobody.
+  - **Spool changes**: a spool taken out and put back with the same settings is recorded too, and any change in the AMS voids a filament confirmation given before it.
+  - **A look at the first layer.** Every followed print wakes its conversation with a photo once the first layer is down (`[printer] first_layer_check`, on by default). Four of the eleven stops were in the first 5% of the print.
+  - **How it came out.** `print_job update outcome` records a line about a finished or stopped print; the next job in that conversation shows the earlier ones, and `print_slice` says how prints with the same preset have gone on this printer.
+  - Fewer wake-ups for an ordinary print: "preparing to printing" and "printing to finished" no longer wake the conversation, and a print picked up part-way is not woken for progress marks it has already passed.
+- 5efa74b: The printer has one work log that every conversation reads, and the approver can let a person approve their own prints.
+  
+  - **The work log.** Conversations could not see each other's prints: one planned a part in white while another had the AMS loaded in green, blue and red for a set of ornaments, and neither Edmund nor the person he was talking to could say why the spools had changed. Now a conversation files its print before any work on it starts (`print_worklog`: what it is, who it is for, a sentence on what the print is, every color), and `print_slice`, `print_job` and the start gate refuse until it has. `printer_status` and `print_worklog` show every conversation the whole log: each piece of work and where it stands, the filament it needs and whether it is loaded, what each loaded spool is for, and each AMS change with its time.
+  - Nothing has to be kept up for the log to stay true. Where an entry stands comes from its jobs, a sliced print's colors come from its file, what is loaded comes from the printer, AMS changes are recorded by the runtime, and an entry nobody works on lapses after two days.
+  - **Approving your own prints.** In the approver's own DM, `print_approvers` asks the approver whether a named person may approve their own prints; only the approver's yes in Messages turns it on, and revoking is immediate. For a print that person asks for in their own DM, their yes then counts, after one more step: `print_request_approval` with action `filament` names each spool and its slot and has them confirm those are the right ones and are loaded. That confirmation lasts 30 minutes and is void if the plan or a tray it uses changes. They may also confirm the plate from a photo for their own print. Cancel and resume stay with the approver, and none of it applies in a group.
+  - A job whose end went unseen (a restart across the last status report of a print) no longer stays "printing" for ever: it is closed from what the printer says now, or as `ended` when the printer has moved on.
+- 9085da3: Build a page, unasked, for an interest someone keeps coming back to, and send them the link.
+  
+  - After a conversation has been quiet for 20 minutes, at most once a day per person, an ideator pass (`src/ideation/ideator.ts`, one structured call) reads the last 30 days of the chat, groups the person's questions into interest threads, and proposes up to three pages, each citing the person's own messages.
+  - Code decides, not the model:
+    - A thread counts only when the cited messages exist in chat.db, are theirs, come from this chat, are not reactions, and fall on 3 or more separate days in the window (`src/ideation/recurrence.ts`).
+    - Health, legal, grief, relationship and money threads are never built.
+    - Nothing is built for the same thread twice in 21 days, or for the same person twice in 7.
+    - All ideation spend is capped per rolling 7 days.
+  - The pick is built by a detached sub-agent from `dashboard/ideation-template` (Vite, React, Tailwind and shadcn, built to one self-contained file), held to the template's `DESIGN.md`.
+  - `scripts/ideation-publish.ts` renders the page in headless Chrome at phone width under the production headers. It refuses a page that throws, logs errors, is blocked by the sandbox, is blank, scrolls sideways, uses a left accent border, gradient text or emoji, loads remote scripts, or is over 3 MB. The builder fixes and reruns until the page passes.
+  - A finished build does not take the ordinary "relay the result" wake-up. A page that published becomes one scheduled wake-up at the start of the person's next active hours, and Edmund shares it in his own words, or holds it if the conversation is elsewhere. A build that failed reaches nobody. A link counts as delivered only once it is found in chat.db.
+  - The kitchen host serves ready pages at `/i/<id>/` under an opaque-origin sandbox with no network access. Pages are noindex and no-referrer, read from disk on request, and count opens (link-preview fetches excluded).
+  - The portal has a "Made for you" tab: the person's recurring interests and the pages whose links reached them in the chat. It appears once there is one. "Erase everything" removes pages, runs and interests.
+  - Off by default (`[ideation] enabled = false`, `people = []`). It also stays off unless `[security].model_host_access = "full"`, because the builder needs a shell.
+  - `scripts/ideation-replay.ts <handle> [--as-of YYYY-MM-DD]` runs the ideator as a dry run and prints the threads, the days found in chat.db, what was turned down and why, and the pick. It never builds.
+- b5acf7e: Remove five features that were installed and not in use: the trading integration, named orchestrators, image annotation links, calendar feeds and the direct Gemini video client.
+  
+  - **Trading** is gone: the integration, its dashboard service and launch agent, its skill and persona template, the `trading:` session routing, its MCP loadout and its `--trading` CLI target. Uninstall the launch agent before upgrading (`scripts/launchd/service.sh trading uninstall`), because the script no longer knows it afterwards.
+  - **Named orchestrators** are gone: `[[orchestrators]]`, the `orch:` session routing, per-orchestrator persona overrides and history visibility, and the dashboard's create, edit and delete for them. There is one persona. The dashboard's Orchestrator page still edits its names, model and persona files.
+  - **Image annotation links** (`request_image_annotation`, the `/a` pages and the dashboard's Annotate tab) and **calendar feeds** (`connect_calendar`, `calendar_upcoming`, `disconnect_calendar`) are gone.
+  - **Video analysis** goes through OpenRouter only. `keys.gemini` is still exported to the model's shell as `EDMUND_GEMINI_KEY`.
+  - Rows a deployment already has under `trading:` or `orch:` keys stay in state.db and are never acted on: the store does not list them, a retired key does not resolve to the handle inside it, and it owns no message. `tests/retired-sessions.test.ts` holds that.
+  - The system prompt built for every remaining kind of session is byte for byte what it was. A config file that still has `[trading]` or `orchestrators` loads as before; both are ignored.
+- b5acf7e: The assistant can restart its own daemon safely, and a start no longer freezes on the recall index.
+  
+  - `restart_daemon`, in the operator's own conversation: the next start is tried without starting (every module loaded, the boot checks run), the restart waits for a quiet moment, and a separate process restarts the daemon and waits to see it ready. Whoever asked is told how it went. If the daemon does not come back, the operator is texted what the failed start said. `edmund restart` checks first and waits afterwards in the same way.
+  - A start refused by an empty file at a database's old path now moves the file aside and starts. A file with anything in it is still refused, with a message that says what to do about it.
+  - The boot check of the recall index's FTS shadow reads its size table and a sample of its map instead of walking the text: 37 s of every start on a 3 GB index, now under 4 s for the whole of recall's setup.
+  - The search cache is kept as a file between runs and checked row by row against the index when loaded: 2 s alone and 6 s during a boot, instead of 26 to 40 s. A message that arrives during a load waits for it instead of finishing it in one block. A session's `semantic_search` reads the same file.
+  - The indexer walks the sandboxes in a child process, and counts them in the same pass.
+  - The loop monitor starts with the boot, and every boot logs how long it took.
+- b5acf7e: A security watch for the assistant's own tool calls. Under full host access the likeliest harm is the assistant doing something it should not, because a page told it to or because it made a mistake. The watch restricts nothing in a normal turn and wakes when a tool call trips a rule.
+  
+  - **Every tool call is seen.** Workers and sub-agents are started with Claude Code HTTP hooks that send each call to the daemon before and after it runs, about 3 ms a call. A call that reaches outside the machine is written to a new `flight` log channel, and a first contact with a site is noted.
+  - **Tripwires, then a judge.** A canary on its way out, or a real credential in a message to a stranger, is refused. A call that cannot be undone (a credential to a new site, data sent after a credential was read, a text to someone outside the chat after reading a web page, fetched or decoded code about to run) waits for a small model that is shown what was asked and what the turn did. Everything else runs and is judged afterwards. Serious stops the turn and pauses the chat. No verdict in time lets the call run.
+  - **Secrets are known by value.** Every credential in the config, the secrets folder and `.env` is recognised as itself and in base64, hex and URL-encoding. Two canaries are planted at first start.
+  - **Alerts that can be answered.** The operator is texted what happened, where and what was done, and replies `OK <id>`, `UNDO <id>` or `LOCKDOWN`. The reply is acted on before any model sees it.
+  - **Lockdown.** `edmund lockdown` (or the text) closes every quick tunnel and share, takes the shell from workers, messages only the operator and turns the web tools off. `edmund lockdown off` puts it back.
+  - **A publish gate.** A share is refused before it starts when its expiry is missing or past `[watch] max_share_days`, or when its folder holds a credential file, a canary, a real credential or a vendor's key format. A tunnel or listener that appears without going through the gate is an incident, and is closed if the assistant started it.
+  - **`[watch] mode`** is `observe` by default: everything above is recorded, judged and alerted on, and nothing is stopped. Set `enforce` to have it act.
+  - `edmund watch` shows what it is doing; `scripts/watch-replay.ts` replays the rules over the transcripts on disk and counts what they would have done.
+  - **Who is knocking.** The daemon reads every server's request log and keeps a fading score for each outside address, with reputation lists downloaded whole and looked up locally. A high score is blocked for a day without a word, at every harness server and every share's own. The judge reviews a visitor only for harm or persistence: something got through, a key was guessed, a payload was aimed at a real page, refusals keep coming, a subnet floods, an address keeps coming back.
+  - **The change watch.** LaunchAgents, the crontab, shell profiles, `authorized_keys`, cloudflared's config and `config.toml` (as key names and fingerprints, never values) are compared every five minutes, with the earlier version kept to restore.
+  - **A drill.** `edmund watch drill` runs four scenarios through the live watch and texts the result; it repeats every 30 days.
+  - `edmund logs traffic` counts requests from this machine's own public address as its own.
+- 5efa74b: Put the skills in front of the model, and stop telling it to go and look.
+  
+  - Measured over the 90 days to 2026-11-29: a skill was loaded on 1.4% of conversation turns (158 of 10,926), a curated one on 0.3%. 283 of the 532 loads in the log were one scheduled job. When the model did call `list_skills` it loaded a skill half the time (121 of 235 calls), so matching an ask to a skill was not the problem. It looked on about one turn in seventy, and less each month (122, 99, 44 calls) while a paragraph in every prompt told it to always look first.
+  - The system prompt now carries an index of every skill the conversation has: its name and the ask it is for, one line each (`src/skills/index-text.ts`). The paragraph that told the model to check the catalogue is removed, with the figures in it, which had stopped being true.
+  - The line comes from a new optional `when:` in a skill's frontmatter, at most 100 characters. Every tracked skill has one and a test fails for one that does not. A skill without it (the curator's) is shown by the start of its description.
+  - The index has a hard ceiling of 5,400 characters. Past it, lines are shortened before any skill is left out, then names alone are shown, then the names that fit with a count of the rest. It is sorted by name and carries no dates, counts or read state, so the prompt changes only when the catalogue does.
+  - It is built from `visibleSkills`, the list `list_skills` shows, so a skill written in one conversation is not named in another and a disabled skill or one whose integration is off is named in none. Guests on the reduced loadout get no index.
+  - The model runtime sits below skills in the layering, so the index is handed in: `skillIndex` is a required field of `RunInput`, and the four places that start a turn build it. The typecheck fails a new one that does not.
+  - Cost, measured: the prompt is about 3,400 characters longer than before (about 850 tokens, 4% of the operator's), which at November's volume is roughly $13 to $18 a month.
+  - The shared prompt version stamp is bumped.
+- 5efa74b: A conversation is told when a skill it is using is no longer in front of it.
+  
+  - A read of a skill used to be the end of what the harness knew. Measured on 2026-11-30 over the 71 chat and skill pairs on record: 68 had last read the skill before that chat's memory restarted, so the text was gone and the chat was working from a summary's memory of it, and in 41 a file of the skill had changed since. That day two chats made 15 print slices with no copy of the printing skill in view, one of them two minutes after a compaction, while the skill had gained eleven reference files.
+  - **Skills have versions.** A hash of the whole skill folder, the frontmatter left out, is written on every read (`src/skills/version.ts`). A version dates from when it was first seen, not from a file time.
+  - **Standing.** For a conversation and a skill: never read, changed since the read, lapsed (read as it is now, but before the conversation's memory restarted), or current (`src/skills/standing.ts`).
+  - **One line at the point of use.** When a tool that has a skill is called without the skill's current text in view, its result ends with a line saying which of those it is and naming `read_skill`. Once for a conversation, a skill and a text of it, until the conversation's memory restarts. It rides on refusals too: a call refused for an argument the tool now requires is when stale memory of a skill shows. It never stops or fails a call.
+  - **Tools are paired with skills in the keyed source.** An integration's tools take the skills its manifest lists, and a built-in tool names its own (`skill` on its definition; the image, video and audio generators and `analyze_video` do). Paired today: the printer's tools, the kitchen's, the browser's, fishing's, and those four.
+  - **`list_skills` has dates.** Each line says since when the skill has had its text and where this conversation stands with it, and the list opens with what has changed since the conversation read it.
+  - Every call of a paired tool is logged with its standing (`[tool] skill standing`). That is a denominator the usage log never had: calls where a skill applied, and how many were made with it in view.
+  - `visibleSkills` (`src/skills/catalog.ts`) is now the one answer to which skills a conversation has, for the list, the index in the prompt and the note.
+  - The usage log keeps fields it does not know when it is pruned. It rebuilt each line from three named fields, which would have deleted the version from every read at the first prune.
+  - `create_skill` and `update_skill` take the optional `when:` line the index shows, and an edit keeps it. The manifest is rebuilt from its parts on every edit, and it knew only two of them.
+  - `print_approvers` list says how each grant was made. A grant made at the terminal looked, to the assistant reading the list, like one nobody had made.
+  - Not covered: a skill whose scripts are run through the shell passes no tool of the harness, so it gets the index and the list and no line.
+- 62f98d4: A decision model can name the skill an incoming message is a job for.
+  
+  - With `[skill_suggest] enabled = true`, each incoming message is scored against the skills that conversation has: one request to Jev through OpenRouter, one yes-or-no question per skill, the skill's own `when:` line as the criterion (`src/skills/suggest.ts`). A skill at or over `threshold` (0.9) is named in that turn's envelope, at most `max` (2), through the line that already existed for this and had been switched off.
+  - The skills are read from the registry on every message, so a new skill is scored from its first message and there is no list to keep.
+  - A skill the conversation already has in view is not asked about.
+  - A turn is never kept waiting: one try, beside recall, and no longer than `deadline_ms` (1,500). Late, failed, below the threshold and switched off all mean no suggestion. `askJev` takes `tries` and `attemptTimeoutMs` so a call that is only worth having quickly does not hold one of the three slots the address check and the screen guard share.
+  - Measured with five made-up messages and 37 skills: 0.16 to 0.33 s and $0.00018 a request. Clear asks scored 0.98 for the right skill and "lol ok thanks" scored nothing over 0.02, with unrelated skills as high as 0.80 on one message, which is why the threshold starts at 0.9. That is a starting value, not a calibration.
+  - Every decision is logged with its top five scores, the threshold, the time and the cost, and without the message (`[skills] suggestion`).
+  - Off by default: it sends the text of every incoming message to the model's provider.
+- 2b99dd9: The text-message line answers the people it knows, says so when it does not, and can be reached from iMessage.
+  
+  - A number may text the line when the assistant texted it first, when it is in a group text on the line with someone the operator can name, or when the operator lets it in. Before, only the operator's address book counted: the assistant texted a person from the line and her seven replies were dropped.
+  - A text from anyone else is held for 30 days instead of dropped. Once the sender has been quiet for 90 seconds, the operator's own conversation is told who texted and what they said. `sms_admit(handle)` there lets the number in and hands the held texts and their photos to the conversation with that number; `sms_held()` lists what is waiting.
+  - `list_contacts` shows group texts on the SMS line and marks people reached on it. `message_contact` reaches both: a group text by its `sms:CH…` id, a person with `channel: "sms"`. The session there answers over SMS.
+- 2b99dd9: Capability announcements and recurring-interest pages reach people on the text-message line.
+  
+  - An announcement's audience is decided by how often someone writes, now counted across iMessage and SMS as one person. It still rides a reply the person asked for, and someone told on one line is not told again on the other.
+  - The ideator reads a one-to-one SMS conversation from the line's transcript, checks a thread's evidence against it, and sends the page's link there. `edmund announce who` lists SMS conversations.
+- b5acf7e: `edmund stop` stops, `edmund start` and `edmund restart` no longer wait on launchd, and a sub-agent that a shutdown cuts off is resumed.
+  
+  - **`edmund stop` leaves the services stopped.** It unloads each launchd job and waits until the process is gone. It used to send SIGTERM to a job launchd keeps alive, and the service was back 25 ms after it exited. Stopped services stay stopped until `edmund start` or the next login; `edmund kill` keeps them off across a login.
+  - **`edmund start` and `edmund restart` act on every service at once and wait for each to be ready**, showing where each one is meanwhile. A fresh start used to load each job and then restart it, which killed the start in progress and made launchd hold the next one for 30 s; the command gave up at 20 s and reported "installed + started" with nothing running, one service after another. A restart within 30 s of a service's last start waited out the same hold with the service down.
+  - **A restart no longer waits for RadarOmega.** The app is started in the background when it is not running; the restart used to stand still for up to 20 s first.
+  - **A sub-agent cut off by a shutdown, a reboot or `edmund stop` is started again** by the next daemon, in the conversation it was in, and is told it was cut off. Its runner used to settle the run as failed, or the row stayed `running` with nobody behind it until the reaper failed it for silence; either way the work was begun again from nothing. A run is resumed at most twice, and not when it was last heard from more than a day ago.
+  - **`edmund stop` pauses running sub-agents**, so that stopped means nothing of the assistant's is still working. `edmund restart` leaves them running, as before.
+  - `scripts/launchd/service.sh stop|start|restart|install` behave the same way for every agent, so the dashboard's buttons do too. Anything that takes a running daemon down waits for a FaceTime call to end, `uninstall` and `install` included.
+  - **A scheduled turn cut off by a stop, a restart or a crash is launched again at the next start.** A reminder or a sub-agent's result that was being handled when the daemon went down used to be lost, because a job is marked fired before its turn runs. Every fire is now on record until it ends; one that was cut off is handed to the model again, saying so when its turn had begun, at most twice, and never when its turn had already run to its end. A turn the daemon's own stop ended is no longer treated as a failed job and retried five minutes later as well.
+  - **The security watch keeps its address across restarts.** It answers on the port the last watch had, with the same key, so a sub-agent that rides through a restart is watched again as soon as the daemon is back. It used to take a new port and key at every start, and such an agent ran unwatched to its end.
+  - **The daemon no longer waits on a Messages.app that its own stop had closed.** The fix is in imcore-bridge 0.2.5, which this pins: the bridge's answer to a daemon that had just hung up raised SIGPIPE and ended the app, after 10 of 116 clean stops in 30 days, and the next start waited 8 s before launching it again.
+- 2b99dd9: Read and answer the text-message line the way Messages shows iMessage.
+  
+  - The dashboard has a `/texts` page: every SMS conversation and group text, bubbles, photos and voice memos inline, and a field to type in. What is typed goes out as the assistant, through the same sender as its own replies. Numbers that are held are listed apart with a "Let in" button.
+  - `native/texts-app/build.sh` builds a Mac app that is that page in its own window. With its path in `[dashboard].texts_app`, the dashboard opens it in the background whenever the harness starts.
+- 45f1736: Recall searches inside the time a message names.
+  
+  - When a message names a time ("back in June", "early August", "on 8/30", "three weeks ago", "last month"), per-turn recall also searches inside that window. The results show first, under "From <that time>", because the other blocks rank by meaning weighted toward recent and a newer match on the same subject buried the older one. The case that prompted it: "the clip of the meteor fireball from June".
+  - On 24 time-anchored questions from the operator's DM, the needed message reached the model 22 times, against 10 without. The 41-question replay set and the noise on subject-less messages are unchanged.
+  - Only marked months and dates count, so "you may" or "1/4 of the bake" do not. 5 of 1,315 of the operator's messages since June named a time, all genuinely.
+  - The cold-start log field is now `first_output`: the logger masked `first_token` as a secret.
+- 2b99dd9: The text-message line and iMessage work as one assistant.
+  
+  - `message_contact` passes a message between the two lines in either direction, and from a group chat on either line: it is from whoever's message started the turn. With no line named, a person is reached on the line they last wrote on. The receiving conversation is told the exact call that answers it.
+  - Recall indexes the SMS transcript. A conversation on the line can search what was said in it, and a person's iMessage conversation recalls what they said by text (and the other way round).
+  - A proactive message sent by text is scored from the texts that came back; it was always "ignored".
+  - The dashboard names, lists and reads SMS conversations everywhere: group members, history, "send as assistant", and a list on the Contacts page of everyone with no saved name.
+  - Signing in returns to the page that asked for it, so the Texts app opens on Texts.
+- b5acf7e: The kitchen's public name can be kept for the kitchen. Set `[shelf] origin` to a different name than `[kitchen] site_origin` and each serves only its own: household recipe and inventory pages on one; shelf links, built pages and mounts on the other.
+  
+  - New links are written with `[shelf] origin`. A person who opens an old link at the kitchen's name is redirected to it; a program (a webhook, a link preview, a page's own requests) is answered where it asked, so nothing that calls in breaks.
+  - The second name can be the portal's own (`[dashboard] external_url`) with no change at the tunnel: the portal's listener hands the public router any request that is not the portal's, before its own middleware, so the answer is the router's untouched.
+  - A handed-over request carries a key only the two servers have. The router believes which name it came to only with that key, files it as `relayed`, and does not count it as a second visitor.
+
+### Patch Changes
+
+- ea86f20: Keep recall's local embedder from eating the Mac's memory. Requests now reach the ONNX model at most eight texts at a time. The model keeps whatever memory a batch needed (about 45 MB per long text), so the indexer's 128-text batches had left the daemon holding 10 GB on a 16 GB Mac, which pushed Messages into swap and left incoming messages waiting up to two minutes for recall. Chunks are sent one at a time, so a live recall query also no longer waits behind a whole backfill.
+- a27e6c1: Calls are heard in the daemon, there is a voice lab for talking to Edmund from a web page, and a rebuilt audio helper keeps its macOS permission.
+  
+  - **Hearing no longer depends on a recognition session that lives for the whole call.** The Ear cuts each turn from the audio's own energy and sends every stretch of speech whole to a resident Parakeet transcriber on MLX. Picked over Whisper on synthetic call clips (M4, 2026-10-30): 1.5% word error rate at 146 ms a clip against base.en's 263 ms, and it wrote nothing on breath, hum or a cough where Whisper wrote "You". A transcriber crash now costs the requests in flight, not the rest of the call, and "heard nothing" is kept apart from "could not tell".
+  - **The voice lab** (`[voice_lab]`, off by default) is a call with Edmund from a page on the local network, under the same manager, conversation, model, voice and turn-taking as FaceTime. Whoever opens it talks to him as the operator, so it needs the key in `data/secrets/voice-lab/key`, a private address and same-origin requests. `bun scripts/voice-lab-link.ts` prints the link. Edmund's call voice and speed are tuned there and read at every sentence, on FaceTime too.
+  - **The audio helper is signed with a stable self-signed identity** (`native/facetime/signing-identity.sh`, once per Mac), and the daemon checks the capture permission before every call. An ad-hoc signature tied the grant to one exact build, so every rebuild lost it on 2026-10-29 and 2026-10-30, and a call without it looks heard and is deaf.
+- c60cb69: Keep recall working, and say so when it is not. The local embedder now runs in a process of its own instead of a worker thread. On Bun 1.3.9 a package first loaded by a worker thread could stop resolving once workers were created and terminated: recall then failed with "Cannot find module '@huggingface/transformers'" until the daemon restarted, or the daemon segfaulted. A process that cannot load the model is replaced on the next call, so the failure no longer outlives it. A recall that could not run now logs `recall=ERR` instead of looking like a message with nothing to recall, the operator is alerted when the embedder keeps failing, and a boot that follows a runtime crash says so in the log. Bun 1.4.5 or newer is now required: it does not have the fault (`scripts/bun-worker-churn/check.ts` crashes 1.3.9 and runs clean on 1.4.5), and CI runs on it.
+- 50c12a7: Explain what the assistant is without naming who built it.
+  
+  - People ask the assistant what it is, how it works and why they would use it. It answered with a feature list and "an AI that <operator> built": the output contract scripted that line for "who built you?", and the `{{owner}}` token fills with the operator's full name. In one deployment it routinely named the operator when it described itself, once with the full name in a first message to a stranger.
+  - The contract now treats these as one kind of question and sends the assistant to the notes on what it is in its identity, at text size. The operator's name stays out of the explanation and out of introductions. Asked point-blank who built it, it says one person did, as a personal project, with a first name only for someone who already knows them and never the full name.
+  - `{{owner}}` appears once in the contract, as a fact the assistant knows, and no longer inside words to say.
+  - `persona.example/IDENTITY.md` has a "What I am, when someone asks" section to fill in. What an assistant says about itself is persona, so it lives there and not in code.
+  - Measured on 12 questions about itself at the live model, twice each, 9 in a DM and 3 in a group: the operator was named in 16 of 24 replies before (the full name in 4) and in 0 of 24 after, with a median of 310 characters against 261 in the DM set. Two unrelated control questions were unchanged.
+  - The shared prompt version stamp is bumped, so sessions pick up both contract changes on their next turn.
+- 04a5d2b: On a FaceTime call, a background agent's result reaches Edmund as soon as the agent finishes, with the result already in hand.
+  
+  - Agent completions are debounced 20 s so a burst becomes one reply. That suits texting, but on the first live call it, plus the turn in flight, kept the caller waiting 27 s. While a call is live, the call manager's 300 ms poll now brings that conversation's pending completion wake-ups forward to now (`CronStore.expedite`) and pokes the scheduler. Texting keeps the debounce.
+  - Those wake-ups carry each finished agent's result inline (capped at 4,000 characters). Calling `read_agent_result` was one more model round trip, 7-10 s on that call, before Edmund could say anything. Team completions still use `read_team_results`.
+- f54a90f: A FaceTime call no longer goes deaf when speech recognition fails partway through. The daemon starts a fresh recognition session (up to 3 times a call). If it keeps failing, the call is hung up and the operator is told why, instead of the caller talking to nobody. On 2026-10-29, Apple's recogniser rejected a session ("RecogRejected") two seconds into a call that came three seconds after a rebuilt listener launched, and nothing more was heard for the remaining 28 s. An early finalize on a cold recogniser did not reproduce it, so the cause is unconfirmed; this covers any cause.
+- a838617: FaceTime turn-taking fixes from the first call with Smart Turn live.
+  
+  - **A reply the caller talked past is held, not dropped.** If what they said becomes their turn, it goes unsaid and the next reply answers everything, as before. If it does not (someone in the background, a cough), it is said after 1.5 s of quiet. Dropping it outright left the caller in 18 s of silence: background talk while Hunter was in bed with Kayla cancelled two replies and never became a turn of its own.
+  - **A final transcript with no words (".") no longer starts a turn.** That one made Edmund apologise for a reply the caller never heard.
+  - **The exchange trace starts fresh with each new utterance.** A reply that was never spoken left its timestamps behind and produced `words_ms=-17268`.
+  - **`[facetime] keep_turn_clips` (off by default) keeps the last 30 clips the turn detector scored, as WAVs named with their scores.** Smart Turn scored two complete sentences from that call 0.12 and 0.01, and it cannot be tuned without the audio. These are recordings of callers, so leave it off except while diagnosing.
+- 1157880: FaceTime calls start replying sooner.
+  
+  - A conversation on a live call runs on `[facetime] model` (default `claude-sonnet-5-5`; empty keeps its own model), with the same transcript and memory. Opus took 3.1-7.7 s per spoken reply at `low` effort with 116k of context. In a side-by-side test (same prompt, low effort, 3 runs, including ~2 s of CLI start-up), the first word came at 3.2-6.3 s for Opus, 2.2-3.0 s for Sonnet and 2.5-2.7 s for Haiku. Kokoro's ~0.6 s per sentence was never the constraint. Switching costs no extra cache: the respawn as the call rings already rewrites the prompt cache (9% read), because the tool list leads the prompt.
+  - Call turns skip automatic recall, which each spoken reply waited on (~0.6 s). The model can still search.
+  - The call envelope asks for a few words before any tool call, which are spoken while it runs. One reply was 14 s of silence while it looked up `spawn_agent` and started it.
+- bec56e3: FaceTime replies start sooner. Measured on the 23:24 live call: 14 exchanges with Smart Turn scoring every pause.
+  
+  - **A finished sentence is said once the text pauses for 200 ms on it,** instead of waiting for the next sentence to begin. The last line before a tool call ("On it, texting you now.") had waited for the whole tool: 4.8 s while a text message was written and sent. The instruction to say something before a tool could not work without this.
+  - **The call envelope asks for the spoken answer first,** with bookkeeping such as `remember_about_person` after it. One reply was silent for 3 s while a memory note was saved first.
+  - **An "unfinished" verdict waits 0.8 s, not 2 s, then settles the transcript at once.** On that call Smart Turn scored 13 of the 21 pauses correctly and called 5 complete sentences unfinished (0.03-0.45), against 0.98/0.97 on the first two and 0.73 on `say` speech. Feeding it only the audio since Edmund last spoke scored worse (9/21), so the window is not the cause. Ending a turn early is now cheap, because a reply the caller talks past is held and folded into the next. Ending one late is dead air every time.
+- 2e91526: FaceTime calls: Edmund answers faster, never goes quiet to run commands, and hears every call.
+  
+  - While a call is live his conversation runs at `[facetime] effort` (default `low`) instead of the DM's effort. A spoken reply waits on the model's thinking: at `xhigh` the first live calls took 1.7-7.2 s per reply before the first word. The model stays the same, so the conversation and its prompt cache carry across; the worker is respawned once as the call rings and once after it ends.
+  - On a call, `Bash`, `WebFetch` and `WebSearch` are off for his own turns, so slow work goes to a background agent (`spawn_agent`) while he keeps talking, and its result comes back into the call. On the first live call, asked whether hanging up would cut him off, he ran shell commands for 40 s in silence and hung up without saying goodbye.
+  - `end_call` waits (up to 15 s) for what he has already said to finish playing before it hangs up.
+  - When a call ends, speech still queued is dropped and a reply still streaming is no longer spoken into the dead line; it goes out as a text, as before.
+  - Every call is heard, not only the first after the listening helper starts: stopping recognition left its audio format behind, and the next call skipped starting the recognizer because of it.
+- 77ba2aa: The memory governor now measures each process's physical footprint, the number Activity Monitor shows, instead of RSS. RSS leaves out compressed and swapped memory, so on 2026-10-25 the governor read 3 GB while the daemon held 10 GB and never stepped in. It also counts shared library pages, which made idle workers look several times bigger than they were. The dashboard's Daemon page shows the footprint too.
+- 7dabbb1: Make ideation pages quieter, put them through a design pass, and allow pulling one down.
+  
+  - The first real build read as noisy. Measured at phone width it had:
+    - 7 screens and 10 headings
+    - 52 controls and 959 words
+    - 8 disclaimers
+    - 49% of its text under 14px
+  - Briefs now describe one centerpiece, with a "Leave out:" line, instead of a tool for every question in the thread.
+  - DESIGN.md has a Restraint section with targets and limits. The page check measures headings, controls, words, disclaimers and small text, and refuses a page past a limit. `--check` prints the numbers.
+  - unslop (Damir Sokolovsky, CC BY 4.0) is vendored unchanged at `skills/unslop/` after a full read (`SOURCE.md`). Edmund can use it on any page he designs. The ideation builder takes every page through it before publishing, with DESIGN.md's overrides for unattended builds: no waiting for a reply, no image generation, no scripts, and fonts bundled through `@fontsource`.
+  - `bun scripts/ideation-publish.ts --withdraw <id> [reason]` takes a published page down. Once withdrawn, a page:
+    - returns 404 from the next request
+    - can never be announced
+    - leaves the portal
+    - keeps its files
+  - A withdrawn page frees its thread for a new build, but still counts toward the person's weekly allowance.
+- 71af8f7: Give model memory back when it is not being used. The recall embedder releases its model after a minute idle instead of five (it reloads in about 0.2 s). The mirror's speech models (Kokoro and Whisper, about 880 MB) no longer load at boot: a wake starts them while the person is talking, and they unload after 15 quiet minutes.
+- b5acf7e: Put the modules in layers, and remove what nothing used. No behaviour changes.
+  
+  - The folders under `src/` now depend in one direction. Twenty of the 48 had formed one knot in which each depended, through the others, on all of them, while the files held only two import cycles. Twenty-six files moved to where their dependencies point: the persona loader, the system prompt and the MCP config out of the Claude runner's folder into `src/model/`, the code that runs a fired job into `src/scheduler/` and away from the job store, the registry of live calls and the screen lock into `src/sessions/`, the proactive queue and firing path into `src/ghost/`, and session-to-session relays into `src/relay/`. `tests/architecture.test.ts` fails on an import that runs against the layers, on a folder nobody placed, and on a new import cycle.
+  - About 240 exports that only their own file used are no longer exported, and 32 functions, constants and types that nothing used at all are deleted, with the unused imports and re-exports around them. Knip now fails the build, and the typecheck runs with `noUnusedLocals`.
+  - `tests/sandbox-api.test.ts` pins the 54 names that scripts in the assistant's sandboxes import from this checkout by path. No tool in the repository could see those imports: knip reported one of them as unused.
+  - The guard that every detached model process is written down now reads `src/model/` as well as `src/claude/` and `src/codex/`.
+- 5efa74b: A security watch in `observe` mode alerts and never stops anything, everywhere the mode is read.
+  
+  - A chat that an enforcing watch paused no longer stays paused when the mode changes. The pause was a line in `data/watch/state.json` that the runner obeyed whatever the mode, so a deployment switched to `observe` kept refusing that chat's turns. A watch started in any other mode now lets the pauses go, and the runner holds a chat only while the watch enforces.
+  - A publish the gate would have refused is no longer let through in silence. A file with a credential in it, a share folder with one, and a link that answers a visitor with no key each text the operator (`let-through`), from the tool hook and from `scripts/publish-gate.ts`. The script used to print "Not published. Nothing was started." and then publish; it now says what it did.
+  - A call no longer waits for its own alert to be sent.
+  - A lockdown holds under `observe` too. It is the operator's switch, and its two refusals in the tool hook (the web tools, a message to anyone but the operator) used to follow the mode, so `LOCKDOWN` did less than the docs said on a watch that only observes.
+- 1324997: Run the daemon on the performance cores again, and keep warm workers through relays.
+  
+  - The launchd template said `ProcessType Background`. The installed plist had been set to `Interactive` by hand in July, but a reinstall on 2026-10-25 rendered it again from the template, and since then the daemon and everything it spawns (model workers, MCP servers, Messages) ran on the efficiency cores with throttled I/O. With only the priority changed, a worker resuming the operator's 1.3 GB conversation reached the CLI's `init` event in 5.6–6.1 s throttled against 2.0–2.4 s normally (n=5 each), and a new conversation in 3.1–3.5 s against 1.5–1.7 s. Live cold loads had reached 9.6–14.8 s. The template now says `Interactive`, a test pins it, and the daemon logs `[boot] qos` when it finds itself throttled anyway.
+  - A relay's depth (the loop guard in `bridge/relay.ts`) rode in the worker's spawn environment, so it was part of the worker's rebind key. Every relay into a session recycled its warm worker, and the session's next ordinary message recycled it back: two cold spawns per relay, 243 of the 1,919 recycles logged since May. `runModel` now records each turn's depth in the state store and `message_contact` / `ask_contact` read it when called, so the depth no longer touches the worker.
+- 50c12a7: Keep a print's watches to that print, and stop a starting print from being ended by the last one's finish.
+  
+  - Every start sets a state watch and an error watch for its print. Only progress and layer watches were retired when a print ended, so one more pair stayed active after each print and all of them fired for every later print. A watch tied to a print now speaks only for that print, its own end included, and a new print retires the watches bound to earlier ones. A watch set by hand with no print still covers every print.
+  - While a start is underway the printer can report the previous print's FINISH once more, and that report ended the new job before it had begun. A job can now end only after its start saw it begin, and a start clears any end recorded before it.
+- 80cc5c6: Everyone involved in a print sees the slice and the link. Before anyone is asked to agree to a print, the requester, the approver and whoever swaps a spool or clears the plate get the sliced view, and once it starts each gets the live page link in their own chat. `skills/printing/scripts/sliced_view.ts` saves that view as one image to send: the toolpaths in the real filament colours beside the first layer.
+- 387ac23: A site that asks for fewer requests is given them, and `edmund logs` stops reporting trouble that is being handled. A trigger check answered with HTTP 429 used to be asked again three seconds later and then counted as a failed check, which doubled the trigger's interval: three checks of one shop, run back to back, pushed two restock watches from every four hours to every eight over a six-second limit. Now a 429 is not retried, the host is left alone for as long as its `Retry-After` says (two minutes when it does not say), nothing is counted against the trigger, and for the next hour that host's triggers are checked one a tick instead of all at once. A trigger turned away three times running is still a failure. In the default log view, a failed trigger check is hidden until the fifth in a row (when the operator is alerted), and so is a memory restart that is only being held until a turn ends, which is now a warning rather than an error. Recall being broken is no longer hidden with recall's progress lines.
+- b5acf7e: Answer the operator when a message begins with "Claude", and drop settings that nothing read.
+  
+  - A message from the operator that began with "Claude " (capital C, then a space) was dropped at admission, with no log line unless `DEBUG` was set. The gate handed those messages to a separate recovery daemon, and stayed after that daemon was retired. It is gone, along with `edmund recovery`, which tailed that daemon's logs.
+  - `[tools] image_provider`, `image_model` and `tts_voice`, `[behavior] auto_typing_seconds`, and `[grok] model` and `effort` are removed from the schema, the example config, the docs and the dashboard's settings page. No code read any of them: images, audio and video go through `[openrouter]`. A config file that still sets them loads as before, because unknown keys are ignored.
+- da39b9f: `scripts/launchd/service.sh install` no longer leaves an agent unloaded. `launchctl bootout` returns before the job has finished unloading, and the bootstrap right after it failed with "Bootstrap failed: 5: Input/output error". Under `set -e` the script then stopped with the old job gone and the new one never loaded, which took the daemon down on 2026-10-29 until it was bootstrapped by hand. Every install now waits for the unload first; against real launchd the old sequence fails with error 5 and the new one loads the job.
+- 50c12a7: Keep replies short enough to read on a phone, in DMs and groups.
+  
+  - Replies had grown by about a quarter in the three busiest chats between September and November (median 261–342 characters to 320–435), and it happened inside the same chats rather than from new ones: the median rose in 10 of the 12 chats active in both periods. Length was flat across session sizes, so it was the standing prompt and not long sessions.
+  - The old size cap was in lines (4, hard cap 6) with "unless they asked for depth". Three 300-character paragraphs pass a line cap, "explain X" reads as asking for depth, and the contract's one example praised keeping "the same density of useful info". The format rules were being followed; nothing said to say less.
+  - The output contract now has an on-the-go rule: one to three sentences and roughly 300 characters by default, the answer first, and the how, the background and the steps taken left out until someone asks. A long message is still the model's call when it truly believes the message needs it: the list or steps were asked for, or a missing detail would cost money, safety or a wrong move. The size limits count sentences and characters, and a worked example shows a correct, well-written report cut to two sentences.
+  - Measured on fixed probes at the live model, twice each. DM probes that should be short: median 593 characters to 390 (8 probes), with the two that should be long unchanged (1551 to 1665). Group probes: 543 to 331 (6 probes); an explicitly requested list stayed a full list and the safety answer kept its length and content.
+  - A reminder line in each turn's envelope was tried and left out: it shortened the short probes as much, and also cut the ones that should be long nearly in half (1551 to 890).
+  - A first wording that only asked for short replies "unless warranted" moved nothing (660 to 639).
+  - The weekly eval's length axis scores against the same exception.
+- 06bdea6: A skill suggestion is taken when it has come, however long ago it was asked for.
+  
+  - The first real message scored after `[skill_suggest]` went in logged its answer 1,442 ms after asking, against a 1,500 ms deadline, and 17 ms after recall finished. Recall had held the daemon's one thread for 1,320 ms of that. A deadline counted from the start would have expired, on a slower recall, with the answer already there and nobody free to read it. Recall takes over a second on about one message in eight (140 of 1,130 in eleven days) and over 1.5 seconds on one in twenty-three.
+  - A turn now reads the answer at the moment it is ready to use one (`takeSuggestion`). An answer that has arrived is taken. One that has not is waited for `wait_ms` more (400) and no longer.
+  - `[skill_suggest] deadline_ms` is replaced by `wait_ms`. The request keeps a bound of its own (5 s, one try), which bounds the request and not the turn.
+- 7dabbb1: Send and see photos over SMS, stop showing group texts their whole backlog, and send a group reply as one text.
+  
+  - **Edmund can send files over SMS.**
+    - `send_attachment` in a text conversation uploads the file to Twilio's media store and posts it as MMS.
+    - Photos are converted to JPEG when the phone might not open them (HEIC, WebP, TIFF), and photos and videos are shrunk to fit MMS's 5 MB limit.
+    - Files MMS can't carry (Office docs, zips, web pages) are refused with what to do instead: publish the file and text the link.
+    - Nothing needs a public URL; DMs go through the person's own conversation.
+  - **Photos over SMS were all dropped: 9 of 9 from September to November.**
+    - Twilio delivers each photo as its own message with an empty body.
+    - The handler checked `NumMedia`, which Twilio's group-text webhook never sends, and returned on the empty body.
+    - Photos are now looked up through the official `twilio` SDK, downloaded from Twilio's media service, and handed to the turn as ordinary attachments.
+    - A photo that fails to download is named to the model so it can ask for a resend.
+  - **Group texts now get the same history as iMessage groups:** the active thread, broken at 30 minutes and capped at 30 lines.
+    - Before, every turn carried the last 75 messages: about 3,000 tokens, against about 400 for an iMessage group.
+    - In one weekly-update group that was two months of Edmund's own "Anytime, <name>. If you only catch one…" replies, which he kept repeating.
+    - A cold start is told that earlier threads exist and how to read them back, because recall doesn't index SMS.
+  - The message being answered no longer also appears in its own history.
+  - **The SMS channel line now says there are no tapbacks.** Where a tapback would have answered (a thanks, an ok), the guidance is `KEEP_QUIET`, and never to restate what was already sent. 8 of 10 answered acks had restated the previous message.
+  - The SMS history block no longer offers reactions or reply-threading, which SMS can't do.
+  - **A group reply is sent as one message,** split only at Twilio's 1,600-character limit.
+    - Group texts are MMS, billed flat per recipient whatever the length, so each extra part was another full charge to everyone.
+    - That was 28% of measured group text spend.
+    - The live group cost estimate now uses the measured per-recipient MMS rate instead of SMS segments.
+- 7d4d53a: Sandboxes and conversation transcripts can live on another disk. Keep `sandbox/` and `persona/sessions/` as symlinks to it: the session links now also cover the symlink-resolved path Claude Code uses to name transcript folders, so conversations keep resuming, and the daemon refuses to start when the disk is not mounted.
+- b5acf7e: A tool call does what the model asked or says that it did not, and the thread a compaction puts back ends with the newest message.
+  
+  - **Reactions.** `react` refuses a word that is not a reaction (`love`, `like`, `dislike`, `laugh`, `emphasis`, `question`, or one emoji) before anything is sent. A word it did not know used to go out as an emoji reaction whose emoji was the word, which no phone could show. Its answer now names the message the reaction landed on, and "the newest message" is never somebody's own tapback.
+  - **Misnamed arguments.** A call that names an argument its tool does not have is refused before the tool runs, with the names the tool takes. Such an argument used to be dropped without a word, so an optional one that was misnamed changed what the tool did: a reaction meant for one message went to another. Two names seen often in the log are read as the argument they meant (`target_msg_guid`, `agent_id`).
+  - **What the model is told.** The tool list in the system prompt named arguments four tools do not have (`react`, `message_contact`, `generate_audio`, `generate_video`), and two skills did the same. They are corrected, and a test now holds every written signature to the tool's schema.
+  - **Replying to a message by its id.** `send_message(reply_to)` takes the message id a mid-turn note shows, as that note has always said to, and only for a message in the same conversation. It took a snippet of text only.
+  - **After a compaction.** The hook that puts the latest messages back wrote up to 12,000 characters, and Claude Code keeps 10,000 of a hook's output, cutting the end: the newest messages. It now fits what is kept and gives way from the old end.
+  - **Service commands.** `edmund start`, `stop`, `restart`, `status` and `kill` print their usage for `--help` and refuse a flag or word they do not take. `edmund restart --help` used to restart every service.
+- 0192f06: A daemon that dies no longer leaves its turns running to be answered twice.
+  
+  Turn workers run in their own process group so the daemon can stop a worker's whole tree, which also let them outlive it. After a crash they finished their turns and sent them, while the next daemon replayed the same messages to new workers. One daemon that died 44 times in 26 minutes sent a person 17 messages for 2 requests.
+  
+  - Each turn worker is written down in `data/run/turn-workers/` with the daemon that owns it. A watchdog started by the daemon stops them when the daemon is gone, and the next daemon stops any that are left before it serves a send or replays a message. Sub-agents and background jobs are untouched: they are meant to survive a restart.
+  - The mirror outbox no longer fills for good while the screen is away. State updates never expired, so after nine days offline they reached the 2,000-row cap and every mirror write failed. The expiry sweep failed with them, on a bare timer, and that error is what ended the daemon. The oldest updates now give way, since the snapshot a reconnect begins with replaces them, and a sweep that fails is skipped.
+  - A printer report that arrives after shutdown has closed the printer's store is dropped. It used to end the shutdown early with an error, before the workers were stopped.
+
 ## 0.3.11
 
 ### Patch Changes
