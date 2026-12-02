@@ -22,6 +22,7 @@ const regions: Region[] = [
         items: [
           { to: "/", label: "Overview" },
           { to: "/sessions", label: "Sessions" },
+          { to: "/texts", label: "Texts" },
           { to: "/credits", label: "Credits" },
           { to: "/cron", label: "Cron" },
           { to: "/agents", label: "Agents" },

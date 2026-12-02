@@ -12,6 +12,7 @@ export function ChatPane({ sessionKey }: { sessionKey: string }) {
   const toast = useToast();
   const [dialog, setDialog] = useState(false);
   const [text, setText] = useState("");
+  const onSms = sessionKey.startsWith("sms:");
 
   async function onSend() {
     if (!text.trim()) return;
@@ -29,7 +30,8 @@ export function ChatPane({ sessionKey }: { sessionKey: string }) {
     <div>
       <div className="flex items-center justify-between mb-3">
         <div className="text-xs text-muted">
-          Last {data?.lines.length ?? 0} messages from chat.db
+          Last {data?.lines.length ?? 0} messages from{" "}
+          {onSms ? "the text-message line's transcript" : "chat.db"}
         </div>
         <Button size="sm" variant="danger" onClick={() => setDialog(true)}>
           Send as assistant
@@ -63,7 +65,11 @@ export function ChatPane({ sessionKey }: { sessionKey: string }) {
         open={dialog}
         onOpenChange={setDialog}
         title="Send as assistant"
-        description="This sends a real iMessage directly from your Mac. Goes out as if Claude sent it."
+        description={
+          onSms
+            ? "This sends a real text message from the SMS line's number. Goes out as if the assistant sent it."
+            : "This sends a real iMessage directly from your Mac. Goes out as if Claude sent it."
+        }
         footer={
           <>
             <Button variant="ghost" onClick={() => setDialog(false)}>

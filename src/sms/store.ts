@@ -46,6 +46,8 @@ import { normalizeHandle } from "../sessions/key.ts";
 const TRANSCRIPT_TTL_MS = 90 * 24 * 3_600_000;
 /** Seen-id rows only need to outlive Twilio's retry window. */
 const SEEN_TTL_MS = 24 * 3_600_000;
+/** A held text nobody acted on. The operator was told of it when it came. */
+const HELD_TTL_MS = 30 * 24 * 3_600_000;
 
 export type SmsDirection = "in" | "out";
 
@@ -61,6 +63,82 @@ export type GroupInfo = {
 };
 
 /** A transcript message as the history tools present it. */
+/** Why a number may text the line without being in the operator's books. */
+export type AdmissionReason = "texted-first" | "operator";
+
+/** A text from a number that was not admitted, kept until someone decides. */
+export type HeldText = {
+  messageSid: string;
+  conversationSid: string;
+  handle: string;
+  body: string;
+  atMs: number;
+  /** When the operator was told of it; null until then. */
+  notifiedMs: number | null;
+};
+
+type HeldRow = {
+  message_sid: string;
+  conversation_sid: string;
+  handle: string;
+  body: string;
+  at_ms: number;
+  notified_ms: number | null;
+};
+
+function heldFromRow(r: HeldRow): HeldText {
+  return {
+    messageSid: r.message_sid,
+    conversationSid: r.conversation_sid,
+    handle: r.handle,
+    body: r.body,
+    atMs: r.at_ms,
+    notifiedMs: r.notified_ms,
+  };
+}
+
+/** A conversation and its newest line. */
+export type SmsThreadSummary = {
+  /** The handle for a DM, the Conversation SID for a group. */
+  conversation: string;
+  lastAtMs: number;
+  lastBody: string;
+  lastFromMe: boolean;
+  lastFromHandle: string;
+  count: number;
+};
+
+/** One transcript row as a reader needs it. */
+export type SmsThreadRow = {
+  id: number;
+  atMs: number;
+  fromMe: boolean;
+  fromHandle: string;
+  body: string;
+  /** Twilio's id for the message; null for a row recorded without one. */
+  messageSid: string | null;
+};
+
+type ThreadRow = {
+  id: number;
+  from_handle: string;
+  direction: SmsDirection;
+  body: string;
+  message_sid: string | null;
+  at_ms: number;
+};
+
+function threadFromRow(r: ThreadRow): SmsThreadRow {
+  return {
+    id: r.id,
+    atMs: r.at_ms,
+    fromMe: r.direction === "out",
+    fromHandle: r.from_handle,
+    body: r.body,
+    messageSid: r.message_sid,
+  };
+}
+
 export type SmsTranscriptMessage = {
   /** `sms-<Twilio SID>`, or `sms-row-<id>` for a row recorded without one. */
   guid: string;
@@ -175,6 +253,23 @@ export class SmsStore {
         message_sid TEXT PRIMARY KEY,
         at_ms       INTEGER NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS sms_admitted (
+        handle TEXT PRIMARY KEY,
+        reason TEXT NOT NULL,
+        by     TEXT,
+        at_ms  INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS sms_held (
+        message_sid      TEXT PRIMARY KEY,
+        conversation_sid TEXT NOT NULL,
+        handle           TEXT NOT NULL,
+        body             TEXT NOT NULL,
+        at_ms            INTEGER NOT NULL,
+        notified_ms      INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS sms_held_handle ON sms_held (handle, at_ms);
     `);
     this.prune();
   }
@@ -183,6 +278,7 @@ export class SmsStore {
     const now = Date.now();
     this.db.run("DELETE FROM sms_messages WHERE at_ms < ?", [now - TRANSCRIPT_TTL_MS]);
     this.db.run("DELETE FROM sms_seen WHERE at_ms < ?", [now - SEEN_TTL_MS]);
+    this.db.run("DELETE FROM sms_held WHERE at_ms < ?", [now - HELD_TTL_MS]);
   }
 
   // ── idempotency ────────────────────────────────────────────────────────
@@ -276,6 +372,208 @@ export class SmsStore {
       "SELECT conversation_sid FROM sms_conversations WHERE kind = 'dm' AND peer_handle = ?",
     ).get(normalizeHandle(handle)) as { conversation_sid: string } | undefined;
     return row?.conversation_sid ?? null;
+  }
+
+  // ── admission (who may text the line) ──────────────────────────────────
+  /**
+   * Let a number text the line. Written when the assistant texts someone
+   * first (their reply has to reach it) and when the operator says so. The
+   * first reason is kept: it is the record of how the door was opened.
+   */
+  admit(
+    handle: string,
+    reason: AdmissionReason,
+    by: string | null = null,
+    atMs = Date.now(),
+  ): void {
+    this.db.run(
+      "INSERT OR IGNORE INTO sms_admitted (handle, reason, by, at_ms) VALUES (?, ?, ?, ?)",
+      [normalizeHandle(handle), reason, by, atMs],
+    );
+  }
+
+  admission(handle: string): { reason: AdmissionReason; by: string | null; atMs: number } | null {
+    const row = this.q("SELECT reason, by, at_ms FROM sms_admitted WHERE handle = ?").get(
+      normalizeHandle(handle),
+    ) as { reason: AdmissionReason; by: string | null; at_ms: number } | undefined;
+    return row ? { reason: row.reason, by: row.by, atMs: row.at_ms } : null;
+  }
+
+  /** Everyone who shares a group text on this line with `handle`. */
+  groupMates(handle: string): string[] {
+    const rows = this.q(
+      `SELECT DISTINCT other.handle AS handle
+         FROM sms_group_members mine
+         JOIN sms_group_members other ON other.conversation_sid = mine.conversation_sid
+        WHERE mine.handle = ? AND other.handle <> mine.handle`,
+    ).all(normalizeHandle(handle)) as { handle: string }[];
+    return rows.map((r) => r.handle);
+  }
+
+  /** Every group text on this line, newest roster first. */
+  listGroups(): GroupInfo[] {
+    const rows = this.q(
+      "SELECT conversation_sid FROM sms_groups ORDER BY updated_ms DESC",
+    ).all() as {
+      conversation_sid: string;
+    }[];
+    return rows.flatMap((r) => this.groupInfo(r.conversation_sid) ?? []);
+  }
+
+  // ── threads (for a reader that shows the line as conversations) ────────
+  /** Every conversation with a transcript, newest first, with its last line. */
+  listThreads(): SmsThreadSummary[] {
+    const rows = this.q(
+      `SELECT m.conversation AS conversation, m.at_ms AS at_ms, m.body AS body,
+              m.direction AS direction, m.from_handle AS from_handle, t.n AS n
+         FROM sms_messages m
+         JOIN (SELECT conversation, MAX(id) AS last_id, COUNT(*) AS n
+                 FROM sms_messages GROUP BY conversation) t
+           ON t.last_id = m.id
+        ORDER BY m.at_ms DESC`,
+    ).all() as {
+      conversation: string;
+      at_ms: number;
+      body: string;
+      direction: SmsDirection;
+      from_handle: string;
+      n: number;
+    }[];
+    return rows.map((r) => ({
+      conversation: r.conversation,
+      lastAtMs: r.at_ms,
+      lastBody: r.body,
+      lastFromMe: r.direction === "out",
+      lastFromHandle: r.from_handle,
+      count: r.n,
+    }));
+  }
+
+  /** One page of a conversation, oldest first, ending before row `beforeId`. */
+  threadPage(conversation: string, beforeId: number, limit: number): SmsThreadRow[] {
+    const rows = this.q(
+      `SELECT id, from_handle, direction, body, message_sid, at_ms FROM sms_messages
+        WHERE conversation = ? AND id < ? ORDER BY id DESC LIMIT ?`,
+    ).all(conversation, beforeId, limit) as ThreadRow[];
+    return rows.reverse().map(threadFromRow);
+  }
+
+  /** One transcript row by its id, whatever conversation it is in. */
+  threadRow(id: number): (SmsThreadRow & { conversation: string }) | null {
+    const row = this.q(
+      `SELECT id, conversation, from_handle, direction, body, message_sid, at_ms
+         FROM sms_messages WHERE id = ?`,
+    ).get(id) as (ThreadRow & { conversation: string }) | undefined;
+    return row ? { ...threadFromRow(row), conversation: row.conversation } : null;
+  }
+
+  /** Transcript rows after row `afterId`, oldest first: the recall indexer's feed. */
+  rowsAfter(afterId: number, limit: number): (SmsThreadRow & { conversation: string })[] {
+    const rows = this.q(
+      `SELECT id, conversation, from_handle, direction, body, message_sid, at_ms
+         FROM sms_messages WHERE id > ? ORDER BY id ASC LIMIT ?`,
+    ).all(afterId, limit) as (ThreadRow & { conversation: string })[];
+    return rows.map((r) => ({ ...threadFromRow(r), conversation: r.conversation }));
+  }
+
+  /** When someone first wrote in a conversation after `sinceMs`, or null. */
+  firstInboundAfter(conversation: string, sinceMs: number): number | null {
+    const row = this.q(
+      `SELECT MIN(at_ms) AS at_ms FROM sms_messages
+        WHERE conversation = ? AND direction = 'in' AND at_ms > ?`,
+    ).get(conversation, sinceMs) as { at_ms: number | null };
+    return row.at_ms;
+  }
+
+  /**
+   * The distinct local days someone wrote on in a conversation since a time,
+   * as `YYYY-MM-DD`: the same shape chat.db's engagement query gives, so the
+   * two lines' days can be counted as one person's.
+   */
+  inboundDays(conversation: string, sinceMs: number): string[] {
+    const rows = this.q(
+      `SELECT DISTINCT date(at_ms / 1000, 'unixepoch', 'localtime') AS day
+         FROM sms_messages
+        WHERE conversation = ? AND direction = 'in' AND at_ms >= ?
+        ORDER BY day`,
+    ).all(conversation, sinceMs) as { day: string }[];
+    return rows.map((r) => r.day);
+  }
+
+  /** When someone first wrote in a conversation, or null. */
+  firstInboundMs(conversation: string): number | null {
+    const row = this.q(
+      "SELECT MIN(at_ms) AS at_ms FROM sms_messages WHERE conversation = ? AND direction = 'in'",
+    ).get(conversation) as { at_ms: number | null };
+    return row.at_ms;
+  }
+
+  /** A conversation between two times, oldest first. */
+  threadRange(
+    conversation: string,
+    sinceMs: number,
+    untilMs: number,
+    limit = 4000,
+  ): SmsThreadRow[] {
+    const rows = this.q(
+      `SELECT id, from_handle, direction, body, message_sid, at_ms FROM sms_messages
+        WHERE conversation = ? AND at_ms >= ? AND at_ms <= ? ORDER BY at_ms, id LIMIT ?`,
+    ).all(conversation, sinceMs, untilMs, limit) as ThreadRow[];
+    return rows.map(threadFromRow);
+  }
+
+  // ── held texts (from a number that is not admitted) ────────────────────
+  /** Keep a refused text. True when it is new; a webhook retry is not. */
+  hold(t: {
+    messageSid: string;
+    conversationSid: string;
+    handle: string;
+    body: string;
+    atMs?: number;
+  }): boolean {
+    const res = this.db.run(
+      `INSERT OR IGNORE INTO sms_held (message_sid, conversation_sid, handle, body, at_ms)
+       VALUES (?, ?, ?, ?, ?)`,
+      [t.messageSid, t.conversationSid, normalizeHandle(t.handle), t.body, t.atMs ?? Date.now()],
+    );
+    return res.changes > 0;
+  }
+
+  /** Held texts, oldest first: one sender's, or everyone's. */
+  held(handle?: string): HeldText[] {
+    const rows = (
+      handle
+        ? this.q("SELECT * FROM sms_held WHERE handle = ? ORDER BY at_ms, message_sid").all(
+            normalizeHandle(handle),
+          )
+        : this.q("SELECT * FROM sms_held ORDER BY at_ms, message_sid").all()
+    ) as HeldRow[];
+    return rows.map(heldFromRow);
+  }
+
+  /** When the operator was last told of a held text; 0 when never. */
+  lastHeldNoticeMs(): number {
+    const row = this.q("SELECT MAX(notified_ms) AS m FROM sms_held").get() as { m: number | null };
+    return row.m ?? 0;
+  }
+
+  markHeldNotified(messageSids: string[], atMs = Date.now()): void {
+    const tx = this.db.transaction(() => {
+      for (const sid of messageSids) {
+        this.db.run("UPDATE sms_held SET notified_ms = ? WHERE message_sid = ?", [atMs, sid]);
+      }
+    });
+    tx();
+  }
+
+  /** Stop holding these: they were handed on, or were not wanted. */
+  dropHeld(messageSids: string[]): void {
+    const tx = this.db.transaction(() => {
+      for (const sid of messageSids) {
+        this.db.run("DELETE FROM sms_held WHERE message_sid = ?", [sid]);
+      }
+    });
+    tx();
   }
 
   // ── groups ─────────────────────────────────────────────────────────────

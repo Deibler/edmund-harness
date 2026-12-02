@@ -23,6 +23,9 @@ type Enq = {
   msg: { text: string; isGroup: boolean; fromHandle: string; chatGuid: string; service: string };
 };
 
+// Each channel arms a timer when it is made; a test stops what it started.
+let started: { stop: () => void }[] = [];
+
 function makeChannel(smsOver: Record<string, unknown> = {}, known: string[] = ["+15551230001"]) {
   const enqueued: Enq[] = [];
   const pipeline = {
@@ -36,6 +39,7 @@ function makeChannel(smsOver: Record<string, unknown> = {}, known: string[] = ["
     ownNumber: OWN,
     isKnownSender: (h) => known.includes(h),
   });
+  started.push(channel);
   return { channel, enqueued };
 }
 
@@ -54,6 +58,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   globalThis.fetch = realFetch;
+  for (const c of started) c.stop();
+  started = [];
 });
 
 const dmParams = (over: Record<string, string> = {}) => ({
@@ -100,11 +106,12 @@ describe("sms inbound DM", () => {
     expect(channel.store.recentLines("+15551230001", 5).length).toBe(0);
   });
 
-  test("an unknown sender is ignored by default", async () => {
+  test("an unknown sender reaches no turn by default (held: see sms-admission.test.ts)", async () => {
     const { channel, enqueued } = makeChannel({}, []);
     channel.store.registerConversation("CHdm1", "dm", "+15551230001");
     await channel.onMessageAdded(dmParams());
     expect(enqueued.length).toBe(0);
+    expect(channel.store.held("+15551230001").length).toBe(1);
   });
 
   test("allow_unknown_senders opens the door deliberately", async () => {

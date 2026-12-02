@@ -10,6 +10,10 @@ Local, LAN-reachable, PIN-gated web UI for the iMessage assistant daemon.
 - `web/` — React + Vite SPA. TanStack Query for server state, React Router for
   routing, Tailwind for styles, Radix primitives for dialogs/tabs/toasts.
 
+The `/texts` page is the SMS line laid out as a messaging app, outside the
+dashboard's shell so it can fill a window of its own; `native/texts-app/`
+builds that window as a Mac app. See `docs/sms-channel.md`.
+
 ## First-run
 
 ```

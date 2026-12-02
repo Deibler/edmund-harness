@@ -107,6 +107,8 @@ export type SessionSummary = {
   sessionKey: string;
   label: string;
   isGroup: boolean;
+  /** The line the conversation is on: iMessage, the text-message line, or neither (mirror, agents). */
+  channel: "imessage" | "sms" | "other";
   chatGuid: string | null;
   claudeSessionId: string | null;
   lastInboundMs: number;
@@ -305,4 +307,74 @@ export type OverviewSnapshot = {
   crons: { active: number; nextDueMs: number | null };
   errorsLastHour: number;
   recent: ActivityEvent[];
+};
+
+// ── The text-message line as conversations (routes/sms.ts) ────────────────
+
+export type SmsPerson = {
+  handle: string;
+  /** A saved or learned name, else the number written for reading. */
+  name: string;
+  /** False when `name` is only the number. */
+  named: boolean;
+};
+
+export type SmsThread = {
+  /** The handle for a one-to-one conversation, the Conversation SID for a group. */
+  id: string;
+  kind: "dm" | "group";
+  title: string;
+  /** Everyone in it but the assistant. */
+  participants: SmsPerson[];
+  lastAtMs: number;
+  preview: string;
+  lastFromMe: boolean;
+  count: number;
+};
+
+export type SmsHeldSender = {
+  person: SmsPerson;
+  texts: { atMs: number; text: string; attachment: boolean }[];
+};
+
+export type SmsThreadsResponse = {
+  /** False when [sms] is off: there is no line to show. */
+  enabled: boolean;
+  line: { number: string; name: string; canSend: boolean };
+  threads: SmsThread[];
+  held: SmsHeldSender[];
+};
+
+export type SmsThreadMessage = {
+  id: number;
+  atMs: number;
+  /** Sent by the assistant (or typed on this page). */
+  fromMe: boolean;
+  from: SmsPerson | null;
+  text: string;
+  /** Files that came with it; listed by GET /api/sms/media/:id. */
+  attachments: number;
+};
+
+export type SmsMediaItem = {
+  index: number;
+  contentType: string;
+  /** "photo", "video", "voice memo", "contact card" or "file". */
+  kind: string;
+  filename: string | null;
+};
+
+/**
+ * Someone the assistant talks to who has no saved name: not in [[contacts]],
+ * not in the address book. The Contacts page lists them so they can be named.
+ */
+export type UnsavedPersonDto = {
+  handle: string;
+  /** A name the assistant was told in conversation, when it was told one. */
+  learnedName: string | null;
+  /** The lines they have been seen on. */
+  lines: ("imessage" | "sms")[];
+  /** Where: "DM", or the group texts they are in. */
+  seenIn: string[];
+  lastSeenMs: number | null;
 };

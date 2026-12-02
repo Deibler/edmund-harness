@@ -37,6 +37,7 @@ import { semanticRecallTools } from "./tools/semantic-recall.ts";
 import { shelfTools } from "./tools/shelf.ts";
 import { skillRegistryTools } from "./tools/skill-registry.ts";
 import { skillTools } from "./tools/skills.ts";
+import { smsLineTools } from "./tools/sms-line.ts";
 import { triggerTools } from "./tools/triggers.ts";
 import type { ToolDef, ToolResult } from "./tools/types.ts";
 import { typingTools } from "./tools/typing.ts";
@@ -291,6 +292,7 @@ function assembleByTier(ctx: ToolContext): ToolDef[] {
     ...(subagent || guest ? [] : callTools(ctx)),
     // The operator's own conversation only (see daemon.ts).
     ...(subagent || guest ? [] : daemonTools(ctx)),
+    ...(subagent || guest ? [] : smsLineTools(ctx)),
     // Hands a task to one of the owner's Grok Bots. Spends their Grok usage, so it
     // registers for their own DM session only (see grokbot.ts).
     ...(subagent || guest ? [] : grokBotTools(ctx)),

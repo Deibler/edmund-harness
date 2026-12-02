@@ -5,6 +5,8 @@ import { dmChatGuid, getGroupParticipants, handleExists } from "../imessage/part
 import type { ContactBook } from "../sessions/contacts.ts";
 import { type SessionKey, normalizeHandle } from "../sessions/key.ts";
 import type { StateStore } from "../sessions/store.ts";
+import { smsChatGuidFor, smsGroupKeyFor, smsKeyFor } from "../sms/session.ts";
+import type { SmsStore } from "../sms/store.ts";
 import { stageRelayMedia } from "./relay-media.ts";
 
 /**
@@ -18,6 +20,16 @@ import { stageRelayMedia } from "./relay-media.ts";
  * No new transport — `scheduler/fire.ts` already delivers system events into
  * arbitrary sessions, which is exactly what relay needs. See
  * docs/design/relay-plan.md for the design rationale.
+ *
+ * ## Two lines, one relay
+ *
+ * A conversation is on iMessage or on the text-message (SMS) line, and the
+ * assistant in each is a separate session. A relay crosses between them like
+ * any other: the target is `sms:group:<CH sid>` for a group text and
+ * `sms:dm:<handle>` for a person, and that session's own reply goes out over
+ * SMS. Until 2026-12-02 only chat.db was asked who exists, so a group text
+ * could not be named at all and a person who is SMS-only resolved to an
+ * iMessage DM that bounced; the assistant sent that text by writing a script.
  */
 
 export const MAX_RELAY_DEPTH = 3;
@@ -33,8 +45,28 @@ export type RelayInput = {
   isGroupChat: boolean;
   /** Required iff !isGroupChat. Raw, will be normalized. */
   phoneNumber?: string;
-  /** Required iff isGroupChat. Stable chat.guid. */
+  /** Required iff isGroupChat. Stable chat.guid, or `sms:CH…` for a group
+   *  text on the SMS line. */
   groupChatId?: string;
+  /**
+   * Which line a DM target is on. Omitted: the line the person last wrote
+   * on, when they are on both; else whichever one they are on.
+   */
+  channel?: RelayChannel;
+  /**
+   * The conversation this relay is sent from, so the receiving session is
+   * told exactly how to answer it: the line matters (an answer to someone
+   * who is SMS-only must not go out over iMessage), and so does the room
+   * when the ask came from a group.
+   */
+  replyTo?: RelayReplyTo;
+  /**
+   * When the relay is sent from a group and no one person's message started
+   * the turn (a scheduled turn, or a relay being answered), the people in
+   * that group. The room then stands as the originator: it may post into a
+   * group it shares a member with.
+   */
+  originGroupMembers?: string[];
   /**
    * Depth of the inbound envelope this relay is being fired in response to.
    * 0 if the originating turn was a fresh inbound; N if the originating
@@ -58,6 +90,16 @@ export type RelayInput = {
   errandId?: string;
 };
 
+export type RelayChannel = "imessage" | "sms";
+
+/** Where an answer to a relay goes: the conversation the relay came from. */
+export type RelayReplyTo =
+  | { kind: "dm"; handle: string; channel: RelayChannel }
+  | { kind: "group"; groupChatId: string; label: string };
+
+/** What the relay needs to know about the SMS line. */
+type SmsDirectory = Pick<SmsStore, "groupInfo" | "conversationForDm" | "groupMates" | "admission">;
+
 export type RelayResult =
   | { ok: true; targetSessionKey: SessionKey; envelopeDepth: number }
   | { ok: false; error: string };
@@ -68,6 +110,9 @@ export type RelayDeps = {
   contacts: ContactBook;
   state: StateStore;
   crons: CronStore;
+  /** The SMS line's own records. Absent when the line is not enabled, and
+   *  then nothing on it can be a target. */
+  sms?: SmsDirectory | null;
   /** Optional: called after the relay job is inserted so the scheduler
    *  re-arms its timer immediately instead of waiting for the 15s heartbeat.
    *  Cuts relay P50 latency from "up to 15s + 1s cushion" to "now". */
@@ -128,6 +173,8 @@ export function relay(input: RelayInput, deps: RelayDeps): RelayResult {
     additionalContext: input.additionalContext,
     depth,
     targetIsGroup: input.isGroupChat,
+    targetChannel: targetSessionKey.startsWith("sms:") ? "sms" : "imessage",
+    replyTo: input.replyTo,
     stagedPaths,
     stagedImagePaths,
     errandId: input.errandId,
@@ -212,7 +259,15 @@ function resolveDmTarget(
   if (!/[\d+]/.test(raw)) {
     return { ok: false, error: "phone_number must contain digits" };
   }
-  if (!handleExists(deps.chatDb, normalized)) {
+  const onImessage = handleExists(deps.chatDb, normalized);
+  const onSms = deps.sms ? onSmsLine(deps.sms, normalized) : false;
+  if (
+    input.channel === "sms" ||
+    (!input.channel && onSms && prefersSms(normalized, onImessage, deps))
+  ) {
+    return resolveSmsDmTarget(normalized, onSms, deps);
+  }
+  if (!onImessage) {
     return {
       ok: false,
       error: `no message history with ${normalized} — use list_contacts to see who you can text`,
@@ -241,19 +296,125 @@ function resolveDmTarget(
   return { ok: true, sessionKey };
 }
 
+/** Has this number a tie to the SMS line: a conversation of its own, a group
+ *  text it is in, or a door that was opened for it? */
+function onSmsLine(sms: SmsDirectory, handle: string): boolean {
+  return (
+    sms.conversationForDm(handle) !== null ||
+    sms.groupMates(handle).length > 0 ||
+    sms.admission(handle) !== null
+  );
+}
+
+/**
+ * With no line named and the number on the SMS line: is SMS where to reach
+ * them? Yes when it is the only line they are on, and yes when it is the
+ * line they last wrote on. chat.db has a handle row for anyone iMessage was
+ * ever tried with, delivered or not, so "there is iMessage history" does not
+ * mean iMessage reaches them: an Android phone has the row and never the
+ * message.
+ */
+function prefersSms(handle: string, onImessage: boolean, deps: RelayDeps): boolean {
+  if (!onImessage) return true;
+  const lastHeardSms = deps.state.getSession(smsKeyFor(handle))?.lastInboundMs ?? 0;
+  const lastHeardImessage =
+    deps.state.getSession(`imessage:dm:${deps.contacts.canon(handle)}`)?.lastInboundMs ?? 0;
+  return lastHeardSms > lastHeardImessage;
+}
+
+function resolveSmsDmTarget(
+  handle: string,
+  onSms: boolean,
+  deps: RelayDeps,
+): { ok: true; sessionKey: SessionKey } | { ok: false; error: string } {
+  if (!deps.sms || !deps.config.sms.enabled) {
+    return { ok: false, error: "the text-message (SMS) line is not running" };
+  }
+  if (!onSms) {
+    // A number that has never been on the line is a cold text from a
+    // business number. That takes the operator saying so (`sms_admit`).
+    return {
+      ok: false,
+      error: `${handle} has never been on the text-message line (no texts with it, no group text it is in). The operator can open the line to a new number with sms_admit in their own conversation; then send this again`,
+    };
+  }
+  const sessionKey = smsKeyFor(handle);
+  ensureSession(deps.state, sessionKey, smsChatGuidFor(handle), false);
+  return { ok: true, sessionKey };
+}
+
+/** `sms:CH…` as list_contacts prints it, or the bare Conversation SID. */
+function smsGroupSid(id: string): string | null {
+  const m = id.match(/^(?:sms:(?:group:)?)?(CH[0-9a-fA-F]{32})$/);
+  return m ? m[1]! : null;
+}
+
+function resolveSmsGroupTarget(
+  conversationSid: string,
+  input: RelayInput,
+  deps: RelayDeps,
+): { ok: true; sessionKey: SessionKey } | { ok: false; error: string } {
+  if (!deps.sms || !deps.config.sms.enabled) {
+    return { ok: false, error: "the text-message (SMS) line is not running" };
+  }
+  const group = deps.sms.groupInfo(conversationSid);
+  if (!group || group.participants.length === 0) {
+    return { ok: false, error: `group text ${conversationSid} is not one this line is in` };
+  }
+  if (!mayPostInto(group.participants, input, deps)) {
+    return { ok: false, error: "you are not a participant of that group text" };
+  }
+  const sessionKey = smsGroupKeyFor(conversationSid);
+  ensureSession(deps.state, sessionKey, smsChatGuidFor(conversationSid), true);
+  return { ok: true, sessionKey };
+}
+
+/**
+ * May this relay post into a group with these people? When a person's
+ * message started the turn, that person must be in the group. When nobody's
+ * did and the relay comes from a room, the two rooms must share someone.
+ */
+function mayPostInto(participants: string[], input: RelayInput, deps: RelayDeps): boolean {
+  const inGroup = new Set(participants.map((h) => deps.contacts.canon(h)));
+  if (input.originatorHandle) return inGroup.has(deps.contacts.canon(input.originatorHandle));
+  return (input.originGroupMembers ?? []).some((h) => inGroup.has(deps.contacts.canon(h)));
+}
+
+/**
+ * A fire for a session with no record is skipped (scheduler/fire.ts), and
+ * the caller has already been told "relayed". A room nobody has spoken in
+ * since it was first seen has no record yet.
+ */
+function ensureSession(
+  state: StateStore,
+  sessionKey: SessionKey,
+  chatGuid: string,
+  isGroup: boolean,
+): void {
+  if (state.getSession(sessionKey)) return;
+  state.upsertSession({
+    sessionKey,
+    claudeSessionId: null,
+    chatGuid,
+    isGroup: isGroup ? 1 : 0,
+    lastInboundMs: 0,
+    lastOutboundMs: 0,
+  });
+}
+
 function resolveGroupTarget(
   input: RelayInput,
   deps: RelayDeps,
 ): { ok: true; sessionKey: SessionKey } | { ok: false; error: string } {
   const guid = (input.groupChatId ?? "").trim();
   if (!guid) return { ok: false, error: "group_chat_id required" };
+  const smsSid = smsGroupSid(guid);
+  if (smsSid) return resolveSmsGroupTarget(smsSid, input, deps);
   const participants = getGroupParticipants(deps.chatDb, guid);
   if (participants.length === 0) {
     return { ok: false, error: `group ${guid} not found in chat history` };
   }
-  const senderCanon = deps.contacts.canon(input.originatorHandle);
-  const senderInGroup = participants.some((h) => deps.contacts.canon(h) === senderCanon);
-  if (!senderInGroup) {
+  if (!mayPostInto(participants, input, deps)) {
     return {
       ok: false,
       error: "you are not a participant of that group chat",
@@ -276,6 +437,10 @@ export function buildRelayEnvelope(args: {
   additionalContext: string | null;
   depth: number;
   targetIsGroup: boolean;
+  /** The line the receiving conversation is on. Default iMessage. */
+  targetChannel?: RelayChannel;
+  /** The conversation to answer into, when the sender named it. */
+  replyTo?: RelayReplyTo;
   /** Paths inside the recipient's sandbox where ALL relay attachments
    *  were staged (images + non-images). Empty when the relay is text-only. */
   stagedPaths?: string[];
@@ -293,6 +458,8 @@ export function buildRelayEnvelope(args: {
     additionalContext,
     depth,
     targetIsGroup,
+    targetChannel = "imessage",
+    replyTo,
     stagedPaths = [],
     stagedImagePaths = [],
     errandId,
@@ -331,9 +498,10 @@ export function buildRelayEnvelope(args: {
     "",
     "How to respond:",
     "- If you have something to convey to your conversation partner about this,",
-    "  reply naturally — your text will be sent to them via iMessage as usual.",
-    `- If you want to send a response back to ${originatorDisplayName}, call`,
-    "  message_contact targeting their phone or group; they will see your reply.",
+    targetChannel === "sms"
+      ? "  reply naturally — your text will be sent to them as a text message (SMS), as usual here."
+      : "  reply naturally — your text will be sent to them via iMessage as usual.",
+    ...replyInstruction(originatorDisplayName, replyTo),
   );
   if (errandId) {
     lines.push(
@@ -346,6 +514,34 @@ export function buildRelayEnvelope(args: {
     );
   }
   return lines.join("\n");
+}
+
+/**
+ * How to answer a relay, as the exact call. Written out because the model
+ * calls a tool the way it was told to: "targeting their phone" sent an
+ * answer for someone who is SMS-only out over iMessage, where it bounced.
+ */
+function replyInstruction(name: string, replyTo: RelayReplyTo | undefined): string[] {
+  if (!replyTo) {
+    return [
+      `- If you want to send a response back to ${name}, call`,
+      "  message_contact targeting their phone or group; they will see your reply.",
+    ];
+  }
+  if (replyTo.kind === "group") {
+    return [
+      `- This came from the group chat ${replyTo.label}. To send a response back there, call`,
+      `  message_contact with is_group_chat true and group_chat_id "${replyTo.groupChatId}".`,
+    ];
+  }
+  const line =
+    replyTo.channel === "sms"
+      ? `, phone_number "${replyTo.handle}" and channel "sms" (they are on the text-message line)`
+      : ` and phone_number "${replyTo.handle}"`;
+  return [
+    `- If you want to send a response back to ${name}, call`,
+    `  message_contact with is_group_chat false${line}; they will see your reply.`,
+  ];
 }
 
 /**

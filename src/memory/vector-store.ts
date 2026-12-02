@@ -62,7 +62,16 @@ export type IndexRow = {
 };
 
 export type SearchScope =
-  | { kind: "this-chat"; chatGuid: string }
+  | {
+      kind: "this-chat";
+      chatGuid: string;
+      /**
+       * Other chats that are the same conversation: a person's second
+       * chat.db row, or their conversation on the other line (iMessage and
+       * the text-message line are separate sessions with one person in them).
+       */
+      also?: string[];
+    }
   | { kind: "global" }
   | { kind: "person"; sender: string }
   | { kind: "kind"; rowKind: RowKind };
@@ -1338,7 +1347,12 @@ function rerankForDiversity(
 function passesFilters(r: CacheRow, opts: SearchOptions, rowKindSet: Set<RowKind> | null): boolean {
   switch (opts.scope.kind) {
     case "this-chat":
-      if (r.chatGuid !== opts.scope.chatGuid) return false;
+      if (
+        r.chatGuid !== opts.scope.chatGuid &&
+        !(r.chatGuid !== null && opts.scope.also?.includes(r.chatGuid))
+      ) {
+        return false;
+      }
       break;
     case "person":
       if (r.sender !== opts.scope.sender) return false;

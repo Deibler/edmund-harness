@@ -17,6 +17,7 @@ import { type EmbedProvider, embedQuery, makeProvider } from "../../memory/embed
 import { recallSnapshotPath } from "../../memory/vector-snapshot.ts";
 import { type SearchScope, VectorStore, normalize } from "../../memory/vector-store.ts";
 import type { SessionTier } from "../../security/policy.ts";
+import { relatedChatGuids } from "../../sessions/session-scope.ts";
 import type { ToolContext } from "../context.ts";
 import type { ToolDef } from "./types.ts";
 
@@ -63,6 +64,7 @@ function resolveScope(
   raw: string | undefined,
   chatGuids: string[],
   tier: SessionTier = "operator",
+  also: string[] = [],
 ): SearchScope | { error: string } {
   // Crossing chats is an operator capability. For a contact session the
   // cross-boundary rule is enforced here rather than asked for in the
@@ -80,9 +82,10 @@ function resolveScope(
     if (chatGuids.length === 0) {
       return { error: "this-chat scope but no chat guid for this session" };
     }
-    // For multi-guid DMs (alias handles), pick the first; search() will
-    // accept just one chat_guid. Models almost always want one chat.
-    return { kind: "this-chat", chatGuid: chatGuids[0]! };
+    // "This chat" is the conversation with this person: its further
+    // chat.db rows (alias handles) and their conversation on the other line
+    // come along as `also`.
+    return { kind: "this-chat", chatGuid: chatGuids[0]!, also };
   }
   if (raw === "global") return { kind: "global" };
   // Pre-2026-07-28 this mapped to person-file — an outright mislabel
@@ -134,7 +137,12 @@ export function semanticRecallTools(ctx: ToolContext): ToolDef[] {
         "Paraphrase-tolerant recall over the indexed memory corpus: messages, this person's archived profile history, sandbox artifacts, and episode summaries. Hybrid (meaning + exact-term) search — use it when `search_history` substring-search would miss the match, when the user references something from way back, or with since/until for time-scoped questions ('what did we talk about in March'). Default scope is the current chat; `scope='global'` crosses chats but you must respect the cross-boundary rule (never surface message X said in DM A back to DM B). Returns ref + ts + sender + score + a short text preview per hit.",
       inputSchema: Input,
       handler: async (args) => {
-        const scope = resolveScope(args.scope, ctx.chatGuids, ctx.sessionTier);
+        const scope = resolveScope(
+          args.scope,
+          ctx.chatGuids,
+          ctx.sessionTier,
+          relatedChatGuids(ctx.sessionKey, ctx.chatDb, ctx.contacts),
+        );
         if ("error" in scope) return text(scope.error, true);
 
         let qvec: Float32Array;

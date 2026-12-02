@@ -5,7 +5,7 @@ import type { ChatDb } from "../../../src/imessage/db.ts";
 import type { ContactBook } from "../../../src/sessions/contacts.ts";
 import { isGroupSession } from "../../../src/sessions/key.ts";
 import type { StateStore } from "../../../src/sessions/store.ts";
-import { sessionLabel } from "../services/labels.ts";
+import { sessionChannel, sessionLabel } from "../services/labels.ts";
 import type { SessionSummary } from "../types.ts";
 
 type Deps = {
@@ -26,6 +26,7 @@ export function sessionsRoutes(deps: Deps): Hono {
       sessionKey: r.sessionKey,
       label: sessionLabel(r.sessionKey, labelDeps),
       isGroup: isGroupSession(r.sessionKey),
+      channel: sessionChannel(r.sessionKey),
       chatGuid: r.chatGuid || null,
       claudeSessionId: r.claudeSessionId,
       lastInboundMs: r.lastInboundMs,
@@ -49,6 +50,7 @@ export function sessionsRoutes(deps: Deps): Hono {
         sessionKey: rec.sessionKey,
         label: sessionLabel(rec.sessionKey, labelDeps),
         isGroup: isGroupSession(rec.sessionKey),
+        channel: sessionChannel(rec.sessionKey),
         chatGuid: rec.chatGuid || null,
         claudeSessionId: rec.claudeSessionId,
         lastInboundMs: rec.lastInboundMs,

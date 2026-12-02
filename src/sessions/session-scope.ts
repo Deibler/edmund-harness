@@ -1,6 +1,13 @@
 import type { ChatDb } from "../imessage/db.ts";
 import type { ContactBook } from "./contacts.ts";
-import { type SessionKey, chatIdFromKey, isGroupSession, normalizeHandle } from "./key.ts";
+import {
+  type SessionKey,
+  chatIdFromKey,
+  isDmSession,
+  isGroupSession,
+  isSmsSession,
+  normalizeHandle,
+} from "./key.ts";
 
 /**
  * Which chat rows belong to a session? One to many:
@@ -22,9 +29,53 @@ export function chatGuidsForSession(
   chatDb: ChatDb,
   contacts: ContactBook,
 ): string[] {
+  // A conversation on the text-message line is not in chat.db at all. Its
+  // own guid (`sms:<id>`, src/sms/session.ts) comes first: until 2026-12-02
+  // an SMS group resolved to a bare Conversation SID that matched nothing,
+  // and an SMS DM to the same person's iMessage chat, so recall and the
+  // artifact index filed an SMS session's rows under a different chat or
+  // none. The person's iMessage chats follow, for callers that read across.
+  if (isSmsSession(sessionKey)) {
+    const own = smsGuid(chatIdFromKey(sessionKey));
+    if (isGroupSession(sessionKey)) return [own];
+    return [own, ...dmChatGuids(chatIdFromKey(sessionKey), chatDb, contacts)];
+  }
   if (isGroupSession(sessionKey)) return [chatIdFromKey(sessionKey)];
+  return dmChatGuids(chatIdFromKey(sessionKey), chatDb, contacts);
+}
 
-  const canon = chatIdFromKey(sessionKey);
+/** `sms:<handle or Conversation SID>`: the chat guid src/sms/session.ts gives
+ *  a text-message conversation. Spelled here because sessions sits below sms. */
+function smsGuid(conversationId: string): string {
+  return `sms:${conversationId}`;
+}
+
+/**
+ * The other chats that are this same one-to-one conversation: the person's
+ * further chat.db rows, and their conversation on the other line. For recall,
+ * which would otherwise know a person only by the line the turn is on.
+ * Empty for a group, and for anything that is not a person's DM.
+ */
+export function relatedChatGuids(
+  sessionKey: SessionKey,
+  chatDb: ChatDb,
+  contacts: ContactBook,
+): string[] {
+  if (isGroupSession(sessionKey)) return [];
+  const sms = isSmsSession(sessionKey);
+  if (!sms && !isDmSession(sessionKey)) return [];
+  const [, ...rest] = chatGuidsForSession(sessionKey, chatDb, contacts);
+  const out = new Set(rest);
+  if (!sms) {
+    for (const h of handlesForCanon(chatIdFromKey(sessionKey), contacts)) {
+      if (!h.includes("@")) out.add(smsGuid(normalizeHandle(h)));
+    }
+  }
+  return [...out];
+}
+
+/** Every one-to-one chat.db row for a person, most recently active first. */
+function dmChatGuids(canon: string, chatDb: ChatDb, contacts: ContactBook): string[] {
   const handles = withTypePrefixes(handlesForCanon(canon, contacts));
   if (handles.length === 0) return [];
 

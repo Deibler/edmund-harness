@@ -98,6 +98,8 @@ export type Deps = {
     groupInfo: (
       conversationSid: string,
     ) => { friendlyName: string | null; participants: string[] } | null;
+    /** How often a number writes on this line, for the announcement gate. */
+    engagement?: import("../announce/eligibility.ts").SmsEngagement;
   };
   autoRecall?: (
     chatGuid: string,

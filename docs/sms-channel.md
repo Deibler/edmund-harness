@@ -47,10 +47,18 @@ EMAIL — adding the phone number makes any group green by SMS's nature.
 
 ## Safety posture
 
-- **Admission**: strangers are ignored by default. Empty allowlist admits
-  only numbers the contact book can name; `allow_unknown_senders = true` is
-  the deliberate override. (SMS sessions live OUTSIDE the guest-tier
-  machinery — this gate is the door.)
+- **Admission** (`src/sms/admission.ts`): with an empty allowlist, a number
+  may text the line when the contact book can name it, when the assistant
+  texted it first, when it is in a group text on this line with a named
+  contact, or when the operator let it in (`sms_admit`).
+  `allow_unknown_senders = true` answers everyone. (SMS sessions live
+  OUTSIDE the guest-tier machinery — this gate is the door.)
+- **A refused text is held, never dropped** (`src/sms/held.ts`). It is kept
+  in `sms_held` for 30 days, and once the sender has been quiet for 90
+  seconds the operator's own conversation is woken with who texted and what
+  they said. `sms_admit(handle)` there lets the number in and hands the held
+  texts, with their photos, to the conversation with that number to answer.
+  Nothing is sent to a number that has not been let in.
 - **Consent**: STOP/START tracked locally per person and enforced in OUR
   send path (Twilio's Advanced Opt-Out is their copy, not a guard on ours).
   A 21610 send error records the opt-out. Group "Stop" is conversation, not
@@ -110,8 +118,73 @@ EMAIL — adding the phone number makes any group green by SMS's nature.
    reply, and verify the transcript rows in state.db (`sms_messages`).
    Sample size one proves plumbing, not the channel — keep watching.
 
+## One assistant, two lines
+
+A conversation on the text-message line is a session of its own, as one on
+iMessage is. What joins them:
+
+- **Messages.** `message_contact` goes either way and from a group chat on
+  either line (`src/relay/relay.ts`, `relayOrigin` in
+  `src/mcp/tools/contacts.ts`). With no line named, a person is reached on the
+  line they last wrote on: chat.db has a row for anyone iMessage was ever
+  tried with, so "has iMessage history" does not mean iMessage reaches them.
+  The receiving conversation is told the exact call that answers, with the
+  line and, for a group, the room.
+- **Context.** The transcript is indexed for recall beside chat.db's messages
+  (`Indexer.attachSms`), under the chat guid the turn runs in
+  (`sms:<handle or Conversation SID>`). A DM's recall also covers the same
+  person's conversation on the other line (`relatedChatGuids`); a group's
+  covers the group alone. Person files are keyed by handle and were always
+  shared.
+- **Proactive messages.** A reply by text is what scores one as engaged
+  (`src/ghost/outcomes.ts`); chat.db never sees it.
+- **The dashboard.** Every page names a conversation through
+  `dashboard/server/services/labels.ts`, which knows both lines: an SMS
+  conversation carries "· SMS" so the same person's two are told apart.
+  Session history and "send as assistant" read and write the line the session
+  is on. The Contacts page lists everyone on either line with no saved name.
+
+- **What the assistant brings up itself.** A capability announcement is
+  never a message of its own: it is a note added to a reply the person asked
+  for (`src/announce/offer.ts`), so on this line it costs nothing a reply
+  would not. Who hears one is decided by how often they write, counted
+  across both lines as one person (`SmsEngagement`), and someone told on one
+  line is not told again on the other. A recurring-interest page is a
+  message the assistant starts; the ideator reads a one-to-one SMS
+  conversation from the line's own transcript (`src/ideation/sms-source.ts`)
+  and sends the link there. That one is an unprompted text from a 10DLC
+  number, which carriers filter when there are many: the pacing in
+  `src/ideation/pacing.ts` is what keeps it few.
+
+## Reading the line: the Texts page and app
+
+iMessage has Messages.app on the Mac. The SMS line has the dashboard's
+`/texts` page (`dashboard/web/src/pages/TextsPage.tsx`, API in
+`dashboard/server/routes/sms.ts`): conversations on the left, the open one on
+the right, attachments inline, a field to type in. It is the assistant's side
+of the line, so its own messages are the green ones.
+
+- A text typed there goes out through the same sender as everything else and
+  is recorded as the assistant's, so the conversation's history has it.
+- It can only be typed into a conversation the line already has. A held
+  number is listed apart, with a "Let in" button that runs what `sms_admit`
+  runs.
+- Attachments are fetched from Twilio on demand and kept in `data/sms-media`.
+  Only pictures, audio and video are shown in the page; anything else a
+  stranger could send is offered as a download.
+
+`native/texts-app/build.sh` builds a small Mac app that is this page in a
+window of its own, and prints its path. Put the path in
+`[dashboard].texts_app` and the dashboard opens it, in the background,
+whenever the harness starts.
+
 ## Known limitations (deliberate)
 
 - No delivery-receipt persistence yet (failures are logged from /sms/status).
-- Same person on iMessage AND SMS = two separate sessions by design.
+- Same person on iMessage AND SMS = two separate sessions by design. They
+  hand things to each other with `message_contact`: `list_contacts` shows
+  group texts on this line (ids that start `sms:CH`) and marks people who
+  are reached on it, and a relay into either is answered over SMS by the
+  session there (`src/relay/relay.ts`). A number that has never been on the
+  line is not cold-texted: the operator opens the line to it first.
 - Sole-prop campaign: ≤1 msg/sec, one number, T-Mobile daily caps.

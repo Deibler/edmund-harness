@@ -46,7 +46,14 @@ function fakeChatDb(byHandle: Record<string, { days: number; tenureDays: number 
         }
         return { days: hit.days };
       },
-      all: () => [],
+      // The active-days query: one row for each distinct day they wrote on.
+      all: (handlesJson: string) => {
+        const handles = JSON.parse(handlesJson) as string[];
+        const hit = handles.map((h) => byHandle[h]).find(Boolean);
+        return Array.from({ length: hit?.days ?? 0 }, (_, i) => ({
+          day: `2026-01-${String(i + 1).padStart(2, "0")}`,
+        }));
+      },
     }),
   } as unknown as ChatDb;
 }

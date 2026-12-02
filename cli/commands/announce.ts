@@ -19,9 +19,16 @@ import { ChatDb } from "../../src/imessage/db.ts";
 import { PERSONA_DIR } from "../../src/model/persona.ts";
 import { AddressBook } from "../../src/sessions/address-book.ts";
 import { ContactBook } from "../../src/sessions/contacts.ts";
-import { chatIdFromKey, isDmSession, normalizeHandle } from "../../src/sessions/key.ts";
+import {
+  chatIdFromKey,
+  isDmSession,
+  isGroupSession,
+  isSmsSession,
+  normalizeHandle,
+} from "../../src/sessions/key.ts";
 import { StateStore } from "../../src/sessions/store.ts";
 import { describeLeaks, findLeaks } from "../../src/skills/privacy.ts";
+import { SmsStore } from "../../src/sms/store.ts";
 import type { Parsed } from "../args.ts";
 import { color, fail, info, ok, print, section, table } from "../ui.ts";
 
@@ -222,16 +229,25 @@ function who(): void {
   const a = cfg.announcements;
   const now = Date.now();
 
+  // The text-message line's days count with chat.db's: one person, one total.
+  const smsStore = cfg.sms.enabled ? new SmsStore(cfg.paths.data_dir) : null;
+  const sms = smsStore
+    ? {
+        activeDays: (h: string, sinceMs: number) => smsStore.inboundDays(h, sinceMs),
+        firstSeenMs: (h: string) => smsStore.firstInboundMs(h),
+      }
+    : undefined;
   const rows: string[][] = [];
   for (const s of state.listSessions()) {
-    if (!isDmSession(s.sessionKey)) continue;
+    const onSms = isSmsSession(s.sessionKey) && !isGroupSession(s.sessionKey);
+    if (!isDmSession(s.sessionKey) && !onSms) continue;
     const handle = normalizeHandle(chatIdFromKey(s.sessionKey));
     const handles = contacts.aliasesFor(handle);
-    const days = activeDays(chatDb, handles, a.window_days, now);
-    const tenure = tenureDays(chatDb, handles, now);
+    const days = activeDays(chatDb, handles, a.window_days, now, sms);
+    const tenure = tenureDays(chatDb, handles, now, sms);
     const eligible = days >= a.min_active_days && tenure >= a.min_tenure_days;
     rows.push([
-      contacts.displayName(handle) ?? handle,
+      `${contacts.displayName(handle) ?? handle}${onSms ? " · SMS" : ""}`,
       `${days}/${a.window_days}`,
       `${tenure}d`,
       eligible ? color.green("yes") : color.dim("no"),
@@ -239,6 +255,7 @@ function who(): void {
   }
   state.close();
   store.close();
+  smsStore?.close();
 
   rows.sort((x, y) => Number.parseInt(y[1] ?? "0", 10) - Number.parseInt(x[1] ?? "0", 10));
   section(

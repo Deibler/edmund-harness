@@ -1,7 +1,7 @@
 import type { ChatDb } from "../imessage/db.ts";
 import { stripAssocPrefix, tapbackGlyph } from "../imessage/reactions.ts";
 import type { ContactBook } from "../sessions/contacts.ts";
-import type { SessionKey } from "../sessions/key.ts";
+import { type SessionKey, chatIdFromKey, isSmsSession } from "../sessions/key.ts";
 import { chatGuidsForSession } from "../sessions/session-scope.ts";
 import type { StateStore } from "../sessions/store.ts";
 import { log, shortSession } from "../util/log.ts";
@@ -133,6 +133,14 @@ export type OutcomeSweepDeps = {
   state: StateStore;
   /** Joins a person's phone and email, so a reply from either counts. */
   contacts?: ContactBook;
+  /**
+   * When someone first wrote in a text-message conversation after a time.
+   * chat.db never sees a text on that line: read from it, every proactive
+   * message sent by SMS was scored "ignored" whatever the person answered
+   * (1 of 1 by 2026-12-02, with two replies inside the day). Absent when
+   * the line is off; an SMS fire is then left pending rather than guessed.
+   */
+  smsFirstInboundAfter?: (conversationId: string, sinceMs: number) => number | null;
 };
 
 /** Stamp outcomes on pending fires. Cheap — runs over fires with
@@ -151,8 +159,13 @@ export function sweepFireOutcomes(deps: OutcomeSweepDeps, nowMs: number = Date.n
         deps.contacts ?? SELF_ONLY_CONTACTS,
       );
       const guids = found.length > 0 ? found : [session.chatGuid];
-      const firstInboundMs = firstInboundAfter(deps.chatDb, guids, fire.firedAtMs);
-      const firstReaction = firstReactionAfter(deps.chatDb, guids, fire.firedAtMs);
+      const onSms = isSmsSession(fire.sessionKey);
+      if (onSms && !deps.smsFirstInboundAfter) continue;
+      const firstInboundMs = onSms
+        ? (deps.smsFirstInboundAfter?.(chatIdFromKey(fire.sessionKey), fire.firedAtMs) ?? null)
+        : firstInboundAfter(deps.chatDb, guids, fire.firedAtMs);
+      // A text message cannot be tapped back.
+      const firstReaction = onSms ? null : firstReactionAfter(deps.chatDb, guids, fire.firedAtMs);
       const verdict = classifyOutcome({
         firedAtMs: fire.firedAtMs,
         firstInboundMs,

@@ -21,12 +21,23 @@ import { SessionDetailPage } from "@/pages/SessionDetailPage";
 import { SessionsPage } from "@/pages/SessionsPage";
 import { SettingsPage } from "@/pages/SettingsPage";
 import { SkillsPage } from "@/pages/SkillsPage";
+import { TextsPage } from "@/pages/TextsPage";
 import { Navigate, createBrowserRouter } from "react-router-dom";
 import { AppShell } from "./AppShell";
 import { RequireAuth } from "./RequireAuth";
 
 export const router = createBrowserRouter([
   { path: "/login", element: <LoginPage /> },
+  // The SMS line as a messaging app. Outside the shell: it takes the whole
+  // window, so it can be opened as an app of its own.
+  {
+    path: "/texts",
+    element: (
+      <RequireAuth>
+        <TextsPage />
+      </RequireAuth>
+    ),
+  },
   {
     path: "/",
     element: (

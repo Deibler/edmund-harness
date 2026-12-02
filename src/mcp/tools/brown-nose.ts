@@ -13,7 +13,7 @@ import {
 } from "../../ghost/prefs.ts";
 import { sandboxDir } from "../../persona/sandbox.ts";
 import { loadPortalSecret, portalUrl } from "../../portal/token.ts";
-import type { SessionKey } from "../../sessions/key.ts";
+import { type SessionKey, isGroupSession } from "../../sessions/key.ts";
 import { describeEastern, easternDate } from "../../util/clock.ts";
 import type { ToolContext } from "../context.ts";
 import type { ToolDef } from "./types.ts";
@@ -421,7 +421,7 @@ function defaultsFromConfig(
   timezone: string;
   weeklyCap: number;
 } {
-  const isGroup = sessionKey.startsWith("imessage:group:");
+  const isGroup = isGroupSession(sessionKey);
   const params = resolveIntensity(ctx.config.brown_nose.intensity);
   return {
     enabled: isGroup
