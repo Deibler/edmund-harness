@@ -10,7 +10,8 @@
  *   resume-missing — as record, but a `--resume` finds no conversation: an
  *               error and exit 1 with nothing said
  *
- * Like the CLI, it names its conversation first (FAKE_SESSION_ID).
+ * Like the CLI, it names its conversation first (FAKE_SESSION_ID), and
+ * FAKE_SAY_AFTER_MS holds its first message back that long after.
  */
 import { appendFileSync } from "node:fs";
 
@@ -47,6 +48,8 @@ if (mode === "argv") {
   out({ type: "result", subtype: "success", result: JSON.stringify(process.argv.slice(2)) });
   process.exit(0);
 }
+const sayAfter = Number(process.env.FAKE_SAY_AFTER_MS ?? 0);
+if (sayAfter > 0) await Bun.sleep(sayAfter);
 say("found three sources so far: a, b, c");
 if (mode === "hang") {
   setInterval(() => {}, 60_000);

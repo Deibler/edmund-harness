@@ -40,17 +40,42 @@ returns empty and the conversation looks one-sided. An ad-hoc parser that
 returns empty on rich-text bodies makes a delivered message look unsent; check
 `is_delivered` instead.
 
-## The known-flaky test set: do not chase it
-`SpeechSidecar` (3) fails on a clean baseline. `evaluateTrigger`,
-`DataTriggerWatcher`, `runRefreshScriptSource`, `RefreshWatcher`,
-`protectStdout` flap under parallel load and pass in isolation. The baseline
-itself varies run to run with unchanged code. **Compare the failing set, never
-the count.** Run `bun test ./tests/`, with the `./`. Without it bun reads the
-argument as a name filter over the whole checkout: it also runs the stale
-copies in the `sandbox/*/wt/` worktrees and vendored specs, and holds about
-14,000 file descriptors open, which leaves child processes' piped output empty
-(the ffprobe round-trip then fails). Measured 2026-09-23: 30 descriptors by
-path against 14,290 by filter.
+## Running the tests: in parallel, with `./` paths
+`bun run test` runs every test file in six worker processes (`--parallel`):
+about 30 s on the Mac mini against 155 s one file at a time (measured
+2026-12-05, 371 files; ten workers were slower, at 35 s, with the daemon
+running). `bun run test:changed` runs only the files whose imports reach a
+file changed since `origin/main`; it cannot see a test that reads a source
+file as text (the source checks), so it is for iterating, not for a push.
+`bun run ci` runs everything CI runs, on the committed tree in a throwaway
+worktree with the example config, in about a minute: run it before a push.
+In the checkout itself the tests read the live `config.toml`.
+
+CI runs the tests as two shards on Macs, each with a worker per core,
+balanced by the last run's file times, and the static checks, the front ends
+and the audit on Linux, all at once (`.github/workflows/ci.yml`). Every
+install starts from a cache of the downloads: a cold `bun install` took 12 s
+or 367 s depending on the registry that minute.
+
+Run test files by path, with the `./`. Without it bun reads the argument as a
+name filter over the whole checkout: it also runs the stale copies in the
+`sandbox/*/wt/` worktrees and vendored specs, and holds about 14,000 file
+descriptors open, which leaves child processes' piped output empty (the
+ffprobe round-trip then fails). Measured 2026-09-23: 30 descriptors by path
+against 14,290 by filter. `tests/test-invocation.test.ts` holds the package
+scripts and CI to it, and reads a CI command only on its first line.
+
+Files run side by side now, so a test must not depend on what another file
+is doing. Two that did were fixed on 2026-12-05. The agent-runner tests read
+the log as soon as the heartbeat was set, and the heartbeat is set by the
+CLI's first line, not by the message they looked for (about one run in six,
+`main` included). The turn detector rendered its speech with `say` at each
+run, and a render made while another `say` runs is different audio: one of
+eight scored 0.44 against the usual 0.73 (its clips are fixtures now).
+`SpeechSidecar`, `evaluateTrigger`, `DataTriggerWatcher`,
+`runRefreshScriptSource`, `RefreshWatcher` and `protectStdout` were known to
+flap under load; none failed in four parallel runs that day, which is too
+few to call them fixed. **Compare the failing set, never the count.**
 
 ## `sandbox/` and `persona/sessions/` may be symlinks to another disk
 Keeping the old paths as symlinks keeps every absolute path in cron jobs,

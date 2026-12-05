@@ -654,6 +654,7 @@ describe("agent-runner, end to end with a fake CLI", () => {
         ...(process.env as Record<string, string>),
         PATH: `${fakeBin}:${process.env.PATH}`,
         FAKE_AGENT_MODE: mode,
+        FAKE_SAY_AFTER_MS: "150",
         ...extra,
         AGENT_ID: a.id,
         AGENT_TASK: a.task,
@@ -669,9 +670,18 @@ describe("agent-runner, end to end with a fake CLI", () => {
     return { ...f, a, child, exited };
   }
   const started = async (r: ReturnType<typeof run>) => {
-    // Running, and the CLI's first message has reached the runner.
-    expect(await waitFor(() => r.store.get(r.a.id)?.heartbeatAt != null)).toBe(true);
-    expect(readFileSync(r.a.logPath, "utf8")).toContain("three sources");
+    // Running, and the CLI's first message has reached the runner. The
+    // heartbeat is set by the CLI's first line (its init), and the message
+    // may come in a later read: wait for the message itself. The fake CLI
+    // pauses between the two (FAKE_SAY_AFTER_MS) so that is always so here;
+    // it read the log at once until 2026-12-05 and failed about one run in six.
+    expect(
+      await waitFor(
+        () =>
+          r.store.get(r.a.id)?.heartbeatAt != null &&
+          readFileSync(r.a.logPath, "utf8").includes("three sources"),
+      ),
+    ).toBe(true);
   };
   const REASON = "stopped after 20 minutes without any output";
 
