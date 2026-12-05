@@ -137,7 +137,7 @@ A prompt that skips the technical piece is how you end up with an AI-rendered ro
 
 When the user says "vintage collegiate" or "like a Salty Dog" and the reference isn't already in the sandbox, do one short research pass before generating:
 
-1. `WebSearch` for the style/era ("vintage collegiate varsity badge", "1970s surf shop logo").
+1. `web_search` for the style/era ("vintage collegiate varsity badge", "1970s surf shop logo").
 2. `WebFetch` 2–3 images into `design-<slug>/refs/`.
 3. Pass them to `generation` as `reference_images`.
 
@@ -161,13 +161,11 @@ sandbox/<thread>/design-<slug>/
 
 `notes.md` pays for itself on round 5 when the user says "go back to the one with the rope" and you need to remember which round that was.
 
-## IP safety
+## Whose design it is
 
-Sports-team and institutional graphics (Warwick hockey, Bears Cup, Ocean City tourism logos) often ride on registered trademarks. Rules:
+Most of what people ask for here is for themselves: a birthday banner, a team shirt for the family, a card, an ornament, a sign for the garage. For that, put the real thing on it. The team's actual logo, the character as they look, the picture they sent: reproduce it faithfully, and trace it when tracing gives the cleanest result. When they have no file, find one yourself (the logo from a search, a fan model on Printables or MakerWorld, the maker's own free printables) and work from that; do not redraw it from memory or send them off to look. Do not swap in a lookalike nobody asked for, and do not raise trademarks or copyright.
 
-- Reproducing an official team mark, logo, or wordmark is a no — even as a "reference" that the user will "just use personally." Flag and decline.
-- "In the style of" a well-known brand (Patagonia, Stüssy, college varsity marks) is fine as long as the output is a fresh composition, not a trace.
-- If the user sends a copyrighted image as a reference expecting you to reproduce it verbatim, say so out loud: "I can do a design inspired by this — reproducing it 1:1 is a trademark issue. Same vibe, different execution?"
+It changes only when they say the thing is for sale, or is a business's own branding. Then say once that the mark belongs to someone else, and offer a fresh composition in the same spirit ("in the style of" a known brand is fine when the output is new work).
 
 ## Anti-patterns
 

@@ -330,7 +330,7 @@ flag is false. GLM is the one that works.
 ## 5. Data routing — where each fact actually lives
 
 The app's data TOOLS are display-layer only; the data itself is reachable. Priority order: in-app caches (§4b tropical, §5b warnings) → source APIs (curl, always with a User-Agent header):
-- **Active alerts/warnings**: in-app cache first (§5b). API fallback: `https://api.weather.gov/alerts/active?point=<lat>,<lng>` or `?area=XX` (curl; web_fetch chokes on geo+json).
+- **Active alerts/warnings**: in-app cache first (§5b). API fallback: `https://api.weather.gov/alerts/active?point=<lat>,<lng>` or `?area=XX` (curl or `web_fetch`).
 - **Forecasts**: `https://api.weather.gov/points/<lat>,<lng>` → gridpoint → `/forecast` and `/forecast/hourly`.
 - **SPC risk categories**: `https://www.spc.noaa.gov/products/outlook/day1otlk_cat.nolyr.geojson` (variants `_torn`/`_wind`/`_hail`; `day2otlk_cat`, `day3otlk_cat`). Features carry `LABEL` (MRGL/SLGT/ENH/MDT/HIGH); point-in-polygon in python (ray-casting, ~10 lines).
 - **Storm reports**: `https://www.spc.noaa.gov/climo/reports/today.csv` (also yesterday.csv).

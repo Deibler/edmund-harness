@@ -594,6 +594,8 @@ stripe_product_id = ""        # prod_… — an existing Stripe Product every to
 stripe_tax_code = "txcd_10105001"   # tax code for the inline product (AI as a Service, personal use). Stripe Managed Payments refuses a product without one — set it on prod_… too
 
 # Cloudflare Browser Run — headless Chrome on Cloudflare's global network.
+# Besides the cf_* tools, web_fetch asks it for any page a site walls off from
+# a plain request, so it is worth setting even if nobody takes screenshots.
 # Create a token at: https://dash.cloudflare.com/profile/api-tokens with "Browser Rendering - Edit" permission.
 [cloudflare]
 account_id = ""

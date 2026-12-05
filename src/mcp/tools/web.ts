@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { dispatchOrRun } from "../../background/dispatch.ts";
-import { SsrfBlockedError, webFetch } from "../../web/fetch.ts";
+import { pageReaders } from "../../background/page-readers.ts";
+import { log } from "../../util/log.ts";
+import { SsrfBlockedError, pageHeader, webFetch } from "../../web/fetch.ts";
 import type { ToolContext } from "../context.ts";
 import type { ToolDef } from "./types.ts";
 
@@ -59,8 +61,9 @@ export function webTools(ctx: ToolContext): ToolDef[] {
   return [
     {
       name: "web_search",
+      skill: "lookup",
       description:
-        "Search the web using Brave Search. Returns titles, URLs, and short descriptions. Follow up with web_fetch to read the full content of any result.",
+        "Search the web: the one tool for it. Returns titles, URLs and short descriptions. A description is a pointer, not the page: read the result with web_fetch before stating what it says.",
       inputSchema: SearchInput,
       handler: async (args) => {
         const apiKey = ctx.config.keys.brave;
@@ -78,13 +81,21 @@ export function webTools(ctx: ToolContext): ToolDef[] {
 
         const count = args.count ?? DEFAULT_SEARCH_RESULTS;
         const params = new URLSearchParams({ q: args.query, count: String(count) });
-        const response = await fetch(`https://api.search.brave.com/res/v1/web/search?${params}`, {
-          headers: {
-            Accept: "application/json",
-            "Accept-Encoding": "gzip",
-            "X-Subscription-Token": apiKey,
-          },
-        });
+        const ask = () =>
+          fetch(`https://api.search.brave.com/res/v1/web/search?${params}`, {
+            headers: {
+              Accept: "application/json",
+              "Accept-Encoding": "gzip",
+              "X-Subscription-Token": apiKey,
+            },
+          });
+        // One more try for an answer that says "not now": a rate limit or a
+        // fault on their side. Anything else would fail the same way again.
+        let response = await ask();
+        if (response.status === 429 || response.status >= 500) {
+          await new Promise((r) => setTimeout(r, 1_200));
+          response = await ask();
+        }
 
         if (!response.ok) {
           return {
@@ -122,8 +133,9 @@ export function webTools(ctx: ToolContext): ToolDef[] {
     },
     {
       name: "web_fetch",
+      skill: "lookup",
       description:
-        "Fetch a URL and return its content as readable text or markdown. Automatically strips navigation, scripts, and other non-content elements. Use after web_search to read full articles, docs, or pages. Pass async:true for slow pages or when chaining multiple fetches.",
+        "Read a web page: the one tool for it. Returns the page as Markdown or text, with navigation and scripts stripped; a PDF comes back as its text. When the site turns a plain request away (a bot wall, 'verify you are human', a page that needs JavaScript) it tries the other ways itself, in order: a rendering service, Safari's engine on this Mac (a real browser, with no logins), the newest stored copy in the Wayback Machine. So there is nothing to retry with another tool, and a result that starts COULD NOT READ means every way was tried. A stored copy says its date at the top. Pass async:true only when chaining several slow fetches.",
       inputSchema: FetchInput,
       handler: async (args) => {
         if (args.async === true) {
@@ -133,11 +145,20 @@ export function webTools(ctx: ToolContext): ToolDef[] {
           const result = await webFetch(args.url, {
             mode: args.mode ?? "markdown",
             maxChars: args.max_chars,
+            readers: pageReaders(ctx.config),
           });
+          // Which way each page came is the number that says whether the
+          // readers are earning their place: count `via` by day.
+          if (result.via !== "site") {
+            log.info("tool", "web_fetch read another way", {
+              via: result.via,
+              host: hostOf(args.url),
+              ...(result.capturedAt ? { copy_from: result.capturedAt } : {}),
+              tried: result.tried.join("; ").slice(0, 300),
+            });
+          }
 
-          const header = result.title
-            ? `# ${result.title}\n${result.url}\n\n`
-            : `${result.url}\n\n`;
+          const header = pageHeader(result);
           const truncatedNote = result.truncated
             ? "\n\n[Content truncated — use max_chars to increase limit]"
             : "";
@@ -169,6 +190,14 @@ export function webTools(ctx: ToolContext): ToolDef[] {
   ];
 }
 
+function hostOf(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return "?";
+  }
+}
+
 /**
  * What the model is told when a page could not be read. The rule against
  * guessing lives in the tool result rather than only in the system prompt,
@@ -179,6 +208,6 @@ export function unreadablePageText(url: string, reason: string): string {
   return [
     `COULD NOT READ ${url} (${reason}).`,
     "You have not seen this page. Do not state its contents, prices, specs, fit, stock or availability as fact, and do not fill them in from a title or search snippet.",
-    "Instead: read another source you can open, use the browser tools if you have them, or tell the person you couldn't open it and ask for a screenshot or the details.",
+    'The other ways to read it were tried as well, so do not ask another fetch tool for the same address. What to do next, in order, is in `read_skill("lookup")`: the same fact on another site, a source that answers programs directly, an older copy, the `chrome-devtools` browser for a page that needs a login. If none gets it, tell the person you couldn\'t open it and ask for a screenshot or the details.',
   ].join("\n");
 }
