@@ -35,7 +35,12 @@ export async function runCommand(
   try {
     child = Bun.spawn(argv, {
       cwd: opts.cwd,
-      stdin: opts.input === undefined ? "ignore" : new Blob([opts.input]),
+      // A copy of bytes: the DOM's BlobPart takes only an ArrayBuffer-backed
+      // view, and the portal's typecheck reads this file with the DOM types.
+      stdin:
+        opts.input === undefined
+          ? "ignore"
+          : new Blob([typeof opts.input === "string" ? opts.input : new Uint8Array(opts.input)]),
       stdout: "pipe",
       stderr: "pipe",
     });

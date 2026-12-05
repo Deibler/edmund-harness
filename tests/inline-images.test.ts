@@ -77,6 +77,9 @@ describe("prepareInlineImages", () => {
 describe("runCommand", () => {
   test("passes input, and reports a command that cannot start or runs too long", async () => {
     expect((await runCommand(["cat"], { input: "hello" })).stdout).toBe("hello");
+    // Bytes, as a view into a larger buffer: only the view's bytes are sent.
+    const whole = Buffer.from("xxbytesxx");
+    expect((await runCommand(["cat"], { input: whole.subarray(2, 7) })).stdout).toBe("bytes");
     const missing = await runCommand(["/nonexistent/command"]);
     expect(missing.code).toBeNull();
     const slow = await runCommand(["sleep", "5"], { timeoutMs: 50 });
