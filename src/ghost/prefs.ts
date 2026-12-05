@@ -2,7 +2,8 @@ import type { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { openDb } from "../db/open.ts";
-import { type SessionKey, isRetiredSession } from "../sessions/key.ts";
+import { type SessionKey, isGroupSession, isRetiredSession } from "../sessions/key.ts";
+import { resolveIntensity } from "./intensity.ts";
 
 /**
  * Persistent store for brown-nose mode state. Two tables, both in
@@ -113,6 +114,13 @@ export type FireRecord = {
   /** True once the message actually reached the wire. Legacy rows
    *  (pre-column) read as delivered. */
   delivered: boolean;
+  /** The queued job this fire came from. Null on rows from before the
+   *  column existed. */
+  jobId?: string | null;
+  /** The operator asked for this one personally (a forced fire). */
+  forced?: boolean;
+  /** The operator's words on what it should be about, when given. */
+  nudge?: string | null;
 };
 
 /** The original default (M-F 9am-7pm). Kept only so the migration can
@@ -183,7 +191,34 @@ type FireRow = {
   outcome_at_ms: number | null;
   reaction_glyph: string | null;
   delivered: number | null;
+  job_id?: string | null;
+  forced?: number | null;
+  nudge?: string | null;
 };
+
+/**
+ * What a chat is enrolled with when nothing has set it up yet. One place:
+ * five call sites each built this, and two of them still handed a new group
+ * no hours at all (so it could never fire) months after that was fixed in
+ * the others.
+ */
+export function enrollmentDefaults(
+  cfg: {
+    intensity: number;
+    dms_enabled_by_default: boolean;
+    groups_enabled_by_default: boolean;
+    default_timezone: string;
+  },
+  sessionKey: SessionKey,
+): { enabled: boolean; activeHours: ActiveHoursWindow[]; timezone: string; weeklyCap: number } {
+  const isGroup = isGroupSession(sessionKey);
+  return {
+    enabled: isGroup ? cfg.groups_enabled_by_default : cfg.dms_enabled_by_default,
+    activeHours: isGroup ? DEFAULT_ACTIVE_HOURS_GROUP : DEFAULT_ACTIVE_HOURS_DM,
+    timezone: cfg.default_timezone,
+    weeklyCap: resolveIntensity(cfg.intensity).weeklyCap,
+  };
+}
 
 export class GhostPrefsStore {
   private db: Database;
@@ -249,6 +284,15 @@ export class GhostPrefsStore {
       this.db.exec("ALTER TABLE brown_nose_fires ADD COLUMN reaction_glyph TEXT");
     } catch {
       // column already exists
+    }
+    // Which queued job a fire came from, and whether the operator asked for
+    // it personally (additive; NULL on every earlier row).
+    for (const col of ["job_id TEXT", "forced INTEGER", "nudge TEXT"]) {
+      try {
+        this.db.exec(`ALTER TABLE brown_nose_fires ADD COLUMN ${col}`);
+      } catch {
+        // column already exists
+      }
     }
     // ONE-TIME backfill: group rows enrolled under the old "no windows"
     // default all sat at [] — which the gates read as blocked, so groups
@@ -487,14 +531,53 @@ export class GhostPrefsStore {
     firedAtMs: number;
     brief: string;
     tags: string[];
+    jobId?: string;
+    forced?: boolean;
+    nudge?: string;
   }): number {
     const res = this.db
-      .query<{ id: number }, [string, number, string, string]>(
-        `INSERT INTO brown_nose_fires (session_key, fired_at_ms, brief, tags_json, delivered)
-         VALUES (?, ?, ?, ?, 0) RETURNING id`,
+      .query<
+        { id: number },
+        [string, number, string, string, string | null, number | null, string | null]
+      >(
+        `INSERT INTO brown_nose_fires
+           (session_key, fired_at_ms, brief, tags_json, delivered, job_id, forced, nudge)
+         VALUES (?, ?, ?, ?, 0, ?, ?, ?) RETURNING id`,
       )
-      .get(input.sessionKey, input.firedAtMs, input.brief, JSON.stringify(input.tags));
+      .get(
+        input.sessionKey,
+        input.firedAtMs,
+        input.brief,
+        JSON.stringify(input.tags),
+        input.jobId ?? null,
+        input.forced ? 1 : null,
+        input.nudge ?? null,
+      );
     return res?.id ?? 0;
+  }
+
+  /** The fire a queued job became, or null while it has not fired (or was
+   *  dropped before the main model ran). */
+  fireForJob(jobId: string): FireRecord | null {
+    const row = this.db
+      .query<FireRow, [string]>(
+        "SELECT * FROM brown_nose_fires WHERE job_id = ? ORDER BY fired_at_ms DESC LIMIT 1",
+      )
+      .get(jobId);
+    return row ? rowToFire(row) : null;
+  }
+
+  /** The newest fires across every chat, for the operator's overview. */
+  recentFiresAll(limit: number, sinceMs = 0): FireRecord[] {
+    const rows = this.db
+      .query<FireRow, [number, number]>(
+        `SELECT * FROM brown_nose_fires
+         WHERE fired_at_ms >= ?
+         ORDER BY fired_at_ms DESC
+         LIMIT ?`,
+      )
+      .all(sinceMs, limit);
+    return rows.map(rowToFire);
   }
 
   /** The proactive message actually reached the user — this fire is now
@@ -682,5 +765,8 @@ function rowToFire(row: FireRow): FireRecord {
     // (almost always) delivered — treat NULL as delivered so history keeps
     // participating in decay/caps exactly as before.
     delivered: row.delivered !== 0,
+    jobId: row.job_id ?? null,
+    forced: row.forced === 1,
+    nudge: row.nudge ?? null,
   };
 }

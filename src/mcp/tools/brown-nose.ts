@@ -6,14 +6,13 @@ import { resolveIntensity } from "../../ghost/intensity.ts";
 import { withLandingEvidence } from "../../ghost/landed.ts";
 import {
   type ActiveHoursWindow,
-  DEFAULT_ACTIVE_HOURS_DM,
-  DEFAULT_ACTIVE_HOURS_GROUP,
   type FocusSuggestion,
   GhostPrefsStore,
+  enrollmentDefaults,
 } from "../../ghost/prefs.ts";
 import { sandboxDir } from "../../persona/sandbox.ts";
 import { loadPortalSecret, portalUrl } from "../../portal/token.ts";
-import { type SessionKey, isGroupSession } from "../../sessions/key.ts";
+import type { SessionKey } from "../../sessions/key.ts";
 import { describeEastern, easternDate } from "../../util/clock.ts";
 import type { ToolContext } from "../context.ts";
 import type { ToolDef } from "./types.ts";
@@ -412,31 +411,11 @@ function formatActiveHours(hours: ActiveHoursWindow[]): string {
   return hours.map((w) => `${w.dow} ${w.start}-${w.end}`).join(", ");
 }
 
-function defaultsFromConfig(
-  ctx: ToolContext,
-  sessionKey: SessionKey,
-): {
-  enabled: boolean;
-  activeHours: ActiveHoursWindow[];
-  timezone: string;
-  weeklyCap: number;
-} {
-  const isGroup = isGroupSession(sessionKey);
-  const params = resolveIntensity(ctx.config.brown_nose.intensity);
-  return {
-    enabled: isGroup
-      ? ctx.config.brown_nose.groups_enabled_by_default
-      : ctx.config.brown_nose.dms_enabled_by_default,
-    // Single source of truth in prefs.ts. The inline arrays this used to
-    // carry were the LEGACY defaults — M-F 9-19 for DMs and, worse, []
-    // for groups: prefs.ts documents [] as the bug that made every group
-    // permanently unable to fire, fixed there with a backfill... while a
-    // group whose first row came through set_brown_nose was re-born with
-    // the same [] and a cheerful success message.
-    activeHours: isGroup ? DEFAULT_ACTIVE_HOURS_GROUP : DEFAULT_ACTIVE_HOURS_DM,
-    timezone: ctx.config.brown_nose.default_timezone,
-    weeklyCap: params.weeklyCap,
-  };
+function defaultsFromConfig(ctx: ToolContext, sessionKey: SessionKey) {
+  // One source of truth in prefs.ts. The inline arrays this once carried
+  // were the legacy defaults: M-F 9-19 for DMs and [] for groups, which
+  // left a group whose first row came through set_brown_nose unable to fire.
+  return enrollmentDefaults(ctx.config.brown_nose, sessionKey);
 }
 
 type StoredDecision =
@@ -451,7 +430,9 @@ type StoredDecision =
       confidence: "low" | "medium" | "high";
     };
 
-/** Read the tail of <sandbox>/brownnose/decisions.jsonl. Newest first. */
+/** Read the tail of <sandbox>/brownnose/decisions.jsonl. Newest first.
+ *  A row stamped for another session is skipped: a person's text-message
+ *  chat and their iMessage chat share the sandbox (ghost/think.ts). */
 function readRecentDecisions(sessionKey: SessionKey, limit: number): StoredDecision[] {
   const path = join(sandboxDir(sessionKey), "brownnose", "decisions.jsonl");
   if (!existsSync(path)) return [];
@@ -461,7 +442,9 @@ function readRecentDecisions(sessionKey: SessionKey, limit: number): StoredDecis
     const out: StoredDecision[] = [];
     for (let i = lines.length - 1; i >= 0 && out.length < limit; i--) {
       try {
-        out.push(JSON.parse(lines[i]!) as StoredDecision);
+        const row = JSON.parse(lines[i]!) as StoredDecision & { session?: string };
+        if (row.session && row.session !== sessionKey) continue;
+        out.push(row);
       } catch {}
     }
     return out;

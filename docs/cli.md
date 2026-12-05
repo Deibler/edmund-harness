@@ -153,11 +153,19 @@ edmund sessions brownnose enable <key>
 edmund sessions brownnose disable <key> [--reason "..."]
 edmund sessions brownnose reset <key>
 edmund sessions brownnose invoke <key> [--force] [--fire-now] [--dry-run] [--brief "..."]
+edmund sessions brownnose invoke <key> --yes [--nudge "..."] [--fire-now]
 ```
 
-`invoke` runs a real ghost tick outside active hours. `--force` bypasses the
-budgets, `--dry-run` decides without queuing, and `--brief` skips the ghost
-and queues an operator-authored proactive message.
+`invoke` runs a real ghost tick outside active hours, and the ghost may still
+say no. `--force` bypasses the budgets, `--dry-run` decides without queuing,
+and `--brief` skips the ghost and queues an operator-authored proactive
+message.
+
+`--yes` forces one: the ghost prepares the message as on any tick and it is
+sent, whatever pacing says. `--nudge` says what it should be about, and
+`--fire-now` sends it as soon as the brief is ready instead of at the moment
+the ghost picks. A chat that is switched off is still refused, and allowed
+hours still apply. See [Forcing one](proactive.md#forcing-one).
 
 ## Scheduling and agents
 

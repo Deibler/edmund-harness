@@ -25,6 +25,7 @@ import {
   type BrownNosePrefs,
   type FireRecord,
   GhostPrefsStore,
+  enrollmentDefaults,
   snoozeActive,
 } from "../../src/ghost/prefs.ts";
 import { enqueueBrownNoseFire } from "../../src/ghost/queue.ts";
@@ -37,9 +38,15 @@ import { loadUnansweredInbound, runRecoveryTurn } from "../../src/recovery/turn.
 import { AddressBook } from "../../src/sessions/address-book.ts";
 import { ContactBook } from "../../src/sessions/contacts.ts";
 import { EchoCache } from "../../src/sessions/echo-cache.ts";
-import { type SessionKey, chatIdFromKey, isGroupSession } from "../../src/sessions/key.ts";
+import {
+  type SessionKey,
+  chatIdFromKey,
+  isGroupSession,
+  isSmsSession,
+} from "../../src/sessions/key.ts";
 import { SessionLocks } from "../../src/sessions/locks.ts";
 import { type SessionRecord, StateStore } from "../../src/sessions/store.ts";
+import { SmsStore } from "../../src/sms/store.ts";
 import type { Parsed } from "../args.ts";
 import { getString, hasFlag } from "../args.ts";
 import { badge, color, fail, info, kv, ok, print, section, table } from "../ui.ts";
@@ -70,7 +77,8 @@ const USAGE = [
   "  brownnose enable <key>                        — turn brown-nose on",
   "  brownnose disable <key> [--reason …]          — turn off + record reason",
   "  brownnose reset <key>                         — drop brown-nose prefs row",
-  "  brownnose invoke <key> [--force|--fire-now|--dry-run]",
+  "  brownnose invoke <key> [--force|--fire-now|--dry-run]   — ask the ghost now (it may say no)",
+  '  brownnose invoke <key> --yes [--nudge "…"] [--fire-now] — force one: it will act',
   "                                                — manual ghost tick",
 ].join("\n");
 
@@ -349,7 +357,7 @@ function healerForSession(session: SessionRecord, cls: FailureClass) {
 // this file.
 
 const BN_USAGE =
-  'usage: edmund sessions brownnose [list | show <key> | enable <key> | disable <key> [--reason …] | reset <key> | invoke <key> [--force|--fire-now|--dry-run|--brief "…"]]';
+  'usage: edmund sessions brownnose [list | show <key> | enable <key> | disable <key> [--reason …] | reset <key> | invoke <key> [--force|--fire-now|--dry-run|--brief "…"|--yes [--nudge "…"]]]';
 
 async function runBrownNose(
   p: Parsed,
@@ -386,6 +394,8 @@ async function runBrownNose(
           dryRun: hasFlag(p, "dry-run"),
           fireNow: hasFlag(p, "fire-now"),
           brief: getString(p, "brief"),
+          yes: hasFlag(p, "yes"),
+          nudge: getString(p, "nudge"),
         });
         return;
       default:
@@ -692,10 +702,20 @@ async function bnInvoke(
   cfg: ReturnType<typeof loadConfig>,
   prefs: GhostPrefsStore,
   sessionKey: SessionKey,
-  opts: { force: boolean; dryRun: boolean; fireNow: boolean; brief?: string },
+  opts: {
+    force: boolean;
+    dryRun: boolean;
+    fireNow: boolean;
+    brief?: string;
+    /** Force a yes: the ghost must act (see ForcedAsk in ghost/think.ts). */
+    yes?: boolean;
+    nudge?: string;
+  },
 ): Promise<void> {
   section(`ghost tick · ${sessionKey}`);
+  if (opts.nudge && !opts.yes) fail("--nudge goes with --yes (a forced brownnose)");
   const flags: string[] = [];
+  if (opts.yes) flags.push(`forced yes${opts.nudge ? ` · nudge: ${opts.nudge}` : ""}`);
   if (opts.force) flags.push("force (bypass budgets)");
   if (opts.dryRun) flags.push("dry-run (no haiku)");
   if (opts.fireNow) flags.push("fire-now (no jitter)");
@@ -740,15 +760,30 @@ async function bnInvoke(
 
   const chatDb = new ChatDb(cfg.paths.chat_db);
   const contacts = new ContactBook(cfg.contacts, new AddressBook());
+  // A text-message chat is read from the line's own store: chat.db holds
+  // nothing for it, and the ghost was shown an empty conversation.
+  const smsStore =
+    cfg.sms.enabled && isSmsSession(sessionKey) ? new SmsStore(cfg.paths.data_dir) : null;
+  const sms = smsStore
+    ? { history: (id: string, limit: number) => smsStore.recentLines(id, limit) }
+    : null;
+  // A forced one needs a prefs row to be forced on; an ordinary invoke
+  // reports "not enrolled" as it always has.
+  if (opts.yes && !prefs.get(sessionKey)) {
+    prefs.upsert(sessionKey, { defaultsIfNew: bnDefaultsFromConfig(cfg, sessionKey) });
+  }
   const decision = await runGhostTick(
     {
       sessionKey,
       bypassActiveHours: true,
       bypassBudgets: opts.force,
       dryRun: opts.dryRun,
+      trigger: "operator",
+      ...(opts.yes ? { forced: { nudge: opts.nudge, asap: opts.fireNow } } : {}),
     },
-    { config: cfg, chatDb, contacts, prefs },
+    { config: cfg, chatDb, contacts, prefs, ...(sms ? { sms } : {}) },
   );
+  smsStore?.close();
 
   print("");
   if (decision.act) {
@@ -776,6 +811,7 @@ async function bnInvoke(
     if (res.enqueued) {
       ok(`enqueued cron ${color.cyan(res.jobId)}`);
       info(`fires at ${color.dim(new Date(res.jitteredFireAtMs).toISOString())}`);
+      if (res.replaced?.length) info(`took the place of ${res.replaced.join(", ")}`);
     } else {
       fail(`enqueue declined: ${res.reason}`);
     }
@@ -785,33 +821,11 @@ async function bnInvoke(
   }
 }
 
-function bnDefaultsFromConfig(
-  cfg: ReturnType<typeof loadConfig>,
-  sessionKey: SessionKey,
-): {
-  enabled: boolean;
-  activeHours: BrownNosePrefs["activeHours"];
-  timezone: string;
-  weeklyCap: number;
-} {
-  const isGroup = isGroupSession(sessionKey);
-  const params = resolveIntensity(cfg.brown_nose.intensity);
-  return {
-    enabled: isGroup
-      ? cfg.brown_nose.groups_enabled_by_default
-      : cfg.brown_nose.dms_enabled_by_default,
-    activeHours: isGroup
-      ? []
-      : [
-          { dow: "mon", start: "09:00", end: "19:00" },
-          { dow: "tue", start: "09:00", end: "19:00" },
-          { dow: "wed", start: "09:00", end: "19:00" },
-          { dow: "thu", start: "09:00", end: "19:00" },
-          { dow: "fri", start: "09:00", end: "19:00" },
-        ],
-    timezone: cfg.brown_nose.default_timezone,
-    weeklyCap: params.weeklyCap,
-  };
+function bnDefaultsFromConfig(cfg: ReturnType<typeof loadConfig>, sessionKey: SessionKey) {
+  // The shared defaults. This carried its own copy, still the legacy hours:
+  // weekdays 9 to 7 for a DM and none at all for a group, so a group first
+  // enabled from the CLI could never fire.
+  return enrollmentDefaults(cfg.brown_nose, sessionKey);
 }
 
 async function showPending(state: StateStore, contacts: ContactBook): Promise<void> {

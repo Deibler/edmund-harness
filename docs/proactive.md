@@ -82,6 +82,44 @@ model runs with a proactive envelope. The reply is delivered unless the model
 answers `KEEP_QUIET`. The outcome, whether the person engaged, reacted,
 ignored, pushed back or vetoed, feeds back into the decay.
 
+A queued fire that is not sent (its brief expired, the chat was switched off,
+it would land outside allowed hours and expire first) writes one line to the
+same `decisions.jsonl`, so the ghost's next tick and the dashboard both see
+that the message never went.
+
+### Forcing one
+
+The operator can ask for a proactive message to a chat and have it happen:
+the dashboard's Brown nose page (the Force button, on the list and on each
+chat's page) or `edmund sessions brownnose invoke <key> --yes`. An optional
+nudge, in the operator's words, says what it should be about.
+
+A forced one is the ordinary pipeline with the answer fixed. The ghost still
+reads the chat, researches, and writes the brief; the main model still writes
+the message in its own voice, with nothing in it that says anyone asked. What
+is forced is held in four places:
+
+- **The ghost's decision.** The tick's input opens with an `OPERATOR_REQUEST`
+  block (and `OPERATOR_NUDGE`), and `submit_decision` turns `act:false` back
+  to the model. If the run still ends without a brief, the harness writes one
+  from the nudge and what the ghost said.
+- **The queue.** It takes the place of a message already queued for the chat
+  and skips the 48 hour spacing. Its brief lives at least 12 hours past its
+  send time.
+- **The send-time rechecks.** The weekly cap and the unanswered-message check
+  are skipped.
+- **The main model.** The envelope says the decision is made and that
+  `KEEP_QUIET` is not an answer, over the persona's standing veto.
+
+Two things a forced one does not override: a chat that is switched off (or the
+whole feature being off) refuses it, and a chat's allowed hours make it wait
+for the next window. If the main model answers with nothing to send anyway,
+the fire is recorded as vetoed and is not retried.
+
+The dashboard starts the ghost in the background and follows the run from the
+queue and the fire record: preparing, queued, being written, sent, with what
+the chat itself shows of the message.
+
 ## Announcements
 
 `src/announce/` tells regular users about capabilities they have not tried.

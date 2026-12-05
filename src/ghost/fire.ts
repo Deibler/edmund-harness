@@ -30,6 +30,7 @@ import { type LandingDeps, withLandingEvidence } from "./landed.ts";
 import type { BrownNosePrefs, GhostPrefsStore } from "./prefs.ts";
 import { decodeBrownNoseSystemEvent, isSafetyFollowup } from "./queue.ts";
 import { getSemaphore } from "./semaphore.ts";
+import { recordDecisionNote } from "./think.ts";
 
 /**
  * Brown-nose fire handler.
@@ -80,6 +81,12 @@ const UNREADABLE_CHAT_DB = new Proxy(
  * unanswered. The fire labels are reconciled with the chat first, as the
  * ghost tick does: a brief queued before an earlier fire's timed-out send
  * flushed would otherwise stack a second unprompted message into silence.
+ *
+ * A fire the operator asked for personally (`forced`) is held only by the
+ * chat being switched off: the cap and the open thread are pacing, and
+ * pacing is what that ask overrides. Before this, a forced tick skipped
+ * both rules when it decided and met them again here, where the fire was
+ * dropped with a log line and nothing else.
  */
 export function fireTimeGates(args: {
   sessionKey: SessionKey;
@@ -89,10 +96,11 @@ export function fireTimeGates(args: {
   lastInboundMs: number;
   nowMs: number;
   landing: LandingDeps;
+  forced?: boolean;
 }): GateResult {
   const { sessionKey, sessionPrefs, prefs, nowMs } = args;
   const enabled = checkEnabled(sessionPrefs, args.config.brown_nose.enabled);
-  if (!enabled.ok) return enabled;
+  if (!enabled.ok || args.forced) return enabled;
   const recentFires = withLandingEvidence(
     prefs.recentFires(sessionKey, 10),
     sessionKey,
@@ -122,6 +130,16 @@ export async function fireBrownNose(
     return;
   }
   const sessionKey = job.sessionKey as SessionKey;
+  // A queued fire that is not sent says so in the chat's decision log, where
+  // the ghost's next tick and the dashboard both read it. Without the line
+  // the last thing on record is the ACT, and it reads as a message sent.
+  const dropped = (why: string) =>
+    recordDecisionNote(sessionKey, {
+      act: false,
+      reason: `the queued message was NOT sent: ${why}`,
+      tickAtMs: Date.now(),
+      note: "fire-dropped",
+    });
 
   // 2. Expiry check
   const nowMs = Date.now();
@@ -131,6 +149,9 @@ export async function fireBrownNose(
       session: sessionKey,
       expired_ago_min: Math.round((nowMs - payload.expiresAtMs) / 60_000),
     });
+    dropped(
+      `its brief expired ${Math.round((nowMs - payload.expiresAtMs) / 60_000)} min before it came up`,
+    );
     return;
   }
 
@@ -170,6 +191,7 @@ export async function fireBrownNose(
       lastInboundMs: state.getSession(sessionKey)?.lastInboundMs ?? 0,
       nowMs,
       landing: { chatDb: chatDb ?? UNREADABLE_CHAT_DB, contacts: new ContactBook(config.contacts) },
+      forced: payload.forced === true,
     });
   } finally {
     chatDb?.close();
@@ -180,6 +202,7 @@ export async function fireBrownNose(
       session: sessionKey,
       reason: gate.reason,
     });
+    dropped(gate.reason);
     return;
   }
   const hoursGate = checkActiveHours(sessionPrefs, nowMs);
@@ -191,6 +214,7 @@ export async function fireBrownNose(
         session: sessionKey,
         reason: hoursGate.reason,
       });
+      dropped(`${hoursGate.reason}, and its brief expires before the next allowed hour`);
       return;
     }
     const revived = crons.deferMidFire(job.id, windowStart);
@@ -270,6 +294,7 @@ async function fireImpl(
     localTimeLabel,
     portalUrl: portalLink,
     recentThread: wakeThreadBlock(sessionKey, session.chatGuid, config, state, recentThread),
+    ...(payload.forced ? { forced: { nudge: payload.nudge, ownerName: config.owner?.name } } : {}),
   });
 
   const started = Date.now();
@@ -279,6 +304,7 @@ async function fireImpl(
     tags: payload.tags,
     confidence: payload.confidence,
     brief: snippet(payload.brief, 120),
+    ...(payload.forced ? { forced: true } : {}),
   });
 
   // 5+6. Record + invoke main
@@ -287,6 +313,9 @@ async function fireImpl(
     firedAtMs: Date.now(),
     brief: payload.brief,
     tags: payload.tags,
+    jobId: job.id,
+    forced: payload.forced === true,
+    nudge: payload.nudge,
   });
 
   const result = await runModel(
@@ -335,6 +364,8 @@ async function fireImpl(
       job: job.id,
       session: sessionKey,
       dur: humanMs(Date.now() - started),
+      // Worth counting: on a forced fire the envelope takes the veto away.
+      ...(payload.forced ? { forced: true } : {}),
     });
     // Stamp `vetoed` explicitly. Leaving outcome NULL here was the
     // 2026-07-28 corruption: the sweep selects `outcome IS NULL` and

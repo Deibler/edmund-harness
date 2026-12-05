@@ -12,7 +12,12 @@ import { CronStore } from "../src/cron/store.ts";
 import { checkActiveHours, nextActiveStartMs } from "../src/ghost/budget.ts";
 import { parseEasternWallClock } from "../src/ghost/mcp-server-validate.ts";
 import { DEFAULT_ACTIVE_HOURS_DM } from "../src/ghost/prefs.ts";
-import { enqueueBrownNoseFire, isSafetyFollowup } from "../src/ghost/queue.ts";
+import {
+  decodeBrownNoseSystemEvent,
+  enqueueBrownNoseFire,
+  isBrownNoseEvent,
+  isSafetyFollowup,
+} from "../src/ghost/queue.ts";
 import type { SessionKey } from "../src/sessions/key.ts";
 
 // A weekday at 08:00 ET (before the 09:00 DM window opens) and the same
@@ -285,6 +290,167 @@ describe("enqueueBrownNoseFire hard spacing rules", () => {
     });
     expect(res.enqueued).toBe(true);
     if (res.enqueued) expect(res.jitteredFireAtMs).toBe(TUE_NOON_ET);
+  });
+});
+
+describe("a forced fire: the operator asked for this message", () => {
+  let dir: string;
+  let crons: CronStore;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "edmund-bn-forced-"));
+    crons = new CronStore(dir);
+  });
+  afterEach(() => {
+    crons.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const config = {
+    brown_nose: { schedule_jitter_min_minutes: 0, schedule_jitter_max_minutes: 0 },
+  } as unknown as Config;
+  const KEY = "imessage:dm:+15550100001" as SessionKey;
+  const H = 3_600_000;
+
+  const decision = (fireAtMs: number, over: Record<string, unknown> = {}) => ({
+    act: true as const,
+    tickAtMs: fireAtMs - H,
+    fireAtMs,
+    brief: "hook",
+    tags: ["test"],
+    expiresAtMs: fireAtMs + 24 * H,
+    confidence: "medium" as const,
+    ...over,
+  });
+  const queued = () => crons.listActive(KEY).filter((j) => isBrownNoseEvent(j.systemEvent));
+
+  test("it takes the place of the message already queued, which a chosen one cannot", () => {
+    const first = enqueueBrownNoseFire({
+      sessionKey: KEY,
+      decision: decision(TUE_NOON_ET),
+      config,
+      crons,
+      noJitter: true,
+    });
+    expect(first.enqueued).toBe(true);
+    if (!first.enqueued) return;
+
+    const forced = enqueueBrownNoseFire({
+      sessionKey: KEY,
+      decision: decision(TUE_NOON_ET + H, { forced: true, nudge: "ask how the trip went" }),
+      config,
+      crons,
+      noJitter: true,
+    });
+    expect(forced.enqueued).toBe(true);
+    if (!forced.enqueued) return;
+    expect(forced.replaced).toEqual([first.jobId]);
+    expect(crons.get(first.jobId)?.status).toBe("canceled");
+    // One message is queued for the chat, and it is the forced one.
+    expect(queued().map((j) => j.id)).toEqual([forced.jobId]);
+    const payload = decodeBrownNoseSystemEvent(queued()[0]!.systemEvent);
+    expect(payload?.forced).toBe(true);
+    expect(payload?.nudge).toBe("ask how the trip went");
+  });
+
+  test("a chosen fire's payload carries no forced mark", () => {
+    const res = enqueueBrownNoseFire({
+      sessionKey: KEY,
+      decision: decision(TUE_NOON_ET),
+      config,
+      crons,
+      noJitter: true,
+    });
+    expect(res.enqueued).toBe(true);
+    const payload = decodeBrownNoseSystemEvent(queued()[0]!.systemEvent);
+    expect(payload?.forced).toBeUndefined();
+    expect(payload?.nudge).toBeUndefined();
+  });
+
+  test("the 48h spacing that stops a chosen fire does not stop it", () => {
+    // Fired an hour before, and the brief expires in six: the same case the
+    // spacing test above shows refused.
+    const prefsStore = { recentFires: () => [{ firedAtMs: TUE_NOON_ET - H }] };
+    const args = { sessionKey: KEY, config, crons, prefsStore, noJitter: true };
+    const chosen = enqueueBrownNoseFire({
+      ...args,
+      decision: decision(TUE_NOON_ET, { expiresAtMs: TUE_NOON_ET + 6 * H }),
+    });
+    expect(chosen.enqueued).toBe(false);
+
+    const forced = enqueueBrownNoseFire({
+      ...args,
+      decision: decision(TUE_NOON_ET, { expiresAtMs: TUE_NOON_ET + 6 * H, forced: true }),
+    });
+    expect(forced.enqueued).toBe(true);
+    if (forced.enqueued) expect(forced.jitteredFireAtMs).toBe(TUE_NOON_ET);
+  });
+
+  test("it still waits for the chat's allowed hours", () => {
+    const res = enqueueBrownNoseFire({
+      sessionKey: KEY,
+      decision: decision(TUE_8AM_ET, { forced: true }),
+      config,
+      crons,
+      sessionPrefs: PREFS,
+      noJitter: true,
+    });
+    expect(res.enqueued).toBe(true);
+    if (res.enqueued) {
+      expect(res.jitteredFireAtMs).toBe(TUE_8AM_ET + H); // the 09:00 open
+      expect(checkActiveHours(PREFS as never, res.jitteredFireAtMs).ok).toBe(true);
+    }
+  });
+
+  test("it outlives the wait: its expiry is at least 12h after it goes out", () => {
+    // The ghost gave it one hour to live, and the window opens an hour
+    // after the fire time: a chosen fire with these times is dropped.
+    const res = enqueueBrownNoseFire({
+      sessionKey: KEY,
+      decision: decision(TUE_8AM_ET, { forced: true, expiresAtMs: TUE_8AM_ET + H / 2 }),
+      config,
+      crons,
+      sessionPrefs: PREFS,
+      noJitter: true,
+    });
+    expect(res.enqueued).toBe(true);
+    if (!res.enqueued) return;
+    const payload = decodeBrownNoseSystemEvent(queued()[0]!.systemEvent);
+    expect(payload?.expiresAtMs).toBeGreaterThanOrEqual(res.jitteredFireAtMs + 12 * H);
+  });
+
+  test("a fire time already in the past goes out now, not never", () => {
+    const before = Date.now();
+    const res = enqueueBrownNoseFire({
+      sessionKey: KEY,
+      decision: decision(before - 5 * 60_000, { forced: true }),
+      config,
+      crons,
+      noJitter: true,
+    });
+    expect(res.enqueued).toBe(true);
+    if (res.enqueued) expect(res.jitteredFireAtMs).toBeGreaterThanOrEqual(before);
+  });
+});
+
+describe("submit_decision on a forced tick", () => {
+  test("the mode comes from the environment, and anything else is not forced", async () => {
+    const { parseForcedMode } = await import("../src/ghost/mcp-server-validate.ts");
+    expect(parseForcedMode("asap")).toBe("asap");
+    expect(parseForcedMode("pick")).toBe("pick");
+    expect(parseForcedMode(undefined)).toBeNull();
+    expect(parseForcedMode("")).toBeNull();
+    expect(parseForcedMode("yes")).toBeNull();
+  });
+
+  test("act:false is turned back to the model; act:true passes", async () => {
+    const { forcedRefusal } = await import("../src/ghost/mcp-server-validate.ts");
+    for (const mode of ["asap", "pick"] as const) {
+      expect(forcedRefusal(mode, false)).toContain("act:true");
+      expect(forcedRefusal(mode, true)).toBeNull();
+    }
+    // An ordinary tick may say no.
+    expect(forcedRefusal(null, false)).toBeNull();
+    expect(forcedRefusal(null, true)).toBeNull();
   });
 });
 

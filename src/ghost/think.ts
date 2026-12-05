@@ -57,13 +57,10 @@ import { renderTagTrackRecord, tagTrackRecord } from "./tag-stats.ts";
  *      fire (brief + staged contextFiles) and persists snoozes.
  */
 
-const GHOST_PROMPT_PATH = resolve(
-  dirname(fileURLToPath(import.meta.url)),
-  "..",
-  "..",
-  "persona",
-  "GHOST.md",
-);
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const GHOST_PROMPT_PATH = join(REPO_ROOT, "persona", "GHOST.md");
+/** The tracked template, read when the install has no GHOST.md of its own. */
+const GHOST_PROMPT_TEMPLATE_PATH = join(REPO_ROOT, "persona.example", "GHOST.md");
 
 // The ghost runs on whatever `config.brown_nose.ghost_model` says (see
 // config.toml — do not name a specific model in comments here, they rot).
@@ -126,6 +123,22 @@ const PERSON_FILE_MAX_CHARS = 7000;
 /** Ghost-notes budget; the newest entries are kept, whichever end they are. */
 const NOTES_MAX_CHARS = 4000;
 
+/**
+ * The operator asked for a proactive message personally (the dashboard's "force
+ * a brownnose", the CLI's `--yes`). The decision to act is theirs and is made:
+ * the tick still does everything else a tick does (reads the chat, finds the
+ * move, stages work, writes the brief), and it always ends in act:true.
+ */
+export type ForcedAsk = {
+  /** Their words on what the message should be about, or how. */
+  nudge?: string;
+  /** Send as soon as the brief is ready rather than at a moment the ghost picks. */
+  asap?: boolean;
+};
+
+/** Longest nudge carried into a prompt. */
+export const NUDGE_MAX_CHARS = 1000;
+
 export type GhostInput = {
   sessionKey: SessionKey;
   /** Override "now" — useful for tests + CLI replay. */
@@ -141,6 +154,9 @@ export type GhostInput = {
    *  Stamped on the decision so the observer can recover its tick history
    *  after a restart. */
   trigger?: string;
+  /** See ForcedAsk. Implies both bypasses and skips the pre-screen; the
+   *  chat still has to be switched on. */
+  forced?: ForcedAsk;
 };
 
 export type GhostDeps = {
@@ -153,6 +169,8 @@ export type GhostDeps = {
    *  read an SMS group holding 25+ messages as "a fresh session with zero
    *  message history". */
   sms?: GhostSmsHistory;
+  /** The model call. A test's stand-in; the real one otherwise. */
+  runOneShot?: typeof runModelOneShot;
 };
 
 export type GhostSmsHistory = {
@@ -210,6 +228,10 @@ type GhostTickTelemetry = {
   trigger?: string;
   /** The pre-screen gave no verdict and the full tick ran anyway. */
   prescreen?: "failed-open";
+  /** The operator asked for this message personally (ForcedAsk). */
+  forced?: true;
+  /** Their nudge, as given. */
+  nudge?: string;
 };
 
 export type GhostDecision =
@@ -222,6 +244,9 @@ export type GhostDecision =
        *  acts — don't ask me again before this instant." Honored by the
        *  observer/picker for free; ALWAYS voided early by new inbound. */
       snoozeUntilMs?: number;
+      /** Not a tick: a line the harness wrote into the log about a decision
+       *  that did not turn into a message ("enqueue-failed", "fire-dropped"). */
+      note?: string;
     } & GhostTickTelemetry)
   | ({
       act: true;
@@ -234,6 +259,9 @@ export type GhostDecision =
       /** Absolute paths of work the ghost staged in its workspace (drafts,
        *  research) — handed to the main model in the fire envelope. */
       contextFiles?: string[];
+      /** A forced tick whose ghost left no usable brief: what it said
+       *  instead. The brief is then the harness's own (forcedFallbackBrief). */
+      ghostLeftNoBrief?: string;
     } & GhostTickTelemetry);
 
 function sleep(ms: number): Promise<void> {
@@ -335,12 +363,13 @@ async function runPreScreen(
   promptInput: string,
   config: Config,
   sessionKey: SessionKey,
+  runOneShot: typeof runModelOneShot,
 ): Promise<PreScreenOutcome> {
   // No --tools and no --mcp-config: runClaudeOneShot gives it none. It read
   // the ghost's submit_decision directive and had every built-in tool until
   // 2026-10-23 (70 ToolSearch, 4 Edit, 2 Write and 2 Bash calls in 130 of
   // its transcripts, some of them into the ghost's notes).
-  const r = await runModelOneShot({
+  const r = await runOneShot({
     args: [
       "--model",
       config.brown_nose.prescreen_model,
@@ -377,8 +406,18 @@ export async function runGhostTick(input: GhostInput, deps: GhostDeps): Promise<
   const nowMs = input.nowMs ?? Date.now();
   const tickAtMs = nowMs;
   const { config, chatDb, contacts, prefs } = deps;
-  const write = (dec: GhostDecision) =>
-    writeDecision(input.sessionKey, input.trigger ? { ...dec, trigger: input.trigger } : dec);
+  const runOneShot = deps.runOneShot ?? runModelOneShot;
+  const forced = input.forced ? normalizeForced(input.forced) : null;
+  // The operator's own ask outranks every pacing rule. The chat being
+  // switched off is not one of those: that gate holds.
+  const bypassActiveHours = input.bypassActiveHours === true || forced !== null;
+  const bypassBudgets = input.bypassBudgets === true || forced !== null;
+  const stamp: GhostTickTelemetry = {
+    ...(input.trigger ? { trigger: input.trigger } : {}),
+    ...(forced ? { forced: true as const } : {}),
+    ...(forced?.nudge ? { nudge: forced.nudge } : {}),
+  };
+  const write = (dec: GhostDecision) => writeDecision(input.sessionKey, { ...dec, ...stamp });
 
   // 1. Load prefs. Bail loudly if missing — the caller should have run
   //    autoEnroll first.
@@ -423,10 +462,10 @@ export async function runGhostTick(input: GhostInput, deps: GhostDeps): Promise<
   const gateChecks: Array<{ name: string; result: GateResult }> = [
     { name: "enabled", result: checkEnabled(sessionPrefs, config.brown_nose.enabled) },
   ];
-  if (!input.bypassActiveHours) {
+  if (!bypassActiveHours) {
     gateChecks.push({ name: "active_hours", result: checkActiveHours(sessionPrefs, nowMs) });
   }
-  if (!input.bypassBudgets) {
+  if (!bypassBudgets) {
     gateChecks.push({
       name: "cooldown",
       result: checkCooldown(sessionPrefs, recentFires, config.brown_nose.intensity, nowMs),
@@ -449,7 +488,7 @@ export async function runGhostTick(input: GhostInput, deps: GhostDeps): Promise<
     }
   }
 
-  if (!input.bypassBudgets) {
+  if (!bypassBudgets) {
     // One open proactive thread at a time: if the last fire is still
     // unanswered, don't even wake the model. Runs AFTER the cheap gates
     // (it touches chat.db) and only when they all passed.
@@ -483,7 +522,8 @@ export async function runGhostTick(input: GhostInput, deps: GhostDeps): Promise<
     // Cross-session tag→outcome rollup: 90 days is enough history for
     // stable per-tag rates without letting ancient behavior dominate.
     allScoredFires: prefs.allScoredFires(nowMs - 90 * 86_400_000),
-    budgetsChecked: !input.bypassBudgets,
+    budgetsChecked: !bypassBudgets,
+    forced,
   });
 
   if (input.dryRun) {
@@ -504,8 +544,8 @@ export async function runGhostTick(input: GhostInput, deps: GhostDeps): Promise<
   //     Both verdicts are logged so a calibration pass can compare the
   //     pre-screen's "proceed" rate against the full tick's act rate.
   let prescreenFailedOpen = false;
-  if (config.brown_nose.prescreen_enabled && !input.bypassBudgets) {
-    const pre = await runPreScreen(promptInput, config, input.sessionKey);
+  if (config.brown_nose.prescreen_enabled && !bypassBudgets) {
+    const pre = await runPreScreen(promptInput, config, input.sessionKey, runOneShot);
     if ("failed" in pre) {
       prescreenFailedOpen = true;
     } else {
@@ -537,7 +577,7 @@ export async function runGhostTick(input: GhostInput, deps: GhostDeps): Promise<
   //    Retry once on transient spawn failure (ETIMEDOUT, non-zero exit) —
   //    Anthropic-side hiccups and CLI cold starts both surface here.
   const systemPrompt = readGhostSystemPrompt(config.brown_nose.intensity);
-  const tickInput = `${promptInput}\n${ghostTickTail(input.sessionKey)}`;
+  const tickInput = `${promptInput}\n${ghostTickTail(input.sessionKey, forced)}`;
   const decisionPath = join(ensureBrownnoseDir(input.sessionKey), `.decision-${tickAtMs}.json`);
   const mcpConfig = JSON.stringify({
     mcpServers: {
@@ -553,6 +593,10 @@ export async function runGhostTick(input: GhostInput, deps: GhostDeps): Promise<
             activeHours: sessionPrefs.activeHours,
             timezone: sessionPrefs.timezone,
           }),
+          // A forced tick: submit_decision turns act:false back to the model
+          // (mcp-server-validate.ts), so the rule is held where the decision
+          // is made and not only asked for in the prompt.
+          ...(forced ? { GHOST_FORCED: forced.asap ? "asap" : "pick" } : {}),
         },
       },
     },
@@ -564,7 +608,7 @@ export async function runGhostTick(input: GhostInput, deps: GhostDeps): Promise<
   for (let attempt = 1; attempt <= GHOST_RETRY_ATTEMPTS; attempt++) {
     attempts = attempt;
     const remainingMs = GHOST_TOTAL_DEADLINE_MS - (Date.now() - startedAtMs);
-    res = await runModelOneShot({
+    res = await runOneShot({
       args: [
         "--model",
         config.brown_nose.ghost_model,
@@ -618,7 +662,6 @@ export async function runGhostTick(input: GhostInput, deps: GhostDeps): Promise<
   // Primary channel: the decision file written by submit_decision.
   const fromTool = readDecisionFile(decisionPath, tickAtMs);
   if (fromTool === null && (!res || !res.ok)) {
-    const dec: GhostDecision = { act: false, reason: lastReason, tickAtMs, ...telemetry };
     log.warn("ghost", "spawn failed", { session: input.sessionKey, reason: lastReason });
     consecutiveSpawnFailures++;
     if (consecutiveSpawnFailures >= SPAWN_FAILURE_ALERT_THRESHOLD) {
@@ -628,15 +671,21 @@ export async function runGhostTick(input: GhostInput, deps: GhostDeps): Promise<
         { session: input.sessionKey },
       );
     }
+    const failed: GhostDecision = { act: false, reason: lastReason, tickAtMs, ...telemetry };
+    const dec: GhostDecision = forced
+      ? { ...forcedDecision(failed, forced, tickAtMs, Date.now()), ...telemetry, ...stamp }
+      : failed;
     write(dec);
     return dec;
   }
   consecutiveSpawnFailures = 0;
 
   const finalText = res?.text ?? "";
+  const own: GhostDecision = fromTool ?? parseGhostOutput(finalText, tickAtMs);
   const parsed: GhostDecision = {
-    ...(fromTool ?? parseGhostOutput(finalText, tickAtMs)),
+    ...(forced ? forcedDecision(own, forced, tickAtMs, Date.now()) : own),
     ...telemetry,
+    ...stamp,
   };
   log.info("ghost", "decision", {
     session: input.sessionKey,
@@ -644,9 +693,83 @@ export async function runGhostTick(input: GhostInput, deps: GhostDeps): Promise<
     elapsed_ms: elapsedMs,
     cost_usd: telemetry.costUsd,
     chars: finalText.length,
+    ...(forced ? { forced: true, ghost_left_no_brief: own.act ? undefined : true } : {}),
   });
   write(parsed);
   return parsed;
+}
+
+/** A nudge as it is carried: trimmed, bounded, absent when empty. */
+function normalizeForced(forced: ForcedAsk): ForcedAsk {
+  const nudge = forced.nudge?.trim().slice(0, NUDGE_MAX_CHARS);
+  return { ...(nudge ? { nudge } : {}), ...(forced.asap ? { asap: true } : {}) };
+}
+
+/**
+ * What a forced tick returns, whatever the ghost returned. Its own act:true
+ * is kept (sent now when the operator asked for now). Anything else, a "no"
+ * that got past the tool, a run that ended without a decision, a run that
+ * failed, becomes act:true with a brief the harness writes: the operator was
+ * promised a message, and the main model can find the move from the chat
+ * itself. Exported for tests.
+ */
+export function forcedDecision(
+  own: GhostDecision,
+  forced: ForcedAsk,
+  tickAtMs: number,
+  nowMs: number,
+): GhostDecision & { act: true } {
+  if (own.act) {
+    return forced.asap ? { ...own, fireAtMs: nowMs, forced: true } : { ...own, forced: true };
+  }
+  return {
+    act: true,
+    tickAtMs,
+    fireAtMs: nowMs,
+    brief: forcedFallbackBrief(forced, own.reason),
+    tags: ["operator-asked"],
+    expiresAtMs: nowMs + 24 * 3_600_000,
+    confidence: "low",
+    forced: true,
+    ghostLeftNoBrief: truncate(own.reason, 400),
+  };
+}
+
+/** The brief of a forced fire whose ghost wrote none. Exported for tests. */
+export function forcedFallbackBrief(forced: ForcedAsk, ghostSaid: string): string {
+  return [
+    "The operator asked for a proactive message to this chat, and the ghost left no brief for it, so the move is yours to find.",
+    forced.nudge ? `What the operator asked for, in their words: ${forced.nudge}` : "",
+    `What the ghost said instead of a brief: "${truncate(ghostSaid, 300)}". Take it as context about where things stand, not as a reason to stay quiet.`,
+    "Read the recent thread and what you know about this person, pick the one thing most worth their time right now, and do the work before you write.",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+/**
+ * The block a forced tick's input opens with. Exported for tests.
+ *
+ * It has to outrank GHOST.md, whose rules are mostly about when not to act,
+ * so it says which of those are off for this tick and which still hold.
+ */
+export function operatorRequestBlock(forced: ForcedAsk): string {
+  const lines = [
+    "OPERATOR_REQUEST (the operator asked for this message personally, from the dashboard):",
+    "  The decision to reach out is made: a proactive message is going to this chat. Whether to act is not the question on this tick.",
+    "  Your job is everything else, done as well as on a tick you chose yourself. Find the best real move for this person right now from what is below (their person file and open items, what they have been talking about, your notes), do the research or staging that makes it land, and write the brief.",
+    "  Submit act:true. submit_decision turns act:false back on this tick. The rules about when NOT to act, the checklist count, snoozing and pacing are the operator's to override, and on this tick they are overridden. Everything about what makes a move good still holds: specific to them, finished value they can use without replying, nothing that reads as a form letter or a check-in.",
+    forced.asap
+      ? "  It is sent as soon as you submit. Write the brief for this moment and leave fire_at_local and fire_at_ms out."
+      : "  Pick the moment as you would on any tick, inside their allowed hours.",
+  ];
+  if (forced.nudge) {
+    lines.push(
+      "OPERATOR_NUDGE (the operator's words on what this one should be about, or how; build the move around it and make it the person's own):",
+      `  ${forced.nudge.replace(/\n/g, "\n  ")}`,
+    );
+  }
+  return lines.join("\n");
 }
 
 /**
@@ -669,11 +792,17 @@ export function buildPromptInput(args: {
   /** The cooldown and weekly-cap gates ran and passed (false under CLI
    *  --force). Default true: the tick only builds a prompt past them. */
   budgetsChecked?: boolean;
+  /** The operator asked for this message personally. */
+  forced?: ForcedAsk | null;
 }): string {
   const lines: string[] = [];
   lines.push(`SESSION: ${args.sessionKey}`);
   lines.push(`KIND: ${isGroupSession(args.sessionKey) ? "group" : "dm"}`);
   lines.push(`TIMEZONE: ${args.sessionPrefs.timezone}`);
+  if (args.forced) {
+    lines.push("");
+    lines.push(operatorRequestBlock(args.forced));
+  }
 
   // ---- TIME_CONTEXT ----
   // Wide-angle picture of "when" so the ghost doesn't have to do
@@ -718,9 +847,11 @@ export function buildPromptInput(args: {
   ).length;
   lines.push(`INTENSITY: ${args.config.brown_nose.intensity}`);
   lines.push(
-    args.budgetsChecked === false
-      ? `PACING: budgets bypassed by the operator for this tick (${weekUsed} proactive messages reached them in the last 7 days).`
-      : `PACING: cooldown clear, ${weekUsed} of ${args.sessionPrefs.weeklyCap} proactive messages used this week. The system enforced both before asking you; neither is a reason to hold back.`,
+    args.forced
+      ? `PACING: not yours to weigh on this tick. The operator asked for this message personally (${weekUsed} proactive messages reached them in the last 7 days).`
+      : args.budgetsChecked === false
+        ? `PACING: budgets bypassed by the operator for this tick (${weekUsed} proactive messages reached them in the last 7 days).`
+        : `PACING: cooldown clear, ${weekUsed} of ${args.sessionPrefs.weeklyCap} proactive messages used this week. The system enforced both before asking you; neither is a reason to hold back.`,
   );
   lines.push("");
 
@@ -762,7 +893,7 @@ export function buildPromptInput(args: {
       const when = new Date(d.tickAtMs).toISOString();
       if (d.act) {
         lines.push(
-          `  ${when} ACT tags=${JSON.stringify(d.tags)} fireAt=${new Date(d.fireAtMs).toISOString()}`,
+          `  ${when} ACT${d.forced ? " (asked for by the operator, not your own call)" : ""} tags=${JSON.stringify(d.tags)} fireAt=${new Date(d.fireAtMs).toISOString()}`,
         );
         lines.push(`    brief: ${truncate(d.brief, 200)}`);
       } else {
@@ -787,7 +918,7 @@ export function buildPromptInput(args: {
             : (f.outcome ??
               (isContact(f, args.nowMs) ? "pending" : "interrupted — never delivered"));
       lines.push(
-        `  ${when} [${outcome}] tags=${JSON.stringify(f.tags)} brief="${truncate(f.brief, 120)}"`,
+        `  ${when} [${outcome}]${f.forced ? " (asked for by the operator)" : ""} tags=${JSON.stringify(f.tags)} brief="${truncate(f.brief, 120)}"`,
       );
     }
   }
@@ -1017,7 +1148,7 @@ export function buildPromptInput(args: {
  * with submit_decision. The pre-screen gets the context above without
  * these; given them, it went looking for the tool and wrote notes.
  */
-export function ghostTickTail(sessionKey: SessionKey): string {
+export function ghostTickTail(sessionKey: SessionKey, forced?: ForcedAsk | null): string {
   const wsDir = brownnoseDir(sessionKey);
   return [
     "WORKSPACE (yours — use Read/Write tools with these absolute paths):",
@@ -1026,7 +1157,9 @@ export function ghostTickTail(sessionKey: SessionKey): string {
     `  research: ${join(wsDir, "research")}/`,
     "",
     "---",
-    "Work first if work is warranted (research, draft, update your notes), then finish by CALLING the submit_decision tool exactly once. Text you print is ignored — only the tool call counts.",
+    forced
+      ? `Remember OPERATOR_REQUEST at the top: this tick ends in act:true${forced.nudge ? ", built around the operator's nudge" : ""}. Do the work that makes the move land (research, draft, update your notes), then finish by CALLING the submit_decision tool exactly once with act:true and your brief. Text you print is ignored — only the tool call counts.`
+      : "Work first if work is warranted (research, draft, update your notes), then finish by CALLING the submit_decision tool exactly once. Text you print is ignored — only the tool call counts.",
   ].join("\n");
 }
 
@@ -1178,12 +1311,17 @@ function numberOrNull(v: unknown): number | null {
   return null;
 }
 
-/** Append the decision to <sandbox>/brownnose/decisions.jsonl. */
+/**
+ * Append the decision to <sandbox>/brownnose/decisions.jsonl, stamped with
+ * the session it was made for. A person's text-message chat and their
+ * iMessage chat share one sandbox, so without the stamp each read the
+ * other's decisions as its own.
+ */
 function writeDecision(sessionKey: SessionKey, decision: GhostDecision): void {
   const dir = ensureBrownnoseDir(sessionKey);
   const path = join(dir, "decisions.jsonl");
   try {
-    appendFileSync(path, `${JSON.stringify(decision)}\n`);
+    appendFileSync(path, `${JSON.stringify({ ...decision, session: sessionKey })}\n`);
   } catch (err) {
     log.warn("ghost", "failed to write decision", {
       session: sessionKey,
@@ -1193,7 +1331,11 @@ function writeDecision(sessionKey: SessionKey, decision: GhostDecision): void {
   }
 }
 
-/** Read recent decisions from the jsonl (newest first). */
+/**
+ * Read this session's recent decisions from the jsonl (newest first). A row
+ * stamped for another session (see writeDecision) is skipped; rows from
+ * before the stamp belong to whoever shares the sandbox.
+ */
 function readRecentDecisions(sessionKey: SessionKey, limit: number): GhostDecision[] {
   const path = join(brownnoseDir(sessionKey), "decisions.jsonl");
   if (!existsSync(path)) return [];
@@ -1204,7 +1346,9 @@ function readRecentDecisions(sessionKey: SessionKey, limit: number): GhostDecisi
     // Walk from the end backward.
     for (let i = lines.length - 1; i >= 0 && out.length < limit; i--) {
       try {
-        out.push(JSON.parse(lines[i]!) as GhostDecision);
+        const row = JSON.parse(lines[i]!) as GhostDecision & { session?: string };
+        if (row.session && row.session !== sessionKey) continue;
+        out.push(row);
       } catch {
         // Skip malformed rows.
       }
@@ -1259,7 +1403,8 @@ function ensureBrownnoseDir(sessionKey: SessionKey): string {
 }
 
 function readGhostSystemPrompt(intensity: number): string {
-  return withEagerness(readFileSync(GHOST_PROMPT_PATH, "utf8"), intensity);
+  const path = existsSync(GHOST_PROMPT_PATH) ? GHOST_PROMPT_PATH : GHOST_PROMPT_TEMPLATE_PATH;
+  return withEagerness(readFileSync(path, "utf8"), intensity);
 }
 
 /**

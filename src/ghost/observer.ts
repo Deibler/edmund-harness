@@ -3,24 +3,19 @@ import type { CronStore } from "../cron/store.ts";
 import type { ChatDb } from "../imessage/db.ts";
 import type { ContactBook } from "../sessions/contacts.ts";
 import type { SessionKey } from "../sessions/key.ts";
-import { isGroupSession, isRetiredSession } from "../sessions/key.ts";
+import { isRetiredSession } from "../sessions/key.ts";
 import type { StateStore } from "../sessions/store.ts";
 import { getSpendLedger, localDay } from "../spend/ledger.ts";
 import { log } from "../util/log.ts";
-import { isContact } from "./budget.ts";
 import { resolveIntensity } from "./intensity.ts";
-import { withLandingEvidence } from "./landed.ts";
+import { contactFires } from "./landed.ts";
 import {
   type SessionActivity,
   type TickReason,
   pickNextSession,
   windowOpenedAtMs,
 } from "./picker.ts";
-import {
-  DEFAULT_ACTIVE_HOURS_DM,
-  DEFAULT_ACTIVE_HOURS_GROUP,
-  type GhostPrefsStore,
-} from "./prefs.ts";
+import { type GhostPrefsStore, enrollmentDefaults } from "./prefs.ts";
 import { enqueueBrownNoseFire } from "./queue.ts";
 import {
   type GhostDecision,
@@ -328,16 +323,8 @@ export class GhostObserver {
     if (this.deps.isExcludedSession?.(sessionKey)) return null;
     const existing = this.deps.prefs.get(sessionKey);
     if (existing) return existing;
-    const cfg = this.deps.config.brown_nose;
-    const isGroup = isGroupSession(sessionKey);
-    const intensityParams = resolveIntensity(cfg.intensity);
     const created = this.deps.prefs.upsert(sessionKey, {
-      defaultsIfNew: {
-        enabled: isGroup ? cfg.groups_enabled_by_default : cfg.dms_enabled_by_default,
-        activeHours: isGroup ? DEFAULT_ACTIVE_HOURS_GROUP : DEFAULT_ACTIVE_HOURS_DM,
-        timezone: cfg.default_timezone,
-        weeklyCap: intensityParams.weeklyCap,
-      },
+      defaultsIfNew: enrollmentDefaults(this.deps.config.brown_nose, sessionKey),
     });
     log.info("ghost-observer", "enrolled session on first touch", {
       session: sessionKey,
@@ -382,21 +369,9 @@ export class GhostObserver {
     perReason.set(reason, now);
   }
 
-  /**
-   * The newest fires that reached this chat, labels checked against what
-   * the chat shows (ghost/landed.ts). The queue's 48h spacing runs on these.
-   */
+  /** The newest fires that reached this chat (ghost/landed.ts contactFires). */
   contactFires(sessionKey: SessionKey, limit: number) {
-    const nowMs = Date.now();
-    return withLandingEvidence(
-      this.deps.prefs.recentFires(sessionKey, limit + 10),
-      sessionKey,
-      this.deps,
-      nowMs,
-      this.deps.prefs,
-    )
-      .filter((f) => isContact(f, nowMs))
-      .slice(0, limit);
+    return contactFires(this.deps.prefs, sessionKey, this.deps, limit);
   }
 
   /** When the ghost says act:true, enqueue a brown-nose cron row. The
@@ -429,6 +404,7 @@ export class GhostObserver {
         act: false,
         reason: `prior ACT was NOT delivered — enqueue failed: ${res.reason}. The hook is still live if it hasn't expired.`,
         tickAtMs: Date.now(),
+        note: "enqueue-failed",
       });
     }
   }
