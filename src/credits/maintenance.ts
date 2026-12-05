@@ -32,9 +32,19 @@ export function startCreditsMaintenance(p: {
         read: l.walletsRead,
       });
       if (l.short) {
+        // The amounts are context, not part of the error: in the signature
+        // they made every reading a new alert, and the check runs at every
+        // boot (31 of these in the ten days to 2026-12-05). Once a day is
+        // enough for a condition that stands until someone tops up.
         void p.alert.notify({
           category: "credits account short",
-          error: `OpenRouter account has $${l.accountRemainingUsd?.toFixed(2)} but people's wallets hold $${l.outstandingUsd.toFixed(2)} — add account credit before someone who paid gets a 402`,
+          error:
+            "The OpenRouter account holds less than people's wallets — add account credit before someone who paid gets a 402",
+          context: {
+            account_usd: l.accountRemainingUsd?.toFixed(2) ?? "unknown",
+            wallets_usd: l.outstandingUsd.toFixed(2),
+          },
+          everyMs: 24 * 3_600_000,
         });
       }
     } catch (err) {

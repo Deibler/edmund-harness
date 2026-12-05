@@ -64,10 +64,24 @@ export function homeWallClockMs(
   minute = 0,
   second = 0,
 ): number {
+  return zonedWallClockMs(HOME_TZ, year, month, day, hour, minute, second);
+}
+
+/** Epoch ms for a wall-clock time in `timeZone` (an IANA name), the same way
+ *  as {@link homeWallClockMs}. Throws RangeError for a zone that is not one. */
+export function zonedWallClockMs(
+  timeZone: string,
+  year: number,
+  month: number,
+  day: number,
+  hour = 0,
+  minute = 0,
+  second = 0,
+): number {
   const wall = Date.UTC(year, month - 1, day, hour, minute, second);
   const offsetAt = (ms: number) => {
     const parts = new Intl.DateTimeFormat("en-US", {
-      timeZone: HOME_TZ,
+      timeZone,
       year: "numeric",
       month: "2-digit",
       day: "2-digit",

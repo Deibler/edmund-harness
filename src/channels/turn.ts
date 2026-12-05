@@ -4,7 +4,7 @@ import { contextTokens, shouldCompact } from "../claude/auto-compact.ts";
 import { takeSeenMidTurn } from "../claude/mid-turn.ts";
 import { compactWarmSession } from "../claude/runner.ts";
 import type { Config } from "../config/config.ts";
-import { cancelInboundRetries } from "../cron/retry-marker.ts";
+import { deliverySettles, settleBurst } from "../cron/retry-marker.ts";
 import type { CronStore } from "../cron/store.ts";
 import type { GuestGateContext } from "../gating/allowlist.ts";
 import { gateInbound, isAssistantMentioned, stripMention } from "../gating/allowlist.ts";
@@ -664,6 +664,19 @@ async function handleBatchInner(
       // the `send_failed` healer relaunches Messages. Re-enqueueing would
       // tight-loop because the next handleBatchInner would hit the same
       // wedge.
+      //
+      // Record the new inbound first. The sweeper only looks at a session
+      // whose last inbound is newer than its last outbound, and the outbox
+      // drainer stamps the outbound at the failed reply's time once it gets
+      // through: unrecorded, this message would look answered by a reply
+      // composed before it arrived.
+      state.markTurnStart({
+        sessionKey: key,
+        claudeSessionId,
+        chatGuid: first.chatGuid,
+        isGroup: isGroup ? 1 : 0,
+        lastInboundMs: batch[batch.length - 1]!.timestampMs,
+      });
       console.warn(
         `[outbox] ${shortSession(key)} flush failed (${flush.errors[0]?.slice(0, 100) ?? "no err"}); deferring to recovery sweeper`,
       );
@@ -797,6 +810,22 @@ async function handleBatchInner(
       });
     if (delivery.silenced)
       console.log(`[outbound] ${shortSession(key)} silenced (sanitizer collapsed reply)`);
+    // A sent reply and a chosen silence both settle the burst; only a failed
+    // send leaves it owed (settleBurst in cron/retry-marker.ts).
+    if (deliverySettles(delivery)) {
+      state.upsertSession({
+        sessionKey: key,
+        claudeSessionId,
+        chatGuid: first.chatGuid,
+        isGroup: isGroup ? 1 : 0,
+        lastInboundMs,
+        lastOutboundMs: Date.now(),
+      });
+      // Any inbound-retry cron queued by an earlier failed attempt at this
+      // burst is now stale. Letting it fire would re-invoke the model on a
+      // resolved failure and send a second reply.
+      settleBurst(state, deps.crons, key);
+    }
     if (mirrorTurn && delivery.sent === 0) {
       await deps.mirrorLifecycle?.onSettled(modelTurn.id, delivery.silenced ? "silent" : "error");
     }
@@ -847,18 +876,6 @@ async function handleBatchInner(
       }
     }
     if (delivery.sent > 0) {
-      state.upsertSession({
-        sessionKey: key,
-        claudeSessionId,
-        chatGuid: first.chatGuid,
-        isGroup: isGroup ? 1 : 0,
-        lastInboundMs,
-        lastOutboundMs: Date.now(),
-      });
-      // The burst is answered — any inbound-retry cron queued by an earlier
-      // failed attempt at it is now stale. Letting it fire would re-invoke
-      // the model on a resolved failure and send a second reply.
-      cancelInboundRetries(deps.crons, key);
       console.log(
         `[outbound] ${shortSession(key)} → sent  ${delivery.sent} chunk${delivery.sent === 1 ? "" : "s"}`,
       );
@@ -1518,7 +1535,7 @@ async function handleBatchInner(
       typing?.stop();
       // Burst handled (via tools or deliberate silence) — same staleness
       // rule as the delivered path: drop any queued inbound retries.
-      cancelInboundRetries(deps.crons, key);
+      settleBurst(state, deps.crons, key);
       console.log(`[outbound] ${shortSession(key)} tool-only (no text reply)`);
       if (mirrorTurn) await deps.mirrorLifecycle?.onSettled(modelTurn.id, "tool-only");
       callVoice?.onTurnSettled(modelTurn.id, "tool-only");

@@ -1,5 +1,7 @@
 import { deliverReply } from "../channels/deliver.ts";
 import type { Config } from "../config/config.ts";
+import { settleBurst } from "../cron/retry-marker.ts";
+import type { CronStore } from "../cron/store.ts";
 import { unrecoveredHandler } from "../imessage/actions/verify.ts";
 import type { ChatDb } from "../imessage/db.ts";
 import { isPermanentSendError } from "../imessage/send.ts";
@@ -120,6 +122,9 @@ export type DrainDeps = {
   deliver?: typeof deliverReply;
   /** Registry heal, injectable so tests never relaunch the real Messages.app. */
   heal?: (reason: string) => Promise<unknown>;
+  /** Queued inbound retries, cancelled once a delivered reply leaves the
+   *  session owing nothing. Absent → the stamp is still recorded. */
+  crons?: CronStore;
 };
 
 export type DrainResult = { attempted: number; sent: number; dropped: number };
@@ -204,6 +209,10 @@ export async function drainOutbox(deps: DrainDeps): Promise<DrainResult> {
       if (flush.sent > 0) {
         deps.state.clearOutbox(key);
         deps.state.clearError(key);
+        // The reply answers what had arrived when it failed, not what came
+        // after: stamping "now" would make a message sent while it waited
+        // look answered, and the sweeper would never pick it up.
+        settleBurst(deps.state, deps.crons ?? null, key, entry.firstFailedMs);
         result.sent += 1;
         resetEpisode(key);
         log.info("outbox-drain", "queued reply delivered", {

@@ -7,7 +7,12 @@ import {
 import { deliverReply } from "../channels/deliver.ts";
 import { injectIntoRunningTurnAndConfirm } from "../claude/runner.ts";
 import type { Config } from "../config/config.ts";
-import { inboundRetryAlreadyAnswered } from "../cron/retry-marker.ts";
+import {
+  deliverySettles,
+  inboundRetryAlreadyAnswered,
+  isInboundRetryEvent,
+  settleBurst,
+} from "../cron/retry-marker.ts";
 import { type CronStore, fireIdOf } from "../cron/store.ts";
 import type { CronJob } from "../cron/types.ts";
 import { type RecentThread, wakeThreadBlock } from "../cron/wake-thread.ts";
@@ -181,8 +186,10 @@ export async function fireJob(
   // Grace period: if the job is firing significantly after its scheduled
   // time (daemon was down, auth issues, etc.), skip it rather than deliver
   // a stale morning brief at noon. One-shot system events (pokes, retries,
-  // agent-done) have gracePeriodMs=null and always fire.
-  if (job.gracePeriodMs !== null && job.gracePeriodMs !== undefined) {
+  // agent-done) have gracePeriodMs=null and always fire. So does a grace of
+  // 0, which the tool documents as "always fire": rows written before
+  // graceFromMinutes (mcp/tools/cron.ts) stored it as 0 ms.
+  if (job.gracePeriodMs !== null && job.gracePeriodMs !== undefined && job.gracePeriodMs > 0) {
     const latenessMs = Date.now() - job.nextFireMs;
     if (latenessMs > job.gracePeriodMs) {
       const lateMin = Math.round(latenessMs / 60_000);
@@ -381,7 +388,12 @@ async function runAndDeliver(
   // tools (send_message, send_attachment, etc.) its final assistant text is
   // empty. That's not an error — the user already saw the output. Skip
   // deliverReply so we don't log a spurious "empty after sanitize" failure.
+  // An inbound retry stands in for the live turn that failed, so it settles
+  // the burst the way that turn would have. Other wake-ups answer nothing
+  // the person sent and leave the session's books alone.
+  const settles = isInboundRetryEvent(job.systemEvent);
   if (!result.reply?.trim()) {
+    if (settles) settleBurst(state, crons, job.sessionKey);
     log.info("cron", `fire ok ${kind} (tool-only)`, {
       job: job.id,
       dur: humanMs(Date.now() - started),
@@ -407,6 +419,7 @@ async function runAndDeliver(
     config,
     echoes,
   );
+  if (settles && deliverySettles(delivery)) settleBurst(state, crons, job.sessionKey);
 
   if (delivery.errors.length > 0) {
     log.error("cron", `fire delivery errors ${kind}`, {

@@ -1,4 +1,4 @@
-import { homeWallClockMs } from "../util/clock.ts";
+import { homeWallClockMs, zonedWallClockMs } from "../util/clock.ts";
 import type { JobSchedule } from "./types.ts";
 
 /**
@@ -6,12 +6,15 @@ import type { JobSchedule } from "./types.ts";
  *   "in 5 minutes" / "in 2 hours" / "in 30 seconds"
  *   "at 2026-04-19T21:00:00Z"  (ISO 8601)
  *   "2026-04-19T21:00:00-04:00" / "2026-04-19 21:00"  (bare ISO, no "at")
+ *   "2026-04-19 21:00 America/New_York"  (a zone name after the time)
  *   "every:0 9 * * *"          (prefix + 5-field cron expression)
  *   "0 9 * * *"                (bare 5-field cron)
  *
  * A date-time with no offset is Eastern (the home zone), not the process's
  * zone. Bare ISO was 32 of the 47 schedule failures in the daemon log
  * (2026-10-23): the model leaves "at" off a timestamp it wrote correctly.
+ * A zone name after the time was the only failure in the 30 days to
+ * 2026-12-05 (3 of 3).
  */
 export function parseSchedule(input: string, now = Date.now()): JobSchedule {
   const s = input.trim();
@@ -25,7 +28,7 @@ export function parseSchedule(input: string, now = Date.now()): JobSchedule {
     return { kind: "once", atMs: now + n * unitMs };
   }
 
-  const at = s.match(/^at\s+(.+)$/i)?.[1] ?? (ISO_DATE_TIME.test(s) ? s : null);
+  const at = s.match(/^at\s+(.+)$/i)?.[1] ?? (ISO_DATE_TIME.test(s) || ZONED.test(s) ? s : null);
   if (at) {
     const ms = parseDateTime(at);
     if (Number.isNaN(ms)) throw new Error(`unparseable date: ${at}`);
@@ -45,8 +48,23 @@ export function parseSchedule(input: string, now = Date.now()): JobSchedule {
 const ISO_DATE_TIME =
   /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$/i;
 
+/** A date-time with no offset, then an IANA zone name: "2026-11-30 09:00 America/New_York". */
+const ZONED =
+  /^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?)\s+([A-Za-z]+(?:\/[A-Za-z0-9_+-]+)+|UTC)$/;
+
 function parseDateTime(text: string): number {
   const t = text.trim();
+  const zoned = t.match(ZONED);
+  if (zoned) {
+    const local = parseDateTime(zoned[1]!);
+    if (Number.isNaN(local)) return Number.NaN;
+    const [y, mo, d, h, mi, sec] = zoned[1]!.split(/[-T :]/).map(Number) as number[];
+    try {
+      return zonedWallClockMs(zoned[2]!, y!, mo!, d!, h!, mi!, sec ?? 0);
+    } catch {
+      return Number.NaN;
+    }
+  }
   const m = t.match(ISO_DATE_TIME);
   if (!m) return Date.parse(t);
   const [y, mo, d, h, mi, sec] = m.slice(1, 7).map((v) => Number(v ?? 0)) as number[];

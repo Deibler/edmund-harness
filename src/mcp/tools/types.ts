@@ -20,4 +20,11 @@ export type ToolDef<T extends z.ZodTypeAny = z.ZodTypeAny> = {
    * (`instructions.skills`), so this is for tools that ship with the harness.
    */
   skill?: string | readonly string[];
+  /**
+   * Mends a slip the model keeps making despite the description saying
+   * otherwise, before the arguments are checked: returns the arguments to use
+   * and one sentence per change, which the result reports. Only for slips
+   * with one obvious meaning; anything else is refused as before.
+   */
+  repair?: (args: Record<string, unknown>) => { args: Record<string, unknown>; notes: string[] };
 };

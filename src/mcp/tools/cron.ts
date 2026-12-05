@@ -8,6 +8,17 @@ import type { ToolDef } from "./types.ts";
 const DEFAULT_GRACE_MS = 30 * 60 * 1000; // 30 minutes
 
 /**
+ * The stored grace for `grace_minutes`: undefined when it was not given,
+ * null (no grace, always fire) for 0, as the argument's description says.
+ * 0 was stored as 0 ms, and a job is skipped when it is any later than its
+ * grace, so "always fire" meant "skip whenever late at all".
+ */
+export function graceFromMinutes(minutes: number | undefined): number | null | undefined {
+  if (minutes === undefined) return undefined;
+  return minutes === 0 ? null : minutes * 60_000;
+}
+
+/**
  * The confirmation the model reads back after scheduling/updating a job. It
  * spells out, all in Eastern (the owner's home clock):
  *   - whether the job is one-time or recurring (and, if recurring, the cadence)
@@ -117,8 +128,7 @@ export function cronTools(ctx: ToolContext): ToolDef[] {
       inputSchema: ScheduleInput,
       handler: (args) => {
         const schedule = parseSchedule(args.when);
-        const gracePeriodMs =
-          args.grace_minutes !== undefined ? args.grace_minutes * 60_000 : DEFAULT_GRACE_MS;
+        const gracePeriodMs = graceFromMinutes(args.grace_minutes) ?? DEFAULT_GRACE_MS;
         const job = ctx.cron.create({
           sessionKey: ctx.sessionKey,
           systemEvent: args.event,
@@ -156,8 +166,7 @@ export function cronTools(ctx: ToolContext): ToolDef[] {
           };
         }
         const schedule = args.when ? parseSchedule(args.when) : undefined;
-        const gracePeriodMs =
-          args.grace_minutes !== undefined ? args.grace_minutes * 60_000 : undefined;
+        const gracePeriodMs = graceFromMinutes(args.grace_minutes);
         const updated = ctx.cron.update(args.id, {
           schedule,
           systemEvent: args.event,

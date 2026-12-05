@@ -1712,11 +1712,22 @@ export function loadConfig(path = "./config.toml"): Config {
   }
   const raw = parseToml(readFileSync(resolved, "utf8")) as unknown;
   const parsed = ConfigSchema.parse(raw);
-  parsed.paths.chat_db = expandHome(parsed.paths.chat_db);
-  parsed.paths.data_dir = expandHome(parsed.paths.data_dir);
+  // Relative paths resolve against the config file's folder, never the
+  // working directory: a tool process runs in its chat's sandbox, so `./data`
+  // read from there named a folder inside the sandbox. Generated media were
+  // indexed into nine throwaway recall files there, and tool-side
+  // transcription never found the local model (2026-12-05).
+  parsed.paths.chat_db = resolveConfigPath(parsed.paths.chat_db, dirname(resolved));
+  parsed.paths.data_dir = resolveConfigPath(parsed.paths.data_dir, dirname(resolved));
   validateGuestCampaignContexts(parsed, dirname(resolved));
   parsed.claude.plugin_dirs = resolvePluginDirs(parsed.claude.plugin_dirs, dirname(resolved));
   return parsed;
+}
+
+/** A path from the config file, absolute: `~` is home, anything else
+ *  relative is taken from the config file's folder. */
+function resolveConfigPath(p: string, baseDir: string): string {
+  return p.startsWith("~") ? expandHome(p) : resolve(baseDir, p);
 }
 
 /**

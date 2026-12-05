@@ -43,6 +43,7 @@ export class AlertStore {
         delivered INTEGER NOT NULL DEFAULT 0
       );
       CREATE INDEX IF NOT EXISTS alerts_fired_idx ON alerts(fired_at_ms);
+      CREATE INDEX IF NOT EXISTS alerts_signature_idx ON alerts(signature, fired_at_ms);
       CREATE TABLE IF NOT EXISTS alert_mutes (
         category TEXT PRIMARY KEY,
         until_ms INTEGER NOT NULL
@@ -69,6 +70,14 @@ export class AlertStore {
         Date.now(),
         input.delivered ? 1 : 0,
       );
+  }
+
+  /** When an alert with this signature last reached the operator, or 0. */
+  lastDeliveredAt(signature: string): number {
+    const row = this.db
+      .query("SELECT MAX(fired_at_ms) AS at FROM alerts WHERE signature = ? AND delivered = 1")
+      .get(signature) as { at: number | null } | null;
+    return row?.at ?? 0;
   }
 
   listRecent(limit = 200): AlertRow[] {

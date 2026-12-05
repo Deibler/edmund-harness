@@ -679,18 +679,27 @@ export function removeSuperseded(
 /**
  * Apply supersessions to a live file: re-read it, remove the matched lines,
  * archive them as superseded, write. Returns the replacement notes to append
- * through the normal path.
+ * through the normal path: every one, whether or not its old line was found.
+ *
+ * A correction whose old line matched nothing (reworded since, archived, or
+ * quoted loosely by the model) still carries the newer fact. It used to be
+ * dropped along with the line: 22 of 358 corrections in the 11 days to
+ * 2026-12-05. Appended, it can sit beside the stale line until the next
+ * consolidation, which is the lesser harm.
  */
-function applySupersessions(
+export function applySupersessions(
   items: Supersession[],
   read: () => { path: string; body: string } | null,
   write: (body: string) => void,
   label: string,
 ): Array<{ section: string; note: string }> {
   if (items.length === 0) return [];
+  const replacements = items.flatMap((i) =>
+    i.replacement ? [{ section: i.section, note: i.replacement }] : [],
+  );
   const current = read();
-  if (!current) return [];
-  const { body, removed, matched, unmatched } = removeSuperseded(current.body, items);
+  if (!current) return replacements;
+  const { body, removed, unmatched } = removeSuperseded(current.body, items);
   if (removed.length > 0) {
     archiveSupersededLines(current.path, current.body, removed);
     write(body);
@@ -698,7 +707,13 @@ function applySupersessions(
   log.info("maintainer", `${label} → superseded ${removed.length}`, {
     unmatched: unmatched.length,
   });
-  return matched.flatMap((i) => (i.replacement ? [{ section: i.section, note: i.replacement }] : []));
+  if (unmatched.length > 0) {
+    // The quoted lines are private, so only at debug.
+    log.debug("maintainer", `${label} → old lines not found; their replacements are kept`, {
+      old: unmatched.map((u) => u.slice(0, 80)),
+    });
+  }
+  return replacements;
 }
 
 /**

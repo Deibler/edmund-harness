@@ -181,7 +181,14 @@ export async function callTool(
     log.warn("tool", "unknown tool", { name });
     return { content: [{ type: "text", text: `unknown tool: ${name}` }], isError: true };
   }
-  const rawArgs = normalizeAliases(rawArguments, tool.inputSchema);
+  let rawArgs = normalizeAliases(rawArguments, tool.inputSchema);
+  let repairs: string[] = [];
+  if (tool.repair && rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs)) {
+    const mended = tool.repair(rawArgs);
+    rawArgs = mended.args;
+    repairs = mended.notes;
+    if (repairs.length > 0) log.info("tool", `repaired ${name}`, { changes: repairs.length });
+  }
   log.info("tool", `→ ${name}`, { args: summarizeArgs(rawArgs) });
   log.debug("tool", `args-full ${name}`, { args: redactSecrets(rawArgs) });
   const unknown = unknownArguments(rawArgs, tool.inputSchema);
@@ -193,7 +200,7 @@ export async function callTool(
   const started = Date.now();
   try {
     const args = tool.inputSchema.parse(rawArgs);
-    const result = await tool.handler(args);
+    const result = withRepairs(await tool.handler(args), repairs);
     const duration = Date.now() - started;
     const isError = Boolean(result.isError);
     const replyText = extractText(result);
@@ -217,6 +224,15 @@ export async function callTool(
     log.error("tool", `✗ ${name} threw`, { dur: humanMs(duration), err: msg });
     return { content: [{ type: "text", text: `error: ${msg}` }], isError: true };
   }
+}
+
+/** A result that also says what was mended in the call that produced it. */
+export function withRepairs(result: ToolResult, repairs: string[]): ToolResult {
+  if (repairs.length === 0) return result;
+  return {
+    ...result,
+    content: [...result.content, { type: "text", text: `Note: ${repairs.join(" ")}` }],
+  };
 }
 
 /**

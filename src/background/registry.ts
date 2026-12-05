@@ -55,6 +55,38 @@ export type BgToolExecutor = (
   ctx: BgToolContext,
 ) => Promise<BgToolResult>;
 
+/** Recall indexing an executor started and did not wait for. */
+const pendingIndexing = new Set<Promise<unknown>>();
+
+/** Keep track of indexing that outlives the executor's return. */
+export function trackIndexing(work: Promise<unknown>): void {
+  pendingIndexing.add(work);
+  // Both outcomes handled here: `finally` would hand a rejection on to a
+  // promise nobody awaits, and an unhandled rejection is an error.
+  const done = () => pendingIndexing.delete(work);
+  work.then(done, done);
+}
+
+/**
+ * Wait for the recall indexing executors started, at most `timeoutMs`.
+ *
+ * The background runner exits the moment its job is done, and indexing a
+ * generated file (an embedding, then a row) was still in flight: one index
+ * line for 108 finished image jobs by 2026-12-05. The runner calls this after
+ * it has woken the conversation, so nobody waits on it.
+ */
+export async function settleIndexing(timeoutMs: number): Promise<void> {
+  if (pendingIndexing.size === 0) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    Promise.allSettled([...pendingIndexing]),
+    new Promise<void>((done) => {
+      timer = setTimeout(done, timeoutMs);
+    }),
+  ]);
+  clearTimeout(timer);
+}
+
 // ─── executors ───────────────────────────────────────────────────────────────
 
 function cfClient(ctx: BgToolContext): {
@@ -130,14 +162,16 @@ async function execGenImage(
     outcome: "generated",
     sessionKey: ctx.sessionKey,
   });
-  void indexGeneratedMedia({
-    config: ctx.config,
-    sessionKey: ctx.sessionKey as SessionKey,
-    kind: "image",
-    filePath: file,
-    prompt,
-    model,
-  });
+  trackIndexing(
+    indexGeneratedMedia({
+      config: ctx.config,
+      sessionKey: ctx.sessionKey as SessionKey,
+      kind: "image",
+      filePath: file,
+      prompt,
+      model,
+    }),
+  );
   return {
     resultPath: file,
     summary: `Image generated: ${file}\nModel: ${model}\nSend with send_attachment("${file}") to deliver.${await charge.footer({ model, generationId: result.generationId ?? null })}`,
@@ -202,14 +236,16 @@ async function execGenVideo(
     outcome: "generated",
     sessionKey: ctx.sessionKey,
   });
-  void indexGeneratedMedia({
-    config: ctx.config,
-    sessionKey: ctx.sessionKey as SessionKey,
-    kind: "video",
-    filePath: file,
-    prompt,
-    model,
-  });
+  trackIndexing(
+    indexGeneratedMedia({
+      config: ctx.config,
+      sessionKey: ctx.sessionKey as SessionKey,
+      kind: "video",
+      filePath: file,
+      prompt,
+      model,
+    }),
+  );
   return {
     resultPath: file,
     summary: `Video generated: ${file}\nModel: ${model}\nSend with send_attachment("${file}") to deliver.${await charge.footer({ model, generationId: jobId })}`,
@@ -257,14 +293,16 @@ async function execGenAudio(
     outcome: "generated",
     sessionKey: ctx.sessionKey,
   });
-  void indexGeneratedMedia({
-    config: ctx.config,
-    sessionKey: ctx.sessionKey as SessionKey,
-    kind: "audio",
-    filePath: file,
-    prompt: text,
-    model,
-  });
+  trackIndexing(
+    indexGeneratedMedia({
+      config: ctx.config,
+      sessionKey: ctx.sessionKey as SessionKey,
+      kind: "audio",
+      filePath: file,
+      prompt: text,
+      model,
+    }),
+  );
   return {
     resultPath: file,
     summary: `Audio generated: ${file}\nModel: ${model}, voice: ${voice}\nSend with send_attachment("${file}") to deliver.${await charge.footer({ model, generationId: result.generationId ?? null })}`,

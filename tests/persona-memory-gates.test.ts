@@ -28,6 +28,7 @@ import {
 } from "../src/persona/consolidate.ts";
 import {
   applyFullRewrite,
+  applySupersessions,
   consolidateThenArchive,
   judgmentModel,
   parseOutput,
@@ -714,5 +715,32 @@ describe("a correction replaces the line it corrects", () => {
     expect(
       src.match(/for \(const n of \[\.\.\.replacements, \.\.\.parsed\.notes\]\)/g)?.length,
     ).toBe(2);
+  });
+});
+
+describe("a correction whose old line cannot be found", () => {
+  const body = ["# Pat", "", "## Who They Are", "- 2026-09-02: Has a dog named Rex."].join("\n");
+
+  test("still has its new fact appended, and removes nothing", () => {
+    let written: string | null = null;
+    const out = applySupersessions(
+      [
+        {
+          old: "Works at Acme Electric",
+          section: "who-they-are",
+          replacement: "Works at Bolt Solar since November (told us 2026-12-01).",
+        },
+        { old: "Has a cat", section: "", replacement: null },
+      ],
+      () => ({ path: "/nonexistent/pat.md", body }),
+      (b) => {
+        written = b;
+      },
+      "test",
+    );
+    expect(out).toEqual([
+      { section: "who-they-are", note: "Works at Bolt Solar since November (told us 2026-12-01)." },
+    ]);
+    expect(written).toBeNull();
   });
 });
