@@ -4,7 +4,16 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ChatDb } from "../../../src/imessage/db.ts";
-import { classifyReply, findAskGuid, findDecision, tapbackTarget } from "../src/approval.ts";
+import { SmsStore } from "../../../src/sms/store.ts";
+import {
+  classifyReply,
+  findAskGuid,
+  findDecision,
+  isBareReply,
+  smsReaction,
+  smsRecord,
+  tapbackTarget,
+} from "../src/approval.ts";
 
 const APPROVER = "+15555550100";
 const OTHER = "+15555550199";
@@ -254,5 +263,397 @@ describe("the decision is read from Messages", () => {
 
   test("the ask is found by its text among the assistant's own messages", () => {
     expect(findAskGuid(chatDb, "any;+;group4", T + 900, "ask")).toBe("ask5");
+  });
+});
+
+describe("an ask in a group text is answered in the group text", () => {
+  const smsDir = mkdtempSync(join(tmpdir(), "printer-approval-sms-"));
+  const store = new SmsStore(smsDir);
+  afterAll(() => {
+    store.close();
+    rmSync(smsDir, { recursive: true, force: true });
+  });
+  const sms = smsRecord(store);
+  const chatDb = new ChatDb(path);
+  const approvers = [APPROVER];
+  const ASK =
+    "Ready to print the bracket. Bracket for Sam: about 2 h, 40 g, textured plate. Filament: black PLA from tray 2. Reply yes to print it, or no.";
+  let n = 0;
+  /** One conversation per case, so no case reads another's replies. */
+  const room = () => `CHroom${++n}`;
+  const said = (conversation: string, from: string | null, body: string, atMs: number) =>
+    store.record({
+      conversation,
+      direction: from ? "in" : "out",
+      body,
+      fromHandle: from ?? undefined,
+      messageSid: `SM${conversation}-${atMs}`,
+      atMs,
+    });
+  const ask = (conversation: string, action: "start" | "grant" | "plate" = "start") => ({
+    chatGuid: `sms:${conversation}`,
+    askedMs: T,
+    askGuid: "",
+    action,
+    askText: ASK,
+  });
+
+  test("the approver's yes in that group text, after the ask, approves", () => {
+    const c = room();
+    said(c, null, ASK, T);
+    said(c, APPROVER, "Yes", T + 30_000);
+    const d = findDecision(chatDb, ask(c), approvers, { sms });
+    expect(d).toEqual({
+      verdict: "approve",
+      by: APPROVER,
+      text: "Yes",
+      ms: T + 30_000,
+      guid: `SM${c}-${T + 30_000}`,
+    });
+  });
+
+  test("anyone else's yes does not count, and the approver's no declines", () => {
+    const c = room();
+    said(c, OTHER, "yes do it", T + 1_000);
+    expect(findDecision(chatDb, ask(c), approvers, { sms })).toBeNull();
+    said(c, APPROVER, "not yet", T + 2_000);
+    expect(findDecision(chatDb, ask(c), approvers, { sms })?.verdict).toBe("decline");
+  });
+
+  test("a yes said before the ask, or in another conversation, is not a yes to it", () => {
+    const c = room();
+    const elsewhere = room();
+    said(c, APPROVER, "yes", T - 5_000);
+    said(c, APPROVER, "ok", T);
+    said(elsewhere, APPROVER, "yes", T + 5_000);
+    expect(findDecision(chatDb, ask(c), approvers, { sms })).toBeNull();
+  });
+
+  test("what Edmund sent is never an answer, whatever it says", () => {
+    const c = room();
+    said(c, null, "yes", T + 1_000);
+    expect(findDecision(chatDb, ask(c), approvers, { sms })).toBeNull();
+  });
+
+  test("the record hands back what was said after the moment, and only that", () => {
+    const c = room();
+    said(c, APPROVER, "before", T - 1);
+    said(c, APPROVER, "at", T);
+    said(c, null, "ours", T + 1);
+    said(c, OTHER, "theirs", T + 2);
+    said(room(), APPROVER, "elsewhere", T + 3);
+    expect(sms.after(c, T)).toEqual([
+      { sid: `SM${c}-${T + 1}`, fromMe: true, handle: "", body: "ours", atMs: T + 1 },
+      { sid: `SM${c}-${T + 2}`, fromMe: false, handle: OTHER, body: "theirs", atMs: T + 2 },
+    ]);
+  });
+
+  test("a record that hands back an older message is not believed", () => {
+    const careless = {
+      after: () => [{ sid: "SMold", fromMe: false, handle: APPROVER, body: "yes", atMs: T }],
+    };
+    expect(findDecision(chatDb, ask("CHany"), approvers, { sms: careless })).toBeNull();
+    // Nor one that files what Edmund sent under the approver's number.
+    const confused = {
+      after: () => [{ sid: "SMmine", fromMe: true, handle: APPROVER, body: "yes", atMs: T + 9 }],
+    };
+    expect(findDecision(chatDb, ask("CHany"), approvers, { sms: confused })).toBeNull();
+  });
+
+  test("without the line's record there is no decision", () => {
+    const c = room();
+    said(c, APPROVER, "yes", T + 1_000);
+    expect(findDecision(chatDb, ask(c), approvers)).toBeNull();
+    expect(findDecision(chatDb, ask(c), approvers, { sms: null })).toBeNull();
+    expect(findDecision(chatDb, ask(c), approvers, { sms })?.verdict).toBe("approve");
+  });
+
+  test("letting someone approve their own prints is never answered by text", () => {
+    const c = room();
+    said(c, APPROVER, "yes", T + 1_000);
+    expect(findDecision(chatDb, ask(c, "grant"), approvers, { sms })).toBeNull();
+  });
+
+  test("each line answers only its own asks", () => {
+    // A text does not answer an ask made in Messages, in a chat with no reply of its own.
+    const c = room();
+    said(c, APPROVER, "yes", T + 1_000);
+    expect(
+      findDecision(
+        chatDb,
+        { chatGuid: "any;+;quiet-group", askedMs: T, askGuid: "", action: "start" },
+        approvers,
+        { sms },
+      ),
+    ).toBeNull();
+    // And a yes in Messages does not answer an ask made in a group text.
+    add(1, { from: 1, text: "yes", at: T + 90_000 });
+    expect(findDecision(chatDb, ask(room()), approvers, { sms })).toBeNull();
+  });
+
+  test("a reaction is never read as words", () => {
+    for (const body of [
+      "Reacted 👍 to an image",
+      "Liked an image",
+      "Liked “Ok”",
+      // Words of the ask, but too few of them to say which message was liked.
+      "Liked “Reply yes”",
+      "Loved “yes, go ahead”",
+      "Reacted 👍 to “Sounds good, I will get it set up now.”",
+      "Removed a like from “Ready to print the bracket. Bracket for Sam: about 2 h”",
+    ]) {
+      const c = room();
+      said(c, APPROVER, body, T + 1_000);
+      expect([body, findDecision(chatDb, ask(c), approvers, { sms })]).toEqual([body, null]);
+    }
+  });
+
+  test("a like on the ask itself approves, a dislike declines, anything else on it decides nothing", () => {
+    const quote = "Ready to print the bracket. Bracket for Sam: about 2 h, 40 g, textured plate.";
+    const on = (body: string) => {
+      const c = room();
+      said(c, APPROVER, body, T + 1_000);
+      return findDecision(chatDb, ask(c), approvers, { sms });
+    };
+    expect(on(`Liked “${quote}”`)).toMatchObject({ verdict: "approve", text: "(liked the ask)" });
+    expect(on(`Loved "${quote}"`)).toMatchObject({ verdict: "approve", text: "(loved the ask)" });
+    expect(on(`Reacted 👍🏼 to “${quote.slice(0, 40)}…”`)?.verdict).toBe("approve");
+    expect(on("Reacted 👍 to “Reply yes to print it, or no.”")?.verdict).toBe("approve");
+    expect(on(`Disliked “${quote}”`)).toMatchObject({ verdict: "decline" });
+    expect(on(`Reacted 👎 to “${quote}”`)?.verdict).toBe("decline");
+    expect(on(`Laughed at “${quote}”`)).toBeNull();
+    expect(on(`Reacted 😂 to “${quote}”`)).toBeNull();
+    // From someone who is not an approver it is nothing.
+    const c = room();
+    said(c, OTHER, `Liked “${quote}”`, T + 1_000);
+    expect(findDecision(chatDb, ask(c), approvers, { sms })).toBeNull();
+  });
+
+  test("words that only begin like a reaction are still words, and a hedge is still not a yes", () => {
+    const on = (body: string) => {
+      const c = room();
+      said(c, APPROVER, body, T + 1_000);
+      return findDecision(chatDb, ask(c), approvers, { sms })?.verdict ?? null;
+    };
+    expect(on("Loved it, go ahead")).toBe("approve");
+    expect(on("yes but swap the blue first")).toBeNull();
+    expect(smsReaction("Liked “the photo”")).toEqual({ kind: "like", quote: "the photo" });
+    expect(smsReaction("Reacted ❤️ to “hello there”")).toEqual({
+      kind: "love",
+      quote: "hello there",
+    });
+    expect(smsReaction("Emphasized an image")).toEqual({ kind: "other", quote: "" });
+    expect(smsReaction("Liked it a lot")).toBeNull();
+  });
+
+  test("the first decision stands, and a reaction to something else is passed over on the way to it", () => {
+    const c = room();
+    said(c, APPROVER, "Liked “On it.”", T + 1_000);
+    said(c, APPROVER, "go ahead", T + 2_000);
+    said(c, APPROVER, "no wait", T + 3_000);
+    expect(findDecision(chatDb, ask(c), approvers, { sms })).toMatchObject({
+      verdict: "approve",
+      text: "go ahead",
+      ms: T + 2_000,
+    });
+  });
+});
+
+/**
+ * A yes answers the last thing that was asked. The case this exists for:
+ * with a go-ahead pending, Edmund asked whether a design should change,
+ * the answer was a yes to that, and it would have been read as the go-ahead
+ * for the print the change was about to replace.
+ */
+describe("a yes after Edmund asked something else", () => {
+  const names = ["sam", "sammy"];
+
+  test("only a reply that says yes or no and nothing more is bare", () => {
+    for (const bare of [
+      "Yes",
+      "yes!",
+      "Yep 👍",
+      "ok print it",
+      "Yes please, thanks",
+      "go ahead Sam",
+      "Go for it",
+      "hold off",
+      "no",
+      "Not yet sammy",
+    ])
+      expect([bare, isBareReply(bare, "start", names)]).toEqual([bare, true]);
+    for (const more of [
+      "Yes the blue one",
+      "yes and the plate is clear",
+      "ok do the white one",
+      "yes sam the second",
+    ])
+      expect([more, isBareReply(more, "start", names)]).toEqual([more, false]);
+    // A name is only a name when it is one of the assistant's.
+    expect(isBareReply("yes sam", "start", [])).toBe(false);
+    expect(isBareReply("yes samuel", "start", names)).toBe(false);
+    // Each ask's own way of saying yes is bare for that ask.
+    expect(isBareReply("cancel it", "cancel", names)).toBe(true);
+    expect(isBareReply("all clear", "plate", names)).toBe(true);
+    expect(isBareReply("all clear", "start", names)).toBe(false);
+  });
+
+  test("asked for a bare answer, a reply with more in it is not a decision; otherwise it reads as before", () => {
+    expect(classifyReply("Yes the blue one", "start")).toBe("approve");
+    expect(classifyReply("Yes the blue one", "start", { bareOnly: true, names })).toBeNull();
+    expect(classifyReply("Yes sam", "start", { bareOnly: true, names })).toBe("approve");
+    expect(classifyReply("Yes sam", "start", { bareOnly: true })).toBeNull();
+    expect(classifyReply("ok print it thanks", "start", { bareOnly: true, names })).toBe("approve");
+    expect(classifyReply("no", "start", { bareOnly: true, names })).toBe("decline");
+    expect(classifyReply("no the other design", "start", { bareOnly: true, names })).toBeNull();
+  });
+
+  test("to a cancel, saying to print it is not a yes", () => {
+    expect(classifyReply("Yep try printing it", "cancel")).toBeNull();
+    expect(classifyReply("print it", "cancel")).toBe("decline");
+    expect(classifyReply("keep printing", "cancel")).toBe("decline");
+    expect(classifyReply("yes cancel it", "cancel")).toBe("approve");
+    expect(classifyReply("stop the print", "cancel")).toBe("approve");
+    // And to a print it still is one.
+    expect(classifyReply("Yep try printing it", "start")).toBe("approve");
+  });
+
+  describe("in Messages", () => {
+    const chatDb = new ChatDb(path);
+    const approvers = [APPROVER];
+    const ASK = "Can I print the bracket? Reply yes to print it, or no.";
+    let n = 0;
+    /** A chat of its own for each case, with the ask in it. */
+    const asked = (opts: { guid?: boolean; words?: boolean } = { guid: true, words: true }) => {
+      const id = 100 + ++n;
+      const guid = `any;+;later${id}`;
+      const db = new Database(path);
+      db.query("INSERT INTO chat VALUES (?, ?)").run(id, guid);
+      db.close();
+      const askGuid = add(id, { from: null, text: ASK, at: T + 1_000 });
+      return {
+        id,
+        ask: {
+          chatGuid: guid,
+          askedMs: T,
+          askGuid: opts.guid ? askGuid : "",
+          action: "start" as const,
+          askText: opts.words ? ASK : "",
+        },
+      };
+    };
+
+    test("a reply with more in it answers his question, not the ask; a bare yes still answers the ask", () => {
+      const { id, ask } = asked();
+      add(id, { from: null, text: "Do you want the lid in blue instead?", at: T + 60_000 });
+      add(id, { from: 1, text: "Yes the blue one", at: T + 70_000 });
+      expect(findDecision(chatDb, ask, approvers, { names })).toBeNull();
+      add(id, { from: 1, text: "Yes Sam", at: T + 80_000 });
+      expect(findDecision(chatDb, ask, approvers, { names })).toMatchObject({
+        verdict: "approve",
+        text: "Yes Sam",
+      });
+    });
+
+    test("something he said that asks nothing changes nothing", () => {
+      const { id, ask } = asked();
+      add(id, { from: null, text: "I have sent you the ask.", at: T + 60_000 });
+      add(id, { from: 1, text: "Yes and the plate is clear", at: T + 70_000 });
+      expect(findDecision(chatDb, ask, approvers, { names })?.verdict).toBe("approve");
+    });
+
+    test("the ask's own question is not something else, known by its guid or by its words", () => {
+      for (const by of [{ guid: true }, { words: true }]) {
+        const { id, ask } = asked(by);
+        add(id, { from: 1, text: "Yes the red one", at: T + 70_000 });
+        expect([by, findDecision(chatDb, ask, approvers, { names })?.verdict]).toEqual([
+          by,
+          "approve",
+        ]);
+      }
+    });
+
+    test("a question he asks after the reply does not reach back to it", () => {
+      const { id, ask } = asked();
+      add(id, { from: 1, text: "Yes the red one", at: T + 70_000 });
+      add(id, { from: null, text: "Shall I send the page link?", at: T + 80_000 });
+      expect(findDecision(chatDb, ask, approvers, { names })?.verdict).toBe("approve");
+    });
+  });
+
+  describe("in a group text", () => {
+    const smsDir = mkdtempSync(join(tmpdir(), "printer-approval-sms2-"));
+    const store = new SmsStore(smsDir);
+    afterAll(() => {
+      store.close();
+      rmSync(smsDir, { recursive: true, force: true });
+    });
+    const sms = smsRecord(store);
+    const chatDb = new ChatDb(path);
+    const approvers = [APPROVER];
+    const ASK = "Can I print the bracket? Reply yes to print it, or no.";
+    let n = 0;
+    let sid = 0;
+    const said = (conversation: string, from: string | null, body: string, atMs: number) =>
+      store.record({
+        conversation,
+        direction: from ? "in" : "out",
+        body,
+        fromHandle: from ?? undefined,
+        messageSid: `SMlater${++sid}`,
+        atMs,
+      });
+    const asked = () => {
+      const c = `CHlater${++n}`;
+      said(c, null, ASK, T + 1_000);
+      return {
+        c,
+        ask: {
+          chatGuid: `sms:${c}`,
+          askedMs: T,
+          askGuid: "",
+          action: "start" as const,
+          askText: ASK,
+        },
+      };
+    };
+
+    test("a reply with more in it answers his question, not the ask; a bare yes still answers the ask", () => {
+      const { c, ask } = asked();
+      said(c, null, "Do you want the lid in blue instead?", T + 60_000);
+      said(c, APPROVER, "Yes sam the blue one.", T + 70_000);
+      expect(findDecision(chatDb, ask, approvers, { sms, names })).toBeNull();
+      said(c, APPROVER, "yes", T + 80_000);
+      expect(findDecision(chatDb, ask, approvers, { sms, names })).toMatchObject({
+        verdict: "approve",
+        text: "yes",
+      });
+    });
+
+    test("with nothing else asked, it reads as it always did", () => {
+      const { c, ask } = asked();
+      said(c, null, "I have put the ask above.", T + 60_000);
+      said(c, APPROVER, "Yes the red one", T + 70_000);
+      expect(findDecision(chatDb, ask, approvers, { sms, names })?.verdict).toBe("approve");
+    });
+
+    test("a question from before the ask is not one asked since, whatever the record hands back", () => {
+      const careless = {
+        after: () => [
+          { sid: "a", fromMe: true, handle: "", body: "Which color do you want?", atMs: T - 5_000 },
+          { sid: "b", fromMe: false, handle: APPROVER, body: "Yes the red one", atMs: T + 9_000 },
+        ],
+      };
+      const ask = {
+        chatGuid: "sms:CHany",
+        askedMs: T,
+        askGuid: "",
+        action: "start" as const,
+        askText: ASK,
+      };
+      expect(findDecision(chatDb, ask, approvers, { sms: careless, names })?.verdict).toBe(
+        "approve",
+      );
+    });
   });
 });

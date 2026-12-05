@@ -240,13 +240,15 @@ describe("the tool surface", () => {
     );
     expect(tool).toContain("proposeSelfApprover(");
     expect(tool).not.toContain("confirmSelfApprover(");
-    // The only caller of the yes is the daemon's runtime, on a decision read from chat.db.
+    // The only caller of the yes is the daemon's runtime, on a decision read from the chat's record.
     expect(src).not.toContain("confirmSelfApprover(");
     const runtime = readFileSync(join(import.meta.dir, "..", "src", "runtime.ts"), "utf8");
     const confirm = runtime.indexOf("confirmSelfApprover(");
-    expect(confirm).toBeGreaterThan(
-      runtime.indexOf("findDecision(this.chatDb, a, this.deciders(a))"),
-    );
+    const read = runtime.indexOf("d = this.decide(a);");
+    expect(read).toBeGreaterThan(0);
+    expect(confirm).toBeGreaterThan(read);
+    expect(runtime).toContain("return findDecision(this.chatDb, a, this.deciders(a), {");
+    expect(runtime).toContain("sms: this.textLine(a),");
     expect(runtime.split("confirmSelfApprover(").length - 1).toBe(1);
   });
 

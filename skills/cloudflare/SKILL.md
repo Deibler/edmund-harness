@@ -75,7 +75,7 @@ You usually don't need these — completed background jobs wake you up automatic
 
 ## When to use which tool
 
-**Reading an article or doc?** → `cf_markdown`. Returns the content inline + saves to disk. Cheapest and fastest.
+**Reading an article or doc?** → `web_fetch`, not a tool from this skill. It answers in the same turn, and when a site walls it, it asks this same renderer for the page on its own. `cf_markdown` is for keeping the Markdown as a file in the sandbox, or for converting HTML you already have.
 
 **Need the visual?** → `cf_screenshot`. Returns path only — follow up with `send_attachment(file_path)` to share.
 

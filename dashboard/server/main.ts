@@ -178,7 +178,17 @@ async function main() {
   api.route("/sessions", sessionsRoutes({ state, crons, agents, contacts, chatDb }));
   api.route(
     "/brownnose",
-    brownnoseRoutes({ state, prefs: ghostPrefs, contacts, chatDb, config, crons }),
+    brownnoseRoutes({
+      state,
+      prefs: ghostPrefs,
+      contacts,
+      chatDb,
+      config,
+      crons,
+      // A look started from the page reads a text-message chat from the
+      // line's own store, as the daemon's looks do.
+      sms: smsStore ? { history: (id, limit) => smsStore.recentLines(id, limit) } : null,
+    }),
   );
   api.route("/cron", cronRoutes({ crons, contacts, chatDb }));
   api.route("/agents", agentsRoutes({ agents, contacts, chatDb }));

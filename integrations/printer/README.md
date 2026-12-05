@@ -61,7 +61,10 @@ the approver has allowed, after their own yes and their word on the filament.
 - **Jobs and approval**: a sliced file becomes a job; the requester's design
   OK is recorded; the filament plan says which slot each color comes from
   and exactly what to load or swap; the ask goes to the approver (in the
-  group if they are in it, else their DM); their reply is read from chat.db.
+  group if they are in it, on either line, else their DM in Messages); their
+  reply is read from that chat's own record: chat.db, or the SMS store for a
+  group text. A print made in one conversation can be asked for from another
+  the approver is in, which brings the print there (`src/ask.ts`).
 - **A live page per print** at `<shelf origin>/print/<token>/`: live video
   (the camera's own H.264 passed through as HLS, 30 fps, with the system's
   full-screen player on an iPhone), an interactive 3D view of the model on its

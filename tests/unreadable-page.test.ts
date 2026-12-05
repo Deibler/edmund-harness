@@ -22,6 +22,26 @@ describe("a wall is not the page", () => {
 
   test("a short challenge body with no telling title is blocked", () => {
     expect(looksBlocked(null, "Please enable JavaScript and cookies to continue")).toBe(true);
+    // Two walls a reader brought back as the page on 2026-12-05.
+    expect(looksBlocked("Reddit - Prove your humanity", "")).toBe(true);
+    expect(
+      looksBlocked(
+        null,
+        "If you are a reader experiencing an access issue, please contact support. To help us troubleshoot more quickly, you may include your IP address.",
+      ),
+    ).toBe(true);
+    // A shop that answered a search with its sign-in page (2026-12-05).
+    expect(
+      looksBlocked("Sign in or Register | eBay", "Hello. Sign in to eBay or create an account."),
+    ).toBe(true);
+    expect(looksBlocked("Sign in to your library card: a guide", "x".repeat(5000))).toBe(false);
+    // The same words quoted in a long article are not a wall.
+    expect(
+      looksBlocked(
+        "How sites tell people from bots",
+        `${"Some sites ask you to press and hold a button. ".repeat(60)}`,
+      ),
+    ).toBe(false);
   });
 
   test("no Chrome means no fallback, not a crash", async () => {
@@ -37,6 +57,8 @@ describe("the model is told it has not seen an unreadable page", () => {
     expect(text).toStartWith("COULD NOT READ https://example.com/item/1 (HTTP 403).");
     expect(text).toContain("You have not seen this page.");
     expect(text).toContain("do not fill them in from a title or search snippet");
+    // The backups are a skill, and the moment a page fails is when it is wanted.
+    expect(text).toContain('`read_skill("lookup")`');
   });
 
   test("web_fetch uses it for every non-security failure", () => {

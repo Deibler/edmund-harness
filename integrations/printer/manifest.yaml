@@ -6,7 +6,7 @@ description: >-
   AMS filament, errors in Bambu's words, timelapses, headless slicing with
   Bambu Studio and toolpath previews, wake-ups on progress, finish, errors
   and filament changes, and a live page for each print. Prints start only
-  after the approver's yes, read from Messages itself.
+  after the approver's yes, read from the record of the chat it was asked in.
 
 enabled: true
 config_key: printer

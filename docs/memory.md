@@ -109,10 +109,19 @@ place to put a sentence, and the archiver keeps it small.
 `remember_about_subject` writes a lesson about a subject rather than a person
 into `persona/domains/<slug>.md`. Domain notes are never injected; they reach
 a turn only through recall. That makes them the right place for things worth
-knowing but not worth paying for on every message. Recall indexes them without the
-"who it came from" suffix on each outcome line, and the tool refuses phone
-numbers and email addresses, because a lesson can surface in any
-conversation.
+knowing but not worth paying for on every message.
+
+Recall holds one row for each lesson and shows a recalled lesson whole on its
+line: what it is about and whether it worked, when it applies, and what was
+learned, up to 1,600 characters and cut at the end of a sentence past that.
+At most two are shown a turn. A row is dated by the lesson's Recorded line.
+Each lesson shown is recorded in `logs/memory` as `lesson shown`, with the
+file, the match and the lesson's first line.
+
+A lesson can surface in any conversation, so recall leaves out the "who it
+came from" part of each outcome line, and phone numbers and email addresses
+are refused when a lesson is written and taken out of what recall holds. A
+date, a time, a network address and a version are not contact details.
 
 ## Recall
 

@@ -1,153 +1,21 @@
 import { api } from "@/lib/api";
+import type { BnDetail, BnHours, BnOverview, BnRunDto } from "@api/types";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 
-export type BrownNoseRow = {
-  sessionKey: string;
-  label: string;
-  isGroup: boolean;
-  members: string[];
-  lastInboundMs: number | null;
-  lastOutboundMs: number | null;
-  enrolled: boolean;
-  enabled: boolean;
-  disabledReason: string | null;
-  snoozedUntilMs: number | null;
-  weeklyCap: number | null;
-  cooldownMultiplier: number | null;
-  timezone: string | null;
-  activeHours: Array<{ dow: string; start: string; end: string }>;
-  focusSuggestionCount: number;
-  lastFireAtMs: number | null;
-  lastFireOutcome: "engaged" | "ignored" | "pushed_back" | null;
-  firesThisWeek: number;
-  firesToday: number;
-};
+const base = (sessionKey: string) => `/api/brownnose/${encodeURIComponent(sessionKey)}`;
 
-export type BrownNoseBudget = {
-  enrolledCount: number;
-  enabledCount: number;
-  firesThisWeek: number;
-  firesToday: number;
-  maxGhostTicksPerDay: number;
-};
+/** While something is in motion the page asks again every few seconds, so
+ *  each stage shows up as it happens; otherwise it idles. */
+const LIVE_MS = 2_500;
 
-export type BrownNoseGlobals = {
-  enabled: boolean;
-  intensity: number;
-  intensityParams: {
-    cooldownHours: number;
-    weeklyCap: number;
-    sweepMin: number;
-    sweepMax: number;
-    eagerness: string;
-  };
-  dmsEnabledByDefault: boolean;
-  groupsEnabledByDefault: boolean;
-  maxConcurrentFires: number;
-};
-
-export type FocusSuggestion = {
-  topic: string;
-  usageCount: number;
-  expiresAtMs: number | null;
-  createdAtMs: number;
-};
-
-export type FireRecord = {
-  id: number;
-  sessionKey: string;
-  firedAtMs: number;
-  brief: string;
-  tags: string[];
-  outcome: "engaged" | "ignored" | "pushed_back" | null;
-  outcomeAtMs: number | null;
-};
-
-/** Loose decision shape — the log has evolved (gates, snoozes, contextFiles). */
-export type StoredDecision = {
-  act: boolean;
-  tickAtMs: number;
-  reason?: string;
-  gate?: unknown;
-  snoozeUntilMs?: number;
-  fireAtMs?: number;
-  brief?: string;
-  tags?: string[];
-  expiresAtMs?: number;
-  confidence?: string;
-  contextFiles?: string[];
-};
-
-export type BrownNoseStats = {
-  decisionsTotal: number;
-  acts: number;
-  modelNos: number;
-  gateNos: number;
-  snoozesSet: number;
-  parseErrors: number;
-  firesByOutcome: Record<string, number>;
-};
-
-export type WorkspaceFile = {
-  path: string;
-  rel: string;
-  sizeBytes: number;
-  modifiedAtMs: number;
-};
-
-export type QueuedFire = {
-  jobId: string;
-  nextFireMs: number;
-  createdAt: number;
-  brief: string;
-  tags: string[];
-  expiresAtMs: number | null;
-  confidence: "low" | "medium" | "high" | null;
-};
-
-export type BrownNoseDetail = {
-  sessionKey: string;
-  label: string;
-  isGroup: boolean;
-  handle: string;
-  members: string[];
-  lastInboundMs: number | null;
-  lastOutboundMs: number | null;
-  prefs: {
-    enabled: boolean;
-    disabledReason: string | null;
-    disabledAtMs: number | null;
-    weeklyCap: number;
-    cooldownMultiplier: number;
-    timezone: string;
-    activeHours: Array<{ dow: string; start: string; end: string }>;
-    focusSuggestions: FocusSuggestion[];
-    snoozeUntilMs: number | null;
-    snoozeSetAtMs: number | null;
-    snoozeActive: boolean;
-    updatedAtMs: number;
-  } | null;
-  stats: BrownNoseStats;
-  queued: QueuedFire[];
-  recentFires: FireRecord[];
-  decisions: StoredDecision[];
-  workspace: { currentNotes: string | null; files: WorkspaceFile[] };
-};
-
-export type InvokeResult = {
-  decision: StoredDecision;
-  enqueue?: { enqueued: boolean; jobId?: string; jitteredFireAtMs?: number; reason?: string };
-};
-
-/** List every session with brown-nose summary + globals. */
-export function useBrownNoseList() {
+/** Every chat, the last 7 days, what is queued, what went out, and the runs
+ *  started from the dashboard. */
+export function useBrownNoseOverview() {
   return useQuery({
-    queryKey: ["brownnose", "list"],
-    queryFn: () =>
-      api<{ sessions: BrownNoseRow[]; globals: BrownNoseGlobals; budget: BrownNoseBudget }>(
-        "/api/brownnose",
-      ),
-    refetchInterval: 15_000,
+    queryKey: ["brownnose", "overview"],
+    queryFn: () => api<BnOverview>("/api/brownnose"),
+    refetchInterval: (q) => (q.state.data?.runs.some((r) => r.live) ? LIVE_MS : 15_000),
   });
 }
 
@@ -155,115 +23,143 @@ export function useBrownNoseDetail(sessionKey: string | null) {
   return useQuery({
     queryKey: ["brownnose", "detail", sessionKey],
     enabled: !!sessionKey,
-    queryFn: () => api<BrownNoseDetail>(`/api/brownnose/${encodeURIComponent(sessionKey!)}`),
-    refetchInterval: 10_000,
+    queryFn: () => api<BnDetail>(base(sessionKey!)),
+    refetchInterval: (q) => (q.state.data?.runs.some((r) => r.live) ? LIVE_MS : 10_000),
+  });
+}
+
+function useRefresh() {
+  const qc = useQueryClient();
+  return () => qc.invalidateQueries({ queryKey: ["brownnose"] });
+}
+
+/**
+ * Force a brownnose: the ghost prepares it as it always does and it IS
+ * sent. Answers at once with the run; the pages then follow it.
+ */
+export function useForce() {
+  const refresh = useRefresh();
+  return useMutation({
+    mutationFn: (v: { sessionKey: string; nudge?: string; when: "now" | "ghost" }) =>
+      api<{ run: BnRunDto }>(`${base(v.sessionKey)}/force`, {
+        method: "POST",
+        body: { nudge: v.nudge, when: v.when },
+      }),
+    onSettled: refresh,
+  });
+}
+
+/** Ask the ghost to look now. It may say no, as on any look of its own. */
+export function useAsk() {
+  const refresh = useRefresh();
+  return useMutation({
+    mutationFn: (sessionKey: string) =>
+      api<{ run: BnRunDto }>(`${base(sessionKey)}/ask`, { method: "POST" }),
+    onSettled: refresh,
+  });
+}
+
+export function useDismissRun() {
+  const refresh = useRefresh();
+  return useMutation({
+    mutationFn: (runId: string) =>
+      api(`/api/brownnose/runs/${encodeURIComponent(runId)}/dismiss`, { method: "POST" }),
+    onSettled: refresh,
   });
 }
 
 export function useEnable() {
-  const qc = useQueryClient();
+  const refresh = useRefresh();
   return useMutation({
-    mutationFn: (sessionKey: string) =>
-      api(`/api/brownnose/${encodeURIComponent(sessionKey)}/enable`, { method: "POST" }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["brownnose"] }),
+    mutationFn: (sessionKey: string) => api(`${base(sessionKey)}/enable`, { method: "POST" }),
+    onSettled: refresh,
   });
 }
 
 export function useDisable() {
-  const qc = useQueryClient();
+  const refresh = useRefresh();
   return useMutation({
-    mutationFn: ({ sessionKey, reason }: { sessionKey: string; reason?: string }) =>
-      api(`/api/brownnose/${encodeURIComponent(sessionKey)}/disable`, {
+    mutationFn: (v: { sessionKey: string; reason?: string }) =>
+      api(`${base(v.sessionKey)}/disable`, {
         method: "POST",
-        body: { reason: reason ?? "dashboard" },
+        body: { reason: v.reason ?? "dashboard" },
       }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["brownnose"] }),
+    onSettled: refresh,
   });
 }
 
 export function useReset() {
-  const qc = useQueryClient();
+  const refresh = useRefresh();
   return useMutation({
-    mutationFn: (sessionKey: string) =>
-      api(`/api/brownnose/${encodeURIComponent(sessionKey)}/reset`, { method: "POST" }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["brownnose"] }),
+    mutationFn: (sessionKey: string) => api(`${base(sessionKey)}/reset`, { method: "POST" }),
+    onSettled: refresh,
   });
 }
 
 export function useClearSnooze() {
-  const qc = useQueryClient();
+  const refresh = useRefresh();
   return useMutation({
-    mutationFn: (sessionKey: string) =>
-      api(`/api/brownnose/${encodeURIComponent(sessionKey)}/snooze/clear`, { method: "POST" }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["brownnose"] }),
+    mutationFn: (sessionKey: string) => api(`${base(sessionKey)}/snooze/clear`, { method: "POST" }),
+    onSettled: refresh,
   });
 }
 
-/** Cancel a queued (not-yet-fired) brown-nose. */
+type QueuedRef = { sessionKey: string; jobId: string };
+const queuedPath = (v: QueuedRef) => `${base(v.sessionKey)}/queued/${encodeURIComponent(v.jobId)}`;
+
+/** Cancel a queued message. It is never sent. */
 export function useCancelQueued() {
-  const qc = useQueryClient();
+  const refresh = useRefresh();
   return useMutation({
-    mutationFn: ({ sessionKey, jobId }: { sessionKey: string; jobId: string }) =>
-      api(
-        `/api/brownnose/${encodeURIComponent(sessionKey)}/queued/${encodeURIComponent(jobId)}/cancel`,
-        { method: "POST" },
-      ),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["brownnose"] }),
+    mutationFn: (v: QueuedRef) => api(`${queuedPath(v)}/cancel`, { method: "POST" }),
+    onSettled: refresh,
   });
 }
 
-/** Move a queued brown-nose to a new fire time (extends payload expiry if needed). */
+/** Send a queued message now, whatever pacing would have said. */
+export function useSendNow() {
+  const refresh = useRefresh();
+  return useMutation({
+    mutationFn: (v: QueuedRef) =>
+      api<{ ok: boolean; nextFireMs: number }>(`${queuedPath(v)}/send-now`, { method: "POST" }),
+    onSettled: refresh,
+  });
+}
+
+/** Move a queued message to another time (its expiry is extended if needed). */
 export function useRescheduleQueued() {
-  const qc = useQueryClient();
+  const refresh = useRefresh();
   return useMutation({
-    mutationFn: ({
-      sessionKey,
-      jobId,
-      atMs,
-    }: {
-      sessionKey: string;
-      jobId: string;
-      atMs: number;
-    }) =>
+    mutationFn: (v: QueuedRef & { atMs: number }) =>
       api<{ ok: boolean; nextFireMs: number; expiryExtended: boolean }>(
-        `/api/brownnose/${encodeURIComponent(sessionKey)}/queued/${encodeURIComponent(jobId)}/reschedule`,
-        { method: "POST", body: { atMs } },
+        `${queuedPath(v)}/reschedule`,
+        { method: "POST", body: { atMs: v.atMs } },
       ),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["brownnose"] }),
+    onSettled: refresh,
   });
 }
 
-/** Replace a session's allowed brown-nose hours (and optionally timezone). */
+/** Replace a chat's allowed hours (and optionally its timezone). */
 export function useSetHours() {
-  const qc = useQueryClient();
+  const refresh = useRefresh();
   return useMutation({
-    mutationFn: ({
-      sessionKey,
-      activeHours,
-      timezone,
-    }: {
-      sessionKey: string;
-      activeHours: Array<{ dow: string; start: string; end: string }>;
-      timezone?: string;
-    }) =>
-      api(`/api/brownnose/${encodeURIComponent(sessionKey)}/hours`, {
+    mutationFn: (v: { sessionKey: string; activeHours: BnHours; timezone?: string }) =>
+      api(`${base(v.sessionKey)}/hours`, {
         method: "POST",
-        body: { activeHours, timezone },
+        body: { activeHours: v.activeHours, timezone: v.timezone },
       }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["brownnose"] }),
+    onSettled: refresh,
   });
 }
 
-/** Force a real ghost tick. The tick is a tool-using agent run — it can
- *  take several minutes; keep the button in a loading state. */
-export function useInvoke() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: ({ sessionKey, fireNow }: { sessionKey: string; fireNow?: boolean }) =>
-      api<InvokeResult>(`/api/brownnose/${encodeURIComponent(sessionKey)}/invoke`, {
-        method: "POST",
-        body: { force: true, fireNow: fireNow ?? false },
-      }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["brownnose"] }),
-  });
+/** The time, re-read every second while `active`: for a run's elapsed clock. */
+export function useNow(active: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active) return;
+    setNow(Date.now());
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [active]);
+  return now;
 }

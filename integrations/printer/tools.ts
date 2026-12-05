@@ -8,14 +8,22 @@ import {
 } from "../../src/imessage/participants.ts";
 import { sendMessage } from "../../src/imessage/send.ts";
 import type { ToolContext } from "../../src/mcp/context.ts";
-import { recordToolSend } from "../../src/mcp/tools/message.ts";
+import { recordToolSend, sendIntoSmsConversation } from "../../src/mcp/tools/message.ts";
 import type { ToolDef, ToolResult } from "../../src/mcp/tools/types.ts";
-import { chatIdFromKey, isGroupSession, normalizeHandle } from "../../src/sessions/key.ts";
+import {
+  chatIdFromKey,
+  isGroupSession,
+  isSmsSession,
+  normalizeHandle,
+} from "../../src/sessions/key.ts";
 import { shelveFile } from "../../src/shelf/shelf.ts";
+import { smsChatGuidFor } from "../../src/sms/session.ts";
+import { SmsStore } from "../../src/sms/store.ts";
 import { assertPathSafe } from "../../src/util/path-safety.ts";
 import { PLATES, isConfigured, printerConfig } from "./config.ts";
 import { PrinterAccess } from "./src/access.ts";
-import { findAskGuid, findDecision } from "./src/approval.ts";
+import { type Decision, findAskGuid, findDecision, isSmsChat, smsRecord } from "./src/approval.ts";
+import { approverIn, groupAsk, mayTakeJob } from "./src/ask.ts";
 import { colorName } from "./src/color.ts";
 import { CtrlSession } from "./src/ctrl.ts";
 import { describeJob, describePlan, describeStatus, describeWatch } from "./src/describe.ts";
@@ -49,7 +57,13 @@ import { copyIntoJobDir } from "./src/runtime.ts";
 import { droppedFilaments, settingRules } from "./src/setting-rules.ts";
 import { approverName, approvers, framesDir, pageUrl } from "./src/settings.ts";
 import { type SliceResult, readSidecar, referenceConfig, safeName, slice } from "./src/slicer.ts";
-import { type Job, PrinterStore, type WatchKind, type WorkFilament } from "./src/store.ts";
+import {
+  type Approval,
+  type Job,
+  PrinterStore,
+  type WatchKind,
+  type WorkFilament,
+} from "./src/store.ts";
 import { bedLabelFor, printablePlate, readSliced, slicedBedType, zipEntry } from "./src/threemf.ts";
 import { describeTrays } from "./src/watches.ts";
 import { allTrays, formatMinutes } from "./src/watches.ts";
@@ -335,6 +349,41 @@ export function printerTools(ctx: ToolContext): ToolDef[] {
       s.close();
     }
   };
+
+  /** The text-message line's own record, opened for one read. Null where the line is off. */
+  const withSms = <T>(f: (s: SmsStore | null) => T): T => {
+    if (!ctx.config.sms?.enabled) return f(null);
+    const s = new SmsStore(ctx.dataDir);
+    try {
+      return f(s);
+    } finally {
+      s.close();
+    }
+  };
+
+  /** What the assistant is called, so "yes <name>" reads as the plain yes it is. */
+  const names = ctx.config.identity?.names ?? [];
+
+  /** An ask's answer, read from the record of the chat it went to. */
+  const decisionOf = (ask: Approval, deciders: string[]): Decision | null =>
+    isSmsChat(ask.chatGuid)
+      ? withSms((s) =>
+          findDecision(ctx.chatDb, ask, deciders, { sms: s ? smsRecord(s) : null, names }),
+        )
+      : findDecision(ctx.chatDb, ask, deciders, { names });
+
+  /** The approver who is in this conversation (ask.ts), from each line's own record of it. */
+  const approverHere = (): string | null =>
+    approverIn(ctx.sessionKey, approverList, {
+      imessageGroup: (guid) => getGroupParticipants(ctx.chatDb, guid),
+      smsGroup: (id) => withSms((s) => s?.groupInfo(id)?.participants ?? []),
+    });
+
+  /** This conversation's chat: where a print made or brought here is said to live. */
+  const chatHere = (): string =>
+    isSmsSession(ctx.sessionKey)
+      ? smsChatGuidFor(chatIdFromKey(ctx.sessionKey))
+      : (latestMessageInGuids(ctx.chatDb, ctx.chatGuids)?.chatGuid ?? ctx.chatGuids[0] ?? "");
 
   const trayById = async (oneBased: number) => {
     const snap = await access().snapshot();
@@ -839,8 +888,7 @@ export function printerTools(ctx: ToolContext): ToolDef[] {
           if (!requester) return text("Say who the print is for (requester).", true);
           const filed = filedUnder(args.work_id);
           if ("error" in filed) return text(filed.error, true);
-          const origin =
-            latestMessageInGuids(ctx.chatDb, ctx.chatGuids)?.chatGuid ?? ctx.chatGuids[0] ?? "";
+          const origin = chatHere();
           const side = readSidecar(args.file);
           const job = withStore((s) => {
             const j = s.createJob({
@@ -977,7 +1025,7 @@ export function printerTools(ctx: ToolContext): ToolDef[] {
     },
     {
       name: "print_request_approval",
-      description: `Ask ${approver} to approve a print (or a cancel or resume). Nothing starts without their yes. It goes into this group if they are in it, otherwise to their DM, with the job's facts and the swaps it needs added after your words; the reply is read from Messages itself and you are woken when it comes. Needs the requester's design OK recorded first (print_job update design_ok). After the yes, if print_start's plate check is unsure, use action "plate" with your printer_camera frame_id to send them the photo and ask them to confirm the plate is clear; their yes counts as the plate check for 15 minutes. Someone ${approver} has let approve their own prints is asked in their own chat instead of ${approver}, in two steps: first action "filament" (they confirm the spools the print will use are the right ones and are loaded), then action "start"; print_job says when that applies.`,
+      description: `Ask ${approver} to approve a print (or a cancel or resume). Nothing starts without their yes. It goes into this group if they are in it (a Messages group or a group text), otherwise to their DM in Messages, with the job's facts and the swaps it needs added after your words; the reply is read from that conversation's own record, never from you, and you are woken when it comes. A print made in another conversation can be asked for from one ${approver} is in: asking brings the print here, asks made for it elsewhere stop counting, and from then on it is started here and its end is reported here. Needs the requester's design OK recorded first (print_job update design_ok). After the yes, if print_start's plate check is unsure, use action "plate" with your printer_camera frame_id to send them the photo and ask them to confirm the plate is clear; their yes counts as the plate check for 15 minutes. Someone ${approver} has let approve their own prints is asked in their own chat instead of ${approver}, in two steps: first action "filament" (they confirm the spools the print will use are the right ones and are loaded), then action "start"; print_job says when that applies.`,
       inputSchema: ApprovalInput,
       handler: async (args) => {
         if (!configured) return notReady();
@@ -986,10 +1034,29 @@ export function printerTools(ctx: ToolContext): ToolDef[] {
             "No approver is configured ([printer].approvers or [security].operator_handles).",
             true,
           );
-        const st = await access()
-          .snapshot()
-          .catch(() => null);
-        const job = args.job_id ? withStore((s) => s.job(args.job_id!)) : null;
+        // The printer is read once, by the first check that needs it: a
+        // refusal the store alone decides does not wait on the printer.
+        type Snapshot = Awaited<ReturnType<PrinterAccess["snapshot"]>>;
+        let snapshot: Promise<Snapshot | null> | null = null;
+        const readPrinter = (): Promise<Snapshot | null> => {
+          snapshot ??= access()
+            .snapshot()
+            .catch(() => null);
+          return snapshot;
+        };
+        const made = args.job_id ? withStore((s) => s.job(args.job_id!)) : null;
+        const present = approverHere();
+        // A print made elsewhere can be asked for here when an approver is in
+        // this conversation (ask.ts). From here on it is read as it will
+        // stand once the ask is out; it moves only when the ask has gone.
+        const taking =
+          !!made &&
+          made.originSession !== ctx.sessionKey &&
+          mayTakeJob({ action: args.action, jobStatus: made.status, approverHere: present });
+        const job =
+          made && taking
+            ? { ...made, originSession: ctx.sessionKey, originChat: chatHere() }
+            : made;
         // Someone the approver lets approve their own prints answers for a job of theirs.
         const self = args.action === "cancel" || args.action === "resume" ? null : selfOf(job);
         const deciders = self ? [...approverList, self] : approverList;
@@ -1004,7 +1071,7 @@ export function printerTools(ctx: ToolContext): ToolDef[] {
           if (job.originSession !== ctx.sessionKey)
             return text("Ask from the conversation the print belongs to.", true);
           const startAsk = withStore((s) => s.liveApproval(job.id, "start"));
-          const yes = startAsk ? findDecision(ctx.chatDb, startAsk, deciders) : null;
+          const yes = startAsk ? decisionOf(startAsk, deciders) : null;
           if (!startAsk || yes?.verdict !== "approve")
             return text(
               `${asked} has not said yes to this print yet; the plate check comes after that yes.`,
@@ -1032,6 +1099,7 @@ export function printerTools(ctx: ToolContext): ToolDef[] {
               `${approver} approves this print, and the filament is part of what they say yes to. The filament check is only for someone who approves their own prints.`,
               true,
             );
+          const st = await readPrinter();
           if (!st) return text("Cannot read the printer to see what is loaded.", true);
           plan = planFilaments(job.needs, allTrays(st.state), job.prefer);
           if (!plan.ok)
@@ -1049,7 +1117,12 @@ export function printerTools(ctx: ToolContext): ToolDef[] {
         } else if (args.action === "start") {
           if (!job) return text("Which job? Create one with print_job first.", true);
           if (job.originSession !== ctx.sessionKey)
-            return text("Ask from the conversation the print belongs to.", true);
+            return text(
+              present
+                ? `Job ${job.id} is ${job.status.replace("_", " ")}, so it cannot be brought into this conversation now.`
+                : `Ask from the conversation the print belongs to. ${approver} is not in this one, and a print can be asked for only where it was made or where ${approver} is.`,
+              true,
+            );
           if (job.workId === null)
             return text(
               "This print is not in the shared work log. File it with print_worklog submit (what it is, who it is for, the colors), then attach the job: print_job update with work_id.",
@@ -1062,6 +1135,7 @@ export function printerTools(ctx: ToolContext): ToolDef[] {
             );
           if (["printing", "starting", "finished", "failed", "cancelled"].includes(job.status))
             return text(`Job ${job.id} is ${job.status}.`, true);
+          const st = await readPrinter();
           if (!st) return text("Cannot read the printer to plan the filament.", true);
           plan = planFilaments(job.needs, allTrays(st.state), job.prefer);
           const uses = [
@@ -1085,9 +1159,7 @@ export function printerTools(ctx: ToolContext): ToolDef[] {
             const filament = filamentConfirmation({
               now: Date.now(),
               job,
-              filamentConfirm: ask
-                ? { approval: ask, decision: findDecision(ctx.chatDb, ask, deciders) }
-                : null,
+              filamentConfirm: ask ? { approval: ask, decision: decisionOf(ask, deciders) } : null,
               deciders,
               plan,
               // The daemon knows when the AMS last changed and checks that at the start.
@@ -1100,6 +1172,7 @@ export function printerTools(ctx: ToolContext): ToolDef[] {
               );
           }
         } else {
+          const st = await readPrinter();
           if (!st) return text("Cannot read the printer.", true);
           target = st.state.taskName;
           facts = `"${target}" is ${st.state.stateLabel}${st.state.percent !== null ? ` at ${st.state.percent}%` : ""}. Reply yes to ${args.action} it, or no.`;
@@ -1108,14 +1181,13 @@ export function printerTools(ctx: ToolContext): ToolDef[] {
         let chatGuid = "";
         let to = "";
         let isGroup = false;
-        const here = isGroupSession(ctx.sessionKey) ? chatIdFromKey(ctx.sessionKey) : "";
-        if (here) {
-          const members = getGroupParticipants(ctx.chatDb, here).map(normalizeHandle);
-          if (approverList.some((a) => members.includes(a))) {
-            chatGuid = here;
-            to = here;
-            isGroup = true;
-          }
+        // A group text is asked, and answered, on the text-message line.
+        const group = groupAsk(ctx.sessionKey, present);
+        const bySms = group?.bySms ?? false;
+        if (group) {
+          chatGuid = group.chatGuid;
+          to = group.to;
+          isGroup = true;
         }
         if (!to && self) {
           // Their own print: asked here, in their own chat.
@@ -1131,12 +1203,22 @@ export function printerTools(ctx: ToolContext): ToolDef[] {
             : dmChatGuid(ctx.chatDb, to);
         }
         const body = `${args.message.trim()}\n\n${facts}`;
+        const st = await readPrinter();
         const askedMs = Date.now();
-        const sent = await sendMessage({ to, isGroup, text: body, chatGuid, attachments });
+        const sent = bySms
+          ? await sendIntoSmsConversation(ctx, body, attachments[0])
+          : await sendMessage({ to, isGroup, text: body, chatGuid, attachments });
         if (!sent.ok) return text(`Could not send the ask: ${sent.error}`, true);
-        const ownChat = ctx.chatGuids.includes(chatGuid);
+        const ownChat = bySms || ctx.chatGuids.includes(chatGuid);
         if (ownChat) recordToolSend(ctx);
         const approval = withStore((s) => {
+          // The ask is out, in front of the approver: the print lives here now.
+          if (
+            job &&
+            taking &&
+            !s.moveJob(job.id, { session: ctx.sessionKey, chat: job.originChat })
+          )
+            return null;
           const a = s.createApproval({
             jobId: job?.id ?? null,
             action: args.action,
@@ -1164,8 +1246,14 @@ export function printerTools(ctx: ToolContext): ToolDef[] {
           );
           return a;
         });
-        // Find the ask in Messages so a tapback on it counts.
-        for (let i = 0; i < 6; i++) {
+        if (!approval)
+          return text(
+            `The ask went out, but job ${job?.id} changed while it did and could not be brought into this conversation. Read it again with print_job get before saying anything more about it.`,
+            true,
+          );
+        // Find the ask in Messages so a tapback on it counts. A group text has
+        // no tapbacks; a reaction there is tied to the ask by the words it quotes.
+        for (let i = 0; i < 6 && !bySms; i++) {
           await Bun.sleep(1000);
           const guid = findAskGuid(ctx.chatDb, chatGuid, askedMs, args.message);
           if (guid) {
@@ -1174,6 +1262,12 @@ export function printerTools(ctx: ToolContext): ToolDef[] {
           }
         }
         const where = isGroup ? "in this group" : ownChat ? "here" : `in ${approver}'s DM`;
+        const moved = taking
+          ? ` Job ${job?.id} was made in another conversation and is with this one now: start it here after the yes, and its end is reported here. An ask made for it elsewhere no longer counts.`
+          : "";
+        const byText = bySms
+          ? " Over text a yes in words is what counts; a reaction counts only as a like on the ask itself."
+          : "";
         if (args.action === "plate")
           return text(
             `Sent ${asked} the photo ${where}. Do not repeat it.${ownChat ? " It is already in this chat." : ""} When they say it is clear you will be woken; then call print_start with job_id ${job?.id} and frame_id ${frameMs}. Their yes stands for 15 minutes.`,
@@ -1187,7 +1281,7 @@ export function printerTools(ctx: ToolContext): ToolDef[] {
             `Asked ${asked} ${where} for the go-ahead; they approve their own prints. Do not repeat the ask; it is already in this chat. After their yes: printer_camera, look at the plate yourself, then print_start.`,
           );
         return text(
-          `Asked ${where}. Do not repeat the ask.${ownChat ? " It is already in this chat, so do not send it again in your reply." : ` Tell ${job?.requester || "them"} you have asked ${approver} if useful.`} You will be woken when ${approver} answers${plan && !plan.ok ? "; meanwhile a filament wake-up (printer_watch kind filament) will tell you when the swap is done" : ""}.`,
+          `Asked ${where}. Do not repeat the ask.${ownChat ? " It is already in this chat, so do not send it again in your reply." : ` Tell ${job?.requester || "them"} you have asked ${approver} if useful.`} You will be woken when ${approver} answers${plan && !plan.ok ? "; meanwhile a filament wake-up (printer_watch kind filament) will tell you when the swap is done" : ""}.${moved}${byText}`,
         );
       },
     },

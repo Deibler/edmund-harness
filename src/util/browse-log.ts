@@ -17,6 +17,23 @@ export type BrowseEvent = { kind: "fetch" | "search" | "browser" | "shell"; targ
 
 const SECRET_PARAM = /(key|token|secret|sig|signature|auth|password|passwd|code|session)/i;
 
+/**
+ * Whether an address holds what looks like a credential: a secret-looking
+ * query parameter, or a user and password. Such an address is not handed to
+ * a third party to look up.
+ */
+export function carriesSecret(raw: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (url.username || url.password) return true;
+  for (const name of url.searchParams.keys()) if (SECRET_PARAM.test(name)) return true;
+  return false;
+}
+
 /** A URL fit for a log: origin, path, and the query with secret-looking values hidden. */
 export function loggableUrl(raw: string): string | null {
   let url: URL;

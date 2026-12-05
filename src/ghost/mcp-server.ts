@@ -17,7 +17,13 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { protectStdout } from "../util/stdio-safety.ts";
-import { type TimeGuard, parseEasternWallClock, validateFireTime } from "./mcp-server-validate.ts";
+import {
+  type TimeGuard,
+  forcedRefusal,
+  parseEasternWallClock,
+  parseForcedMode,
+  validateFireTime,
+} from "./mcp-server-validate.ts";
 
 const DECISION_PATH = process.env.GHOST_DECISION_PATH;
 
@@ -36,6 +42,9 @@ const TIME_GUARD: TimeGuard = (() => {
     return null;
   }
 })();
+
+/** Set by think.ts on a tick the operator asked for (see forcedRefusal). */
+const FORCED = parseForcedMode(process.env.GHOST_FORCED);
 
 const server = new McpServer({ name: "ghost", version: "1.0.0" });
 
@@ -100,6 +109,10 @@ server.tool(
         isError: true,
       };
     }
+    const refusal = forcedRefusal(FORCED, args.act);
+    if (refusal) {
+      return { content: [{ type: "text" as const, text: refusal }], isError: true };
+    }
     if (args.act && (!args.brief || args.brief.trim().length === 0)) {
       return {
         content: [
@@ -111,8 +124,11 @@ server.tool(
         isError: true,
       };
     }
-    let fireAtMs = args.fire_at_ms;
-    if (args.act && args.fire_at_local) {
+    // Sent as soon as the brief is ready: the harness sets the time, so a
+    // time the model gave anyway is dropped here instead of failing the call.
+    const sendsNow = FORCED === "asap";
+    let fireAtMs = sendsNow ? undefined : args.fire_at_ms;
+    if (args.act && args.fire_at_local && !sendsNow) {
       const parsed = parseEasternWallClock(args.fire_at_local);
       if (parsed === null) {
         return {
@@ -128,7 +144,12 @@ server.tool(
       fireAtMs = parsed;
     }
     if (args.act) {
-      const timeErr = validateFireTime(fireAtMs, args.expires_at_ms, Date.now(), TIME_GUARD);
+      const timeErr = validateFireTime(
+        fireAtMs,
+        sendsNow ? undefined : args.expires_at_ms,
+        Date.now(),
+        TIME_GUARD,
+      );
       if (timeErr) {
         return { content: [{ type: "text" as const, text: timeErr }], isError: true };
       }
@@ -141,7 +162,7 @@ server.tool(
       fireAtMs,
       brief: args.brief,
       tags: args.tags,
-      expiresAtMs: args.expires_at_ms,
+      expiresAtMs: sendsNow ? undefined : args.expires_at_ms,
       confidence: args.confidence,
       contextFiles: args.context_files,
     };

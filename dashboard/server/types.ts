@@ -378,3 +378,270 @@ export type UnsavedPersonDto = {
   seenIn: string[];
   lastSeenMs: number | null;
 };
+
+// ── brown nose (routes/brownnose.ts) ────────────────────────────────
+
+/** How a delivered proactive message was received (src/ghost/prefs.ts). */
+type BnOutcome = "engaged" | "reacted" | "ignored" | "pushed_back" | "vetoed" | "error";
+
+/** What became of a fire: the message went out, the main model stayed
+ *  quiet, the run or the send failed, it is being written right now, or it
+ *  was cut off before it finished. */
+export type BnFireResult = "sent" | "kept_quiet" | "failed" | "writing" | "interrupted";
+
+export type BnStatusCode =
+  | "global_off"
+  | "not_enrolled"
+  | "off"
+  | "no_hours"
+  | "queued"
+  | "waiting_reply"
+  | "snoozed"
+  | "resting"
+  | "weekly_cap"
+  | "outside_hours"
+  | "ready";
+
+/** The one thing most in the way of the ghost messaging a chat on its own. */
+export type BnStatus = {
+  code: BnStatusCode;
+  /** A few words for a table cell. */
+  label: string;
+  /** One or two sentences on what that means. */
+  detail: string;
+  /** When this ends, where that is known. */
+  untilMs: number | null;
+};
+
+export type BnHours = Array<{ dow: string; start: string; end: string }>;
+
+export type BnQueuedDto = {
+  jobId: string;
+  sessionKey: string;
+  label: string;
+  nextFireMs: number;
+  createdAt: number;
+  brief: string;
+  tags: string[];
+  expiresAtMs: number | null;
+  confidence: "low" | "medium" | "high" | null;
+  /** The operator asked for this one: it is sent whatever pacing says. */
+  forced: boolean;
+  nudge: string | null;
+};
+
+export type BnFireDto = {
+  id: number;
+  sessionKey: string;
+  label: string;
+  firedAtMs: number;
+  brief: string;
+  tags: string[];
+  result: BnFireResult;
+  outcome: BnOutcome | null;
+  reactionGlyph: string | null;
+  forced: boolean;
+  nudge: string | null;
+  /** What the chat itself shows of it: what Edmund wrote first after the
+   *  fire. Null when the chat was not looked at for this row. */
+  sent: Array<{ atMs: number; text: string }> | null;
+};
+
+/** A line of a chat's decision log: the ghost chose to act, said no, the
+ *  cheap first pass said no, a pacing rule held it before any model ran, the
+ *  run failed, or the harness noted that a decision did not become a message. */
+export type BnDecisionKind = "act" | "ghost_no" | "prescreen_no" | "rule" | "error" | "note";
+
+export type BnDecisionDto = {
+  tickAtMs: number;
+  kind: BnDecisionKind;
+  reason: string | null;
+  brief: string | null;
+  tags: string[];
+  fireAtMs: number | null;
+  expiresAtMs: number | null;
+  confidence: string | null;
+  contextFiles: string[];
+  snoozeUntilMs: number | null;
+  /** What woke the look: settled, sweep, quiet_4h, quiet_24h, window_start, operator. */
+  trigger: string | null;
+  forced: boolean;
+  nudge: string | null;
+  /** A forced look whose ghost wrote no brief: what it said instead. */
+  ghostLeftNoBrief: string | null;
+  elapsedMs: number | null;
+  costUsd: number | null;
+  model: string | null;
+};
+
+/** Where a run the operator started stands. Everything from `queued` on is
+ *  read from the queue and the fire record, not remembered by the page. */
+export type BnRunStage =
+  | "thinking"
+  | "blocked"
+  | "said_no"
+  | "failed"
+  | "queue_failed"
+  | "queued"
+  | "writing"
+  | "sent"
+  | "kept_quiet"
+  | "send_failed"
+  | "not_sent"
+  | "cancelled";
+
+export type BnRunDto = {
+  id: string;
+  sessionKey: string;
+  label: string;
+  /** force: it will act. ask: the ghost decides, as on any look. */
+  mode: "force" | "ask";
+  nudge: string | null;
+  /** now: sent as soon as the brief is ready. ghost: at the moment the ghost picks. */
+  when: "now" | "ghost";
+  startedAtMs: number;
+  /** When the ghost's part ended. */
+  decidedAtMs: number | null;
+  stage: BnRunStage;
+  /** True while something is still going to happen without the operator. */
+  live: boolean;
+  /** One sentence on where it stands. */
+  headline: string;
+  /** The reason, where the headline needs one. */
+  detail: string | null;
+  decision: BnDecisionDto | null;
+  jobId: string | null;
+  fireAtMs: number | null;
+  fire: BnFireDto | null;
+  /** How many queued messages this one took the place of. */
+  replaced: number;
+};
+
+/** One thing a forced brownnose runs into on a chat, said before it is asked for. */
+export type BnCheck = {
+  rule: string;
+  /** blocks: it cannot be forced until this changes. waits: it goes out
+   *  later. overridden: a pacing rule this ask skips. replaces: it takes the
+   *  place of what is queued. */
+  effect: "blocks" | "waits" | "overridden" | "replaces";
+  text: string;
+};
+
+/** The last 7 days, every chat. */
+export type BnWeek = {
+  /** Times a model looked at a chat. */
+  looks: number;
+  screenedOut: number;
+  ghostNo: number;
+  /** Held by a pacing rule before any model ran (not counted in looks). */
+  ruleHeld: number;
+  errors: number;
+  decidedToAct: number;
+  /** Of decidedToAct: asked for by the operator. */
+  forced: number;
+  /** Decisions to act that were never sent (could not be queued, or dropped at send time). */
+  notSent: number;
+  sent: number;
+  keptQuiet: number;
+  failed: number;
+  replied: number;
+  reacted: number;
+  ignored: number;
+  pushedBack: number;
+  awaiting: number;
+};
+
+export type BnRowDto = {
+  sessionKey: string;
+  label: string;
+  isGroup: boolean;
+  channel: "imessage" | "sms" | "other";
+  members: string[];
+  lastInboundMs: number | null;
+  enrolled: boolean;
+  enabled: boolean;
+  status: BnStatus;
+  weeklyUsed: number;
+  weeklyCap: number | null;
+  activeHours: BnHours;
+  lastFire: {
+    firedAtMs: number;
+    result: BnFireResult;
+    outcome: BnOutcome | null;
+    reactionGlyph: string | null;
+    forced: boolean;
+  } | null;
+  /** The ghost's last look at this chat (notes left out). */
+  lastLook: { tickAtMs: number; kind: BnDecisionKind; reason: string | null } | null;
+  /** A run the operator started that is still going. */
+  running: boolean;
+};
+
+export type BnGlobals = {
+  enabled: boolean;
+  intensity: number;
+  cooldownHours: number;
+  weeklyCap: number;
+  sweepMin: number;
+  sweepMax: number;
+  maxTicksPerDay: number;
+  prescreen: boolean;
+  ghostModel: string;
+};
+
+export type BnOverview = {
+  globals: BnGlobals;
+  week: BnWeek;
+  counts: { chats: number; enrolled: number; on: number };
+  runs: BnRunDto[];
+  queued: BnQueuedDto[];
+  recentFires: BnFireDto[];
+  sessions: BnRowDto[];
+};
+
+export type BnDetail = {
+  sessionKey: string;
+  label: string;
+  isGroup: boolean;
+  channel: "imessage" | "sms" | "other";
+  handle: string;
+  members: string[];
+  lastInboundMs: number | null;
+  lastOutboundMs: number | null;
+  prefs: {
+    enabled: boolean;
+    disabledReason: string | null;
+    disabledAtMs: number | null;
+    weeklyCap: number;
+    cooldownMultiplier: number;
+    timezone: string;
+    activeHours: BnHours;
+    focusSuggestions: Array<{ topic: string; usageCount: number; expiresAtMs: number | null }>;
+    snoozeUntilMs: number | null;
+    snoozeActive: boolean;
+    /** What the person wrote on their own settings page. */
+    userNote: string | null;
+  } | null;
+  status: BnStatus;
+  /** What forcing would run into right now (services/brownnose.ts forceChecks). */
+  checks: BnCheck[];
+  weeklyUsed: number;
+  weeklyCap: number | null;
+  /** Counts over the decisions returned below. */
+  stats: {
+    looks: number;
+    acts: number;
+    ghostNos: number;
+    screenedOut: number;
+    ruleHeld: number;
+    errors: number;
+  };
+  runs: BnRunDto[];
+  queued: BnQueuedDto[];
+  fires: BnFireDto[];
+  decisions: BnDecisionDto[];
+  workspace: {
+    currentNotes: string | null;
+    files: Array<{ path: string; rel: string; sizeBytes: number; modifiedAtMs: number }>;
+  };
+};

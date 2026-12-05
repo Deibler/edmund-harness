@@ -18,7 +18,7 @@ import { extractAppleTranscript } from "../imessage/apple-transcript.ts";
 import type { ChatDb } from "../imessage/db.ts";
 import { decodeMessageText } from "../imessage/decode.ts";
 import { dmChatGuid } from "../imessage/participants.ts";
-import { lessonForRecall } from "../persona/domains.ts";
+import { lessonCards } from "../persona/domains.ts";
 import { DEPENDENCY_DIRS, underDependencyDir } from "../persona/sandbox.ts";
 import { log } from "../util/log.ts";
 import {
@@ -71,6 +71,16 @@ function newestContentDateMs(text: string): number | null {
   const ms = Date.parse(`${max}T12:00:00`);
   return Number.isNaN(ms) ? null : ms;
 }
+
+/** Noon on a lesson's Recorded date, the same convention as a dated bullet. */
+function recordedMs(day: string | null): number | null {
+  if (!day) return null;
+  const ms = Date.parse(`${day}T12:00:00`);
+  return Number.isNaN(ms) ? null : ms;
+}
+
+/** Set once every domain file has been indexed as one row for each lesson. */
+const LESSON_ROWS_MARK = "self.domains.lesson_rows";
 
 /** `- **Chat GUID:** any;+;8262…` line every group-file scaffold carries —
  *  the same value inbound messages and auto-recall scope by. */
@@ -595,10 +605,10 @@ export class Indexer {
   private async indexSelfFiles(): Promise<number> {
     if (!this.selfFilesDir || !existsSync(this.selfFilesDir)) return 0;
     const watermark = this.store.getWatermark("self.mtime");
-    // Domain files are indexed through lessonForRecall (no source names).
-    // Rows written before that carry the names, so re-index every domain file
-    // once, keyed by this marker.
-    const domainsRedacted = this.store.getWatermark("self.domains.sources_stripped") >= 1;
+    // A domain file is indexed as one row for each lesson (lessonCards), with
+    // no source names. Rows written before that are chunks that cut a lesson
+    // in two, so every domain file is indexed once more, keyed by this marker.
+    const lessonsRowed = this.store.getWatermark(LESSON_ROWS_MARK) >= 1;
     // SOUL.md and its archive, plus persona/domains/*.md — what Edmund knows
     // about SUBJECTS rather than people. Both are global for the same reason:
     // they are true in every conversation, not one of them.
@@ -606,10 +616,10 @@ export class Indexer {
       ...listProfileDir(this.selfFilesDir).filter((f) => /(^|\/)SOUL\.md$/.test(f.name)),
       ...listProfileDir(join(this.selfFilesDir, "domains"))
         .map((f) => ({ ...f, name: `domains/${f.name}` }))
-        .filter((f) => !domainsRedacted || f.mtime > watermark),
+        .filter((f) => !lessonsRowed || f.mtime > watermark),
     ].filter((f) => f.name.startsWith("domains/") || f.mtime > watermark);
     if (files.length === 0) {
-      if (!domainsRedacted) this.store.setWatermark("self.domains.sources_stripped", 1);
+      if (!lessonsRowed) this.store.setWatermark(LESSON_ROWS_MARK, 1);
       return 0;
     }
 
@@ -617,8 +627,14 @@ export class Indexer {
     let maxMtime = watermark;
     for (const f of files) {
       const raw = readFileSync(f.path, "utf8");
-      const body = f.name.startsWith("domains/") ? lessonForRecall(raw) : raw;
-      const chunks = chunkMarkdownDoc(docTitle(body, f.name), body);
+      // A lesson is dated by when it was recorded. Its row used to carry the
+      // file's own date, so a lesson from September read as last week's.
+      const lessons = f.name.startsWith("domains/") ? lessonCards(raw) : null;
+      const chunks: DocChunk[] = lessons
+        ? lessons.map((l, seq) => ({ seq, text: l.text }))
+        : chunkMarkdownDoc(docTitle(raw, f.name), raw);
+      const contentMs = (c: DocChunk): number | null =>
+        lessons ? recordedMs(lessons[c.seq]?.recorded ?? null) : newestContentDateMs(c.text);
       const refPrefix = `self:${f.name}#`;
       try {
         indexed += await this.writeDocChunks(chunks, refPrefix, (c, vec, model) => ({
@@ -626,13 +642,19 @@ export class Indexer {
           kind: "self-file" as const,
           chatGuid: null,
           sender: null,
-          ts: Math.round(newestContentDateMs(c.text) ?? f.mtime),
+          ts: Math.round(contentMs(c) ?? f.mtime),
           text: c.text,
           vec,
           model,
         }));
+        // A range on the primary key. `refsWithPrefix` scans every ref in the
+        // index: 27 ms a file on 1.65 million rows (2026-12-04), on the
+        // daemon's thread, and re-indexing the lessons is 224 files at once.
         const live = new Set(chunks.map((c) => `${refPrefix}${c.seq}`));
-        const stale = this.store.refsWithPrefix(`self:${f.name}`).filter((r) => !live.has(r));
+        const stale = this.store
+          .rowsWithPrefix(refPrefix)
+          .map((r) => r.ref)
+          .filter((r) => !live.has(r));
         this.store.deleteRefs(stale);
         maxMtime = Math.max(maxMtime, f.mtime);
       } catch (e) {
@@ -642,7 +664,7 @@ export class Indexer {
       }
     }
     this.store.setWatermark("self.mtime", maxMtime);
-    if (!domainsRedacted) this.store.setWatermark("self.domains.sources_stripped", 1);
+    if (!lessonsRowed) this.store.setWatermark(LESSON_ROWS_MARK, 1);
     return indexed;
   }
 

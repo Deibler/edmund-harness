@@ -1,4 +1,5 @@
 import type { ChatDb } from "../imessage/db.ts";
+import { type HistoryLine, getRecentMessages, resolveBeforeRowId } from "../imessage/history.ts";
 import type { ContactBook } from "../sessions/contacts.ts";
 import { type SessionKey, chatIdFromKey, isSmsSession } from "../sessions/key.ts";
 import { chatGuidsForSession } from "../sessions/session-scope.ts";
@@ -63,6 +64,29 @@ export function withLandingEvidence(
   });
 }
 
+/**
+ * The newest fires that reached this chat, labels checked against what the
+ * chat shows. The queue's 48h spacing runs on these: counted from a fire the
+ * main model vetoed, a chat was held two days for a message nobody got.
+ */
+export function contactFires(
+  prefs: FireReopener & { recentFires: (key: SessionKey, limit: number) => FireRecord[] },
+  sessionKey: SessionKey,
+  deps: LandingDeps,
+  limit: number,
+  nowMs = Date.now(),
+): FireRecord[] {
+  return withLandingEvidence(
+    prefs.recentFires(sessionKey, limit + 10),
+    sessionKey,
+    deps,
+    nowMs,
+    prefs,
+  )
+    .filter((f) => isContact(f, nowMs))
+    .slice(0, limit);
+}
+
 /** A contact book that knows no one: each handle stands for itself. */
 export const SELF_ONLY_CONTACTS = {
   allKnownHandles: () => [],
@@ -115,4 +139,49 @@ export function landingIn(
   } catch {
     return "unknown";
   }
+}
+
+/**
+ * What the chat shows of a fire: the messages Edmund wrote in [fromMs, toMs]
+ * before anyone else did, oldest first. This is the fire's own message as
+ * the system of record has it (chat.db, or the text-message line's store),
+ * whatever the send path reported, and it includes one sent through a tool
+ * mid-turn. Empty when nothing was written first, and when the chat cannot
+ * be read.
+ */
+export function unpromptedMessages(
+  sessionKey: SessionKey,
+  deps: LandingDeps,
+  fromMs: number,
+  toMs: number,
+  limit = 6,
+): Array<{ atMs: number; text: string }> {
+  let lines: HistoryLine[];
+  try {
+    if (isSmsSession(sessionKey)) {
+      if (!deps.sms) return [];
+      lines = deps.sms.history(chatIdFromKey(sessionKey), 500);
+    } else {
+      const guids = chatGuidsForSession(
+        sessionKey,
+        deps.chatDb,
+        deps.contacts ?? SELF_ONLY_CONTACTS,
+      );
+      lines = guids.flatMap((g) =>
+        getRecentMessages(deps.chatDb, g, resolveBeforeRowId(deps.chatDb, g, toMs + 1), 40),
+      );
+    }
+  } catch {
+    return [];
+  }
+  const inWindow = lines
+    .filter((l) => !l.isTapback && l.timestampMs >= fromMs && l.timestampMs <= toMs)
+    .sort((a, b) => a.timestampMs - b.timestampMs);
+  const out: Array<{ atMs: number; text: string }> = [];
+  for (const l of inWindow) {
+    if (!l.fromMe) break;
+    out.push({ atMs: l.timestampMs, text: l.text });
+    if (out.length >= limit) break;
+  }
+  return out;
 }

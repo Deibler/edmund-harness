@@ -76,10 +76,46 @@ link to top up. See [generation-credits.md](generation-credits.md).
 
 ## Web
 
-`web_search` (Brave), `web_fetch` (with an SSRF guard that refuses private
-addresses), `check_bg_job`, `list_bg_jobs` for long running fetches. A page
-that turns a plain fetch away is retried once in headless Chrome; if that is
-refused too, the result says plainly that the page was not read.
+One tool searches and one reads: `web_search` (Brave) and `web_fetch` (with an
+SSRF guard that refuses private addresses on every hop). `check_bg_job` and
+`list_bg_jobs` are for long running fetches.
+
+`web_fetch` reads HTML, plain text, JSON and PDFs (through `pdftotext`). When
+a site turns a plain request away (a bot wall, a status that refuses clients,
+a timeout, a page with almost no text on it) it asks other readers in order
+and takes the first that returns the page and not a wall:
+
+1. the rendering service, when `[cloudflare]` has credentials: about 2 s a
+   page;
+2. Safari's engine on this Mac (`src/web/native/page-reader.swift`, compiled
+   on first use): WebKit with nothing on screen, an in-memory data store so
+   no login of Safari's is sent and nothing is kept, no sound, and every
+   load to this machine or the local network refused. It asks plainly, and
+   under Safari's name if that meets a wall;
+3. the newest stored copy in the Wayback Machine, whose date is said at the
+   top of the result, because a price or a schedule may have changed since.
+
+Where the engine cannot be built (not a Mac, no Swift compiler) headless
+Chrome stands in for it: last when there is a rendering service, first when
+there is not. A stored copy older
+than 30 days is held back while a live reader after it is tried. An address
+that carries what looks like a credential is never handed to the archive. No
+reader solves a challenge: when every one is refused, the result says
+plainly that the page was not read, and what each attempt met. A page that
+is gone (404, 410) is reported gone and no reader is asked.
+
+Safari itself is not driven, on purpose: it carries whatever it is signed in
+to, and the on-screen tools need the screen, which belongs to whoever is at
+the Mac.
+
+Each page read another way leaves a `web_fetch read another way` line in the
+`tool` log with the reader's name; count those against `✗ web_fetch` to see
+what the readers are worth. Measured on the 50 pages that had walled a plain
+fetch in the ten days to 2026-12-05: alone, Safari's engine opened 45, the
+renderer 33, the archive 30 and headless Chrome 23; in the order above, 47 to
+49 were read from run to run, in a median of about 3 s. A few sites (a big
+shop's search, one local news site) let the engine in at one hour and not at
+the next.
 
 ## The 3D printer (integrations/printer)
 

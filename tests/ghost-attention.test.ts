@@ -318,7 +318,9 @@ describe("the shared prompt and the full tick's tail", () => {
       src.indexOf("async function runPreScreen"),
       src.indexOf("export async function runGhostTick"),
     );
-    const tick = src.slice(src.indexOf("res = await runModelOneShot("));
+    const tickAt = src.indexOf("res = await runOneShot(");
+    expect(tickAt).toBeGreaterThan(-1);
+    const tick = src.slice(tickAt);
     expect(tick.slice(0, 600)).toMatch(/"--tools",\s*GHOST_TOOLS,/);
     expect(tick.slice(0, 900)).toContain("input: tickInput,");
     const preArgs = pre.slice(pre.indexOf("args: ["), pre.indexOf("input: promptInput"));

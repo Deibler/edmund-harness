@@ -319,6 +319,28 @@ async function deliverSmsMedia(
 }
 
 /**
+ * Say something in the CURRENT conversation when it is on the text-message
+ * line, for a tool outside this file that has to ask its question where the
+ * conversation is (the printer's approval ask). One text, or one file with
+ * the text as its caption. Cleaned the way `send_message` cleans its own.
+ */
+export async function sendIntoSmsConversation(
+  ctx: ToolContext,
+  text: string,
+  attachment?: string,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (!isSmsSession(ctx.sessionKey))
+    return { ok: false, error: `${ctx.sessionKey} is not on the text-message line` };
+  if (attachment) {
+    const sent = await deliverSmsMedia(ctx, attachment, text);
+    return sent.ok ? { ok: true } : sent;
+  }
+  const cleaned = markdownToPlaintext(sanitizeOutbound(text)).trim();
+  if (!cleaned) return { ok: false, error: "empty after sanitize" };
+  return deliverSms(ctx, cleaned);
+}
+
+/**
  * Post-send bookkeeping for tool-driven sends into the CURRENT chat. The
  * daemon's session store only learned about outbounds at end-of-turn
  * (sendDeliver / the tool-only branch in channels/turn.ts), so a turn that

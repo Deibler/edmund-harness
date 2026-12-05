@@ -14,12 +14,13 @@ import { fileURLToPath } from "node:url";
 import type { Config } from "../../../src/config/config.ts";
 import { ChatDb } from "../../../src/imessage/db.ts";
 import { isDmSession } from "../../../src/sessions/key.ts";
+import { SmsStore } from "../../../src/sms/store.ts";
 import { withAccessLog } from "../../../src/util/access-log.ts";
 import { atomicWriteFileSync } from "../../../src/util/atomic-write.ts";
 import { log } from "../../../src/util/log.ts";
 import { registerMount, unregisterMount } from "../../../src/web/mounts.ts";
 import { type PrinterConfig, isConfigured } from "../config.ts";
-import { type Decision, findDecision } from "./approval.ts";
+import { type Decision, type SmsRecord, findDecision, isSmsChat, smsRecord } from "./approval.ts";
 import { CameraHostProcess, writeLiveTokens } from "./camera-server.ts";
 import { colorName } from "./color.ts";
 import { BambuConnect, sameFilament, slotName } from "./connect.ts";
@@ -107,6 +108,8 @@ export class PrinterRuntime {
   readonly camera: CameraHostProcess;
   readonly connect: BambuConnect;
   private chatDb: ChatDb;
+  /** The text-message line's record, opened the first time an ask was made there. */
+  private sms: SmsStore | null = null;
   private errorDb: ErrorDb;
   private server: ReturnType<typeof Bun.serve> | null = null;
   private secret = randomBytes(24).toString("hex");
@@ -227,6 +230,8 @@ export class PrinterRuntime {
     } catch {}
     this.store.close();
     this.chatDb.close();
+    this.sms?.close();
+    this.sms = null;
   }
 
   private async refreshErrors() {
@@ -924,13 +929,27 @@ export class PrinterRuntime {
     return self && !base.includes(self) ? [...base, self] : base;
   }
 
-  private decisionFor(approvalId: number): Decision | null {
-    const a = this.store.approval(approvalId);
-    if (!a) return null;
-    return findDecision(this.chatDb, a, this.deciders(a));
+  /** The record of a group text an ask went to. Null for Messages, and where the line is off. */
+  private textLine(a: Approval): SmsRecord | null {
+    if (!isSmsChat(a.chatGuid) || !this.config.sms?.enabled) return null;
+    this.sms ??= new SmsStore(this.dataDir);
+    return smsRecord(this.sms);
   }
 
-  /** Read chat.db for answers to open asks; record them and tell the conversation that asked. */
+  /** An ask's answer, read from the record of the chat it went to. */
+  private decide(a: Approval): Decision | null {
+    return findDecision(this.chatDb, a, this.deciders(a), {
+      sms: this.textLine(a),
+      names: this.config.identity?.names ?? [],
+    });
+  }
+
+  private decisionFor(approvalId: number): Decision | null {
+    const a = this.store.approval(approvalId);
+    return a ? this.decide(a) : null;
+  }
+
+  /** Read each open ask's chat for its answer; record it and tell the conversation that asked. */
   checkApprovals(): void {
     let pending: ReturnType<PrinterStore["pendingApprovals"]>;
     try {
@@ -945,7 +964,7 @@ export class PrinterRuntime {
       }
       let d: Decision | null;
       try {
-        d = findDecision(this.chatDb, a, this.deciders(a));
+        d = this.decide(a);
       } catch (e) {
         log.warn("printer", "approval check failed", { err: (e as Error).message });
         continue;

@@ -21,6 +21,7 @@ import {
   execCfSnapshot,
   makeCfClient,
 } from "./cf-execute.ts";
+import { pageReaders } from "./page-readers.ts";
 
 /**
  * Generic registry of tools that can run in the background.
@@ -311,13 +312,14 @@ async function execWebFetch(
   args: Record<string, unknown>,
   ctx: BgToolContext,
 ): Promise<BgToolResult> {
-  const { webFetch } = await import("../web/fetch.ts");
+  const { webFetch, pageHeader } = await import("../web/fetch.ts");
   const url = args.url as string;
   const result = await webFetch(url, {
     mode: (args.mode as "markdown" | "text" | undefined) ?? "markdown",
     maxChars: args.max_chars as number | undefined,
+    readers: pageReaders(ctx.config),
   });
-  const header = result.title ? `# ${result.title}\n${result.url}\n\n` : `${result.url}\n\n`;
+  const header = pageHeader(result);
   const truncatedNote = result.truncated ? "\n\n[Content truncated]" : "";
   // Save to sandbox for reference
   const slug = new URL(url).hostname.replace(/[^a-z0-9]+/gi, "-").toLowerCase();

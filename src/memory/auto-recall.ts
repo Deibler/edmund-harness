@@ -573,10 +573,59 @@ function formatLine(h: SearchHit, speakerLabel?: (sender: string) => string): st
   // though it were live.
   const age = humanAge(h.ts);
   const body = h.ref.startsWith("msg:") ? h.text.replace(MESSAGE_ROW_HEADER, "") : h.text;
-  const preview = body.length > 200 ? `${body.slice(0, 200)}…` : body;
+  const preview = isLessonRef(h.ref)
+    ? wholeLesson(body)
+    : (body.length > 200 ? `${body.slice(0, 200)}…` : body).replace(/\n+/g, " ");
   // Show the raw cosine score so the model can judge match quality
   // without recency confusing it.
-  return `  ${when} (${age}) ${who} (${h.score.toFixed(2)}): ${preview.replace(/\n+/g, " ")}`;
+  return `  ${when} (${age}) ${who} (${h.score.toFixed(2)}): ${preview}`;
+}
+
+/** A row that is one lesson from a subject file (`persona/domains/`). */
+function isLessonRef(ref: string): boolean {
+  return ref.startsWith("self:domains/");
+}
+
+/**
+ * Nine lessons in ten fit in this many characters whole (the 90th percentile
+ * of 410 was 1,632 on 2026-12-04). At most two are shown a turn.
+ */
+const LESSON_LINE_CHARS = 1_600;
+
+/**
+ * A lesson on one line, whole. A past message is a pointer the model can
+ * follow with `search_history`; a lesson is the whole of what there is, and
+ * its first 200 characters are its title. One that is too long for the line
+ * stops at the end of a sentence, so what is shown is never half a claim.
+ */
+function wholeLesson(card: string): string {
+  const line = card
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .join(" | ");
+  if (line.length <= LESSON_LINE_CHARS) return line;
+  const cut = line.slice(0, LESSON_LINE_CHARS);
+  const stop = cut.lastIndexOf(". ");
+  return `${stop > LESSON_LINE_CHARS / 2 ? cut.slice(0, stop + 1) : cut}…`;
+}
+
+/**
+ * What is recorded about each lesson a turn was shown: which one, how close
+ * a match, and its first line (the subject, the verdict and the title).
+ *
+ * Nothing recorded this until 2026-12-04, and the saved conversations held
+ * 130 of the 410 lesson writes, so whether Edmund had a lesson in front of
+ * him when he learned the same thing again could not be answered.
+ */
+export function lessonsShown(hits: SearchHit[]): { ref: string; score: number; lesson: string }[] {
+  return hits
+    .filter((h) => isLessonRef(h.ref))
+    .map((h) => ({
+      ref: h.ref.replace(/^self:domains\//, ""),
+      score: Number(h.score.toFixed(2)),
+      lesson: h.text.split("\n", 1)[0]!.slice(0, 160),
+    }));
 }
 
 function isoDay(ms: number): string {

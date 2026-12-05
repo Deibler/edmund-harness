@@ -714,6 +714,33 @@ export class PrinterStore {
     return r.changes === 1;
   }
 
+  /**
+   * Hand a print that has not started to another conversation: that one
+   * starts it and hears how it ends from now on. A yes is to the
+   * conversation that asked, so asks made for it elsewhere stop counting and
+   * the print waits for a new one. True when it moved.
+   */
+  moveJob(id: number, to: { session: string; chat: string }): boolean {
+    const job = this.job(id);
+    if (!job || job.originSession === to.session) return false;
+    if (!["draft", "awaiting_approval", "approved", "declined"].includes(job.status)) return false;
+    this.db.transaction(() => {
+      this.db
+        .query(
+          "UPDATE jobs SET origin_session = ?, origin_chat = ?, status = 'draft', updated_ms = ? WHERE id = ?",
+        )
+        .run(to.session, to.chat, Date.now(), id);
+      this.db
+        .query(
+          `UPDATE approvals SET status = 'expired' WHERE job_id = ? AND session_key != ?
+             AND status IN ('pending','approved') AND action IN ('start','plate','filament')`,
+        )
+        .run(id, to.session);
+      this.log("job_moved", `from ${job.originSession} to ${to.session}`, id);
+    })();
+    return true;
+  }
+
   /* ── approvals ───────────────────────────────────────────────────────── */
 
   createApproval(a: {

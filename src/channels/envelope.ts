@@ -518,6 +518,11 @@ function renderBody(ctx: EnvelopeContext): string {
  * The persona is taught (VENUE_DM.md / VENUE_GROUP.md) to recognize the
  * `[Proactive opportunity · ...]` header and treat the body as a
  * recommendation it can act on OR veto with `KEEP_QUIET`.
+ *
+ * With `forced`, the operator asked for this message personally: the veto is
+ * taken out of the header and the rubric, by name, because the persona's
+ * standing rule for this header is "when in doubt, veto" (and in a group,
+ * "default to KEEP_QUIET"). Nothing else about the message changes.
  */
 export function buildProactiveEnvelope(args: {
   brief: string;
@@ -536,17 +541,28 @@ export function buildProactiveEnvelope(args: {
   /** Recent-thread block for a fire that starts without the session's model
    *  conversation (see wakeThreadBlock); empty when the session resumes. */
   recentThread?: string;
+  /** The operator asked for this message personally: it goes out, with
+   *  their nudge (if they gave one) shown in their own words. */
+  forced?: { nudge?: string; ownerName?: string };
 }): string {
   const sections: string[] = [];
+  const who = args.forced?.ownerName?.trim() || "your operator";
   const header: string[] = [
     `[Proactive opportunity · ${args.localTimeLabel}]`,
-    "The ghost recommended you consider acting now. You were NOT pinged by a user — this is unprompted. You have final veto: respond with exactly `KEEP_QUIET` (no quotes, no other words) if context has shifted or the move no longer lands. Otherwise produce the action (text, generated media, research, whatever fits).",
+    args.forced
+      ? `You were NOT pinged by a user: this is unprompted. This one is different in one way only: ${who} asked for it personally, from the dashboard, and the ghost prepared the brief below. So whether to reach out is already decided. A message goes out on this turn, and \`KEEP_QUIET\` is not an answer to it: the standing rule that a proactive brief is a recommendation you may veto (in a group, that the default is to stay quiet) does not apply to this one. Everything else about a proactive message does. It should read exactly like any other time you reach out on your own, in your own voice, and it must not say or hint that anyone asked for it.`
+      : "The ghost recommended you consider acting now. You were NOT pinged by a user — this is unprompted. You have final veto: respond with exactly `KEEP_QUIET` (no quotes, no other words) if context has shifted or the move no longer lands. Otherwise produce the action (text, generated media, research, whatever fits).",
   ];
   if (args.tags && args.tags.length > 0) {
     header.push(`Tags: ${args.tags.join(", ")}`);
   }
   sections.push(header.join("\n"));
 
+  if (args.forced?.nudge) {
+    sections.push(
+      `What ${who} asked for, in their own words (the brief was built around it; where the two differ, their words win):\n${args.forced.nudge}`,
+    );
+  }
   sections.push(`Brief from the ghost:\n${args.brief}`);
   // Before the rubric: its first question is whether the person just wrote.
   if (args.recentThread) sections.push(args.recentThread);
@@ -557,23 +573,36 @@ export function buildProactiveEnvelope(args: {
     );
   }
 
-  sections.push(
-    [
-      "Decision rubric (run this before committing):",
-      "  1. Has the user just messaged me, or messaged about something else? If yes → KEEP_QUIET (don't pile on).",
-      "  2. Is the brief still timely, or has the moment passed?",
-      "  3. Is the move original, or am I about to repeat myself?",
-      "  4. Would I actually use this output if I were the user?",
-      "If any of these gives you pause, KEEP_QUIET. The cost of staying silent is small; the cost of an annoying unprompted message is large.",
-      "",
-      'If you act: DO THE WORK FIRST. An unprompted message must arrive carrying its value — the finished research, the generated image, the worked-out plan, the answer — not an offer to produce it. Never open with a question that creates work for the user ("want me to…?", "should I…?"); if the move needs their input to be worth anything, KEEP_QUIET and wait for a real hook. Lead with the result, keep it as short as a friend\'s text.',
-    ].join("\n"),
-  );
+  if (args.forced) {
+    sections.push(
+      [
+        "Before you write (there is no veto on this one, so these shape the message instead of deciding it):",
+        "  1. Read the recent thread. If they have written since the brief was made, meet the conversation where it is now and fold the move into it.",
+        "  2. If the brief's move has gone stale, or would repeat something you already said, keep its intent and find a better move for this person yourself.",
+        "  3. Would you use this if you were them? Make it something they can.",
+        "",
+        'DO THE WORK FIRST. An unprompted message must arrive carrying its value — the finished research, the generated image, the worked-out plan, the answer — not an offer to produce it. Never open with a question that creates work for them ("want me to…?", "should I…?"); if the brief\'s move needs their input to be worth anything, pick one that does not. Lead with the result, keep it as short as a friend\'s text.',
+      ].join("\n"),
+    );
+  } else {
+    sections.push(
+      [
+        "Decision rubric (run this before committing):",
+        "  1. Has the user just messaged me, or messaged about something else? If yes → KEEP_QUIET (don't pile on).",
+        "  2. Is the brief still timely, or has the moment passed?",
+        "  3. Is the move original, or am I about to repeat myself?",
+        "  4. Would I actually use this output if I were the user?",
+        "If any of these gives you pause, KEEP_QUIET. The cost of staying silent is small; the cost of an annoying unprompted message is large.",
+        "",
+        'If you act: DO THE WORK FIRST. An unprompted message must arrive carrying its value — the finished research, the generated image, the worked-out plan, the answer — not an offer to produce it. Never open with a question that creates work for the user ("want me to…?", "should I…?"); if the move needs their input to be worth anything, KEEP_QUIET and wait for a real hook. Lead with the result, keep it as short as a friend\'s text.',
+      ].join("\n"),
+    );
+  }
 
   if (args.portalUrl) {
     sections.push(
       [
-        "REQUIRED FOOTER (only if you act): after a blank line, close the message with ONE casual sentence explaining this was you reaching out on your own + their personal settings link. In your own voice, varied each time — something like:",
+        `REQUIRED FOOTER${args.forced ? "" : " (only if you act)"}: after a blank line, close the message with ONE casual sentence explaining this was you reaching out on your own + their personal settings link. In your own voice, varied each time — something like:`,
         `  "ps — this was me reaching out on my own. you can tune when/whether I do that here: ${args.portalUrl}"`,
         "Keep it to one sentence + the link, never more. The link is theirs alone and always works.",
       ].join("\n"),

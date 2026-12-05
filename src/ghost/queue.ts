@@ -36,17 +36,36 @@ export type BrownNoseCronPayload = {
   ghostTickAtMs: number;
   /** confidence reported by ghost. */
   confidence: "low" | "medium" | "high";
+  /** The operator asked for this message personally (see ForcedAsk in
+   *  think.ts): it is sent whatever the pacing rules and the main model's
+   *  veto would have said. Absent on every fire the ghost chose. */
+  forced?: true;
+  /** The operator's own words on what a forced message should be about. */
+  nudge?: string;
 };
 
 export type EnqueueResult =
-  | { enqueued: true; jobId: string; jitteredFireAtMs: number }
+  | {
+      enqueued: true;
+      jobId: string;
+      jitteredFireAtMs: number;
+      /** Queued fires a forced one took the place of. */
+      replaced?: string[];
+    }
   | { enqueued: false; reason: string };
+
+/** A forced fire is kept alive at least this long past its send time, so a
+ *  wait for the person's allowed hours or for a free slot cannot expire it. */
+const FORCED_MIN_LIFE_MS = 12 * 3_600_000;
 
 /**
  * Hard floor between brown-nose fires for one chat. Once a fire is set in
- * stone, the next one — however it was triggered, forced ticks included —
- * must land at least this far after it. Operator rule: proactive contact
- * that clusters tighter than two days reads as a feed, not a friend.
+ * stone, the next one the ghost chooses (an operator's "ask the ghost now"
+ * included) must land at least this far after it. Operator rule: proactive
+ * contact that clusters tighter than two days reads as a feed, not a friend.
+ * The one exception is a message the operator asked for outright
+ * (`decision.forced`): that is the operator's own call each time, and the
+ * dashboard shows this rule before it is made.
  */
 const MIN_FIRE_SPACING_MS = 48 * 3_600_000;
 
@@ -75,14 +94,16 @@ export function enqueueBrownNoseFire(args: {
   noJitter?: boolean;
 }): EnqueueResult {
   const cfg = args.config.brown_nose;
+  const forced = args.decision.forced === true;
 
   // HARD RULE 1 — one queued brown-nose per chat, ever. A second queued
   // fire would either stack on the first or land inside its 48h shadow;
-  // neither is allowed once a fire is set in stone.
+  // neither is allowed once a fire is set in stone. A forced fire keeps
+  // the rule the other way round: it takes the place of what was queued.
   const pending = args.crons
     .listActive(args.sessionKey)
     .filter((j) => isBrownNoseEvent(j.systemEvent));
-  if (pending.length > 0) {
+  if (!forced && pending.length > 0) {
     const p = pending[0]!;
     return {
       enqueued: false,
@@ -97,7 +118,10 @@ export function enqueueBrownNoseFire(args: {
     args.noJitter || isSafetyFollowup(args.decision.tags)
       ? 0
       : randomMinutes(cfg.schedule_jitter_min_minutes, cfg.schedule_jitter_max_minutes);
-  let jitteredFireAtMs = args.decision.fireAtMs + jitterMs;
+  // A forced decision is made at the end of a tick that can run minutes:
+  // "now" as the ghost saw it is already past, and is not a reason to drop it.
+  let jitteredFireAtMs =
+    (forced ? Math.max(args.decision.fireAtMs, Date.now()) : args.decision.fireAtMs) + jitterMs;
 
   // Active-hours clamp. The ghost is told the window but sometimes picks
   // a moment just outside it ("tomorrow 8am" against a 9am open) — and the
@@ -115,7 +139,7 @@ export function enqueueBrownNoseFire(args: {
   // HARD RULE 2 — at least 48h after the last fire that actually went
   // out. Push the new fire to the floor (re-clamped into a window); if
   // the brief expires before the floor, it doesn't get to exist.
-  if (args.prefsStore) {
+  if (args.prefsStore && !forced) {
     const last = args.prefsStore.recentFires(args.sessionKey, 1)[0];
     if (last) {
       const floorMs = last.firedAtMs + MIN_FIRE_SPACING_MS;
@@ -137,13 +161,19 @@ export function enqueueBrownNoseFire(args: {
     }
   }
 
+  // A forced fire outlives the wait for its send time: moved to tomorrow's
+  // window opening, the ghost's "good for 24h" would otherwise expire it.
+  const expiresAtMs = forced
+    ? Math.max(args.decision.expiresAtMs, jitteredFireAtMs + FORCED_MIN_LIFE_MS)
+    : args.decision.expiresAtMs;
+
   // Don't let jitter push past expiry — that would result in a fired
   // job that immediately drops itself. Clamp.
-  const finalFireAtMs = Math.min(jitteredFireAtMs, args.decision.expiresAtMs - 1);
+  const finalFireAtMs = Math.min(jitteredFireAtMs, expiresAtMs - 1);
   if (finalFireAtMs <= Date.now() - 1000) {
     return {
       enqueued: false,
-      reason: `expired (fireAtMs=${args.decision.fireAtMs} + jitter=${jitterMs}ms expired vs ${args.decision.expiresAtMs})`,
+      reason: `expired (fireAtMs=${args.decision.fireAtMs} + jitter=${jitterMs}ms expired vs ${expiresAtMs})`,
     };
   }
 
@@ -151,11 +181,19 @@ export function enqueueBrownNoseFire(args: {
     brief: args.decision.brief,
     tags: args.decision.tags,
     contextFiles: args.decision.contextFiles,
-    expiresAtMs: args.decision.expiresAtMs,
+    expiresAtMs,
     ghostTickAtMs: args.decision.tickAtMs,
     confidence: args.decision.confidence,
+    ...(forced ? { forced: true as const } : {}),
+    ...(forced && args.decision.nudge ? { nudge: args.decision.nudge } : {}),
   };
   const systemEvent = `${BROWN_NOSE_PREFIX}${JSON.stringify(payload)}`;
+  // Only now, with the new fire certain to exist, does it take the place of
+  // what was queued.
+  const replaced: string[] = [];
+  if (forced) {
+    for (const p of pending) if (args.crons.cancel(p.id)) replaced.push(p.id);
+  }
   const job = args.crons.create({
     sessionKey: args.sessionKey,
     systemEvent,
@@ -172,8 +210,14 @@ export function enqueueBrownNoseFire(args: {
     jitter_ms: jitterMs,
     tags: args.decision.tags,
     confidence: args.decision.confidence,
+    ...(forced ? { forced: true, replaced: replaced.length } : {}),
   });
-  return { enqueued: true, jobId: job.id, jitteredFireAtMs: finalFireAtMs };
+  return {
+    enqueued: true,
+    jobId: job.id,
+    jitteredFireAtMs: finalFireAtMs,
+    ...(replaced.length > 0 ? { replaced } : {}),
+  };
 }
 
 /** Strip the prefix and JSON-parse the payload. Returns null on any
@@ -199,7 +243,17 @@ export function decodeBrownNoseSystemEvent(systemEvent: string): BrownNoseCronPa
       ? obj.contextFiles.filter((f): f is string => typeof f === "string")
       : undefined;
     if (!brief || expiresAtMs === null || ghostTickAtMs === null) return null;
-    return { brief, tags, expiresAtMs, ghostTickAtMs, confidence, contextFiles };
+    const nudge = typeof obj.nudge === "string" && obj.nudge.trim() ? obj.nudge : undefined;
+    return {
+      brief,
+      tags,
+      expiresAtMs,
+      ghostTickAtMs,
+      confidence,
+      contextFiles,
+      ...(obj.forced === true ? { forced: true as const } : {}),
+      ...(obj.forced === true && nudge ? { nudge } : {}),
+    };
   } catch {
     return null;
   }
