@@ -1,5 +1,6 @@
 import type { ChatDb } from "../imessage/db.ts";
 import { guardedFetch } from "../web/fetch.ts";
+import { SsrfBlockedError } from "../web/ssrf.ts";
 import type { TriggerSource } from "./store.ts";
 
 /**
@@ -142,6 +143,9 @@ export function parseRetryAfter(value: string | null, nowMs = Date.now()): numbe
  *  and will be exactly as wrong a moment later, and a rate limit says to ask
  *  less, which asking again is not. */
 function isTransientProbeError(err: unknown): boolean {
+  // The guard's refusal is thrown like a network error and is the same the
+  // second time: until 2026-12-05 every refused address waited 3 s for it.
+  if (err instanceof SsrfBlockedError) return false;
   const status = (err as { status?: number } | null)?.status;
   if (typeof status === "number") return status >= 500;
   return true; // thrown by fetch itself: timeout, DNS, refused, reset
@@ -163,7 +167,13 @@ const PROBE_RETRY_WAIT_MS = 3_000;
 export async function probeUrl(
   url: string,
   headers?: Record<string, string>,
-  opts?: { method?: "GET" | "POST"; body?: string; fetchImpl?: typeof guardedFetch },
+  opts?: {
+    method?: "GET" | "POST";
+    body?: string;
+    fetchImpl?: typeof guardedFetch;
+    /** Tests only: the pause before the retry. */
+    retryWaitMs?: number;
+  },
 ): Promise<unknown> {
   const method = opts?.method ?? "GET";
   // Model-authored URL, so the same SSRF guard as web_fetch, on every hop.
@@ -203,7 +213,7 @@ export async function probeUrl(
     return await attempt();
   } catch (err) {
     if (!isTransientProbeError(err)) throw err;
-    await new Promise((r) => setTimeout(r, PROBE_RETRY_WAIT_MS));
+    await new Promise((r) => setTimeout(r, opts?.retryWaitMs ?? PROBE_RETRY_WAIT_MS));
     return attempt();
   }
 }

@@ -42,13 +42,20 @@ returns empty on rich-text bodies makes a delivered message look unsent; check
 
 ## Running the tests: in parallel, with `./` paths
 `bun run test` runs every test file in six worker processes (`--parallel`):
-about 30 s on the Mac mini against 155 s one file at a time (measured
-2026-12-05, 371 files; ten workers were slower, at 35 s, with the daemon
-running). `bun run test:changed` runs only the files whose imports reach a
-file changed since `origin/main`; it cannot see a test that reads a source
-file as text (the source checks), so it is for iterating, not for a push.
+about 23 s on the Mac mini against 155 s one file at a time (measured
+2026-12-05, 371 files; ten workers were slower, with the daemon running).
+The files' times add up to about 135 s, so the wall time is bounded by that
+over six and by the slowest file, `calls-manager` at 22 s. What makes a file
+slow here is waiting on a real clock: a retry's fixed pause, a supervisor's
+sync interval, a child process that lingers. Give the code a seam for the
+wait rather than shrinking a test's margins (`retryWaitMs` in `probeUrl`,
+`touchThrottleMs` in `SessionLocks`).
+
+`bun run test:changed` runs only the files whose imports reach a file
+changed since `origin/main`; it cannot see a test that reads a source file
+as text (the source checks), so it is for iterating, not for a push.
 `bun run ci` runs everything CI runs, on the committed tree in a throwaway
-worktree with the example config, in about a minute: run it before a push.
+worktree with the example config, in about 30 s: run it before a push.
 In the checkout itself the tests read the live `config.toml`.
 
 CI runs the tests as two shards on Macs, each with a worker per core,
@@ -735,6 +742,14 @@ a reminder about something said.
 the stream. `protectStdout()` redirects the console to stderr; don't remove it.
 An unsupported zod type in a tool schema publishes an **empty** schema and the
 model then guesses the call shape.
+
+A stdio server has to leave when its input ends. The SDK's server transport
+does not notice the end (SDK 1.32), and its client's `close()` ends the
+child's input, waits 2 s for it to exit, then signals it. A person's MCP
+bridge (`src/connections/bridge.ts`) stayed up for those 2 s at every close
+until 2026-12-05, because the keyed service it had started kept it alive;
+it now exits on `end`. Whether the CLI closes `src/mcp/server.ts` the same
+way has not been measured.
 
 ---
 

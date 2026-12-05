@@ -5,7 +5,7 @@
  *
  * Every SYNC_MS it reads the registry and keeps one share server running per
  * hosted household, on that household's port with its key pinned, restarting
- * any that died. It routes requests to them by `?key=`, runs the named tunnel
+ * any that died (at once when one exits on its own, under the same backoff). It routes requests to them by `?key=`, runs the named tunnel
  * when its token file exists, and every CHECK_MS fetches each site through the
  * public URL, recording what it found in host.json.
  */
@@ -123,6 +123,13 @@ function start(h: Hosted, quickExits = 0): Child {
     stderr: "inherit",
   });
   log(`started ${h.id} on :${h.port} pid=${proc.pid}`);
+  // A server that dies is brought back now, not at the next sync up to 10 s
+  // later, while the page answers "restarting". The backoff in sync still
+  // holds a server that keeps dying; one this host stopped is not its child
+  // any more by the time it exits.
+  void proc.exited.then(() => {
+    if (children.get(h.id)?.proc === proc) setTimeout(sync, 250);
+  });
   return { h, proc, started: Date.now(), quickExits, retryAt: 0 };
 }
 

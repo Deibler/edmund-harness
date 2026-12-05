@@ -190,11 +190,13 @@ test("the host serves each household by key, keeps callbacks, and restarts a dea
       ),
     ).toBe(true);
 
-    // Kill the household's server: the host brings it back on the same port.
+    // Kill the household's server: the host brings it back on the same port,
+    // at once rather than at its next sync (every 10 s; in this test that one
+    // comes about 7.5 s after the kill).
     const pid = JSON.parse(readFileSync(join(BASE, "host.json"), "utf8")).households.live.pid;
     process.kill(pid, "SIGKILL");
     expect(
-      await until(async () => (await get("/?key=live-key-0123456789"))?.status === 200, 30_000),
+      await until(async () => (await get("/?key=live-key-0123456789"))?.status === 200, 5_000),
     ).toBe(true);
   } finally {
     stale.kill();

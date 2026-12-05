@@ -263,7 +263,7 @@ async function main() {
   if (process.env.EDMUND_LOGS_DIR) {
     installLogSinkFromEnv(`acct[${connectionId.slice(0, 6)}] `, { session: sessionKey });
   }
-  await serveConnection(
+  const server = await serveConnection(
     {
       store: new ConnectionStore(dataDir),
       net: netFor(process.argv.includes("--allow-private")),
@@ -274,6 +274,12 @@ async function main() {
     },
     new StdioServerTransport(),
   );
+  // The worker is gone when our input ends. The SDK's stdio server does not
+  // notice that, and its stdio client, closing, waits 2 s for the process to
+  // leave before it signals one (SDK 1.32): every close of a bridge cost 2 s.
+  process.stdin.once("end", () => {
+    void server.close().finally(() => process.exit(0));
+  });
 }
 
 if (import.meta.main) {

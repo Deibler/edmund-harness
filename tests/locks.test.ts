@@ -77,24 +77,26 @@ describe("SessionLocks timeout behavior", () => {
 });
 
 describe("SessionLocks liveness (touch)", () => {
-  // NOTE on timing: touch() throttles re-arms to one per second, so these
-  // tests use ceilings comfortably above 1s and heartbeat intervals that
-  // outpace the throttle window.
+  // NOTE on timing: touch() throttles re-arms (one per second in the
+  // daemon). These tests set the throttle to 100 ms and keep every margin
+  // at 100 ms or more, so a busy machine's late timers cannot decide them.
+  // They took 8 s on the one-second scale until 2026-12-05.
 
   test("a holder that heartbeats outlives the ceiling and completes normally", async () => {
     let timeouts = 0;
-    const locks = new SessionLocks({ onTimeout: () => timeouts++ });
-    // Ceiling 1.3s; work runs 3.2s with a touch every 1.1s. Wall-clock is
-    // ~2.5× the ceiling — under the old semantics this would have tripped.
-    const heartbeat = setInterval(() => locks.touch("k"), 1_100);
+    const locks = new SessionLocks({ onTimeout: () => timeouts++, touchThrottleMs: 100 });
+    // Ceiling 300 ms; work runs 900 ms with a touch every 50 ms (a re-arm
+    // every 100 ms). Wall-clock is 3× the ceiling — under the old semantics
+    // this would have tripped.
+    const heartbeat = setInterval(() => locks.touch("k"), 50);
     try {
       const result = await locks.withLock(
         "k",
         async () => {
-          await sleep(3_200);
+          await sleep(900);
           return "done";
         },
-        { timeoutMs: 1_300 },
+        { timeoutMs: 300 },
       );
       expect(result).toBe("done");
       expect(timeouts).toBe(0);
@@ -105,27 +107,27 @@ describe("SessionLocks liveness (touch)", () => {
 
   test("a holder that stops heartbeating is released one ceiling after its last touch", async () => {
     let timeouts = 0;
-    const locks = new SessionLocks({ onTimeout: () => timeouts++ });
-    // Touches every 400ms for the first ~2.2s, then silence. The 1s touch
-    // throttle (seeded at acquisition) makes the last EFFECTIVE touch land
-    // around t≈1.2-2.2s, so with a 1.4s ceiling the expiry fires around
-    // t≈2.6-3.6s — clearly past where the un-touched ceiling (1.4s) would
-    // have fired, and clearly before the 6s work completes.
+    const locks = new SessionLocks({ onTimeout: () => timeouts++, touchThrottleMs: 100 });
+    // Touches every 40 ms for the first 600 ms, then silence. With the 100 ms
+    // throttle the last EFFECTIVE touch lands around t≈500-600 ms, so with a
+    // 300 ms ceiling the expiry fires around t≈800-900 ms: clearly past where
+    // the un-touched ceiling (300 ms) would have fired, and clearly before the
+    // 3 s of work completes.
     const startedAt = Date.now();
     let rejectedAt = 0;
     const heartbeat = setInterval(() => {
-      if (Date.now() - startedAt < 2_200) locks.touch("k");
-    }, 400);
+      if (Date.now() - startedAt < 600) locks.touch("k");
+    }, 40);
     try {
       await expect(
-        locks.withLock("k", async () => sleep(6_000), { timeoutMs: 1_400 }),
+        locks.withLock("k", async () => sleep(3_000), { timeoutMs: 300 }),
       ).rejects.toThrow(/no liveness/);
       rejectedAt = Date.now() - startedAt;
       expect(timeouts).toBe(1);
       // Released AFTER the plain ceiling (the touches bought time)...
-      expect(rejectedAt).toBeGreaterThan(2_000);
+      expect(rejectedAt).toBeGreaterThan(600);
       // ...but well before the work finished.
-      expect(rejectedAt).toBeLessThan(5_500);
+      expect(rejectedAt).toBeLessThan(2_000);
     } finally {
       clearInterval(heartbeat);
       await sleep(0);
@@ -141,12 +143,12 @@ describe("SessionLocks liveness (touch)", () => {
     // Holder A times out silent; holder B acquires. A's stale extend must
     // no-op (its registry entry is gone), so B's own ceiling still governs.
     const locks = new SessionLocks({ onTimeout: () => {} });
-    await expect(
-      locks.withLock("k", async () => sleep(2_000), { timeoutMs: 1_100 }),
-    ).rejects.toThrow(/session lock timeout/);
+    await expect(locks.withLock("k", async () => sleep(500), { timeoutMs: 150 })).rejects.toThrow(
+      /session lock timeout/,
+    );
     // B: short, healthy holder — must complete despite A still running.
-    const result = await locks.withLock("k", async () => "b-ok", { timeoutMs: 1_100 });
+    const result = await locks.withLock("k", async () => "b-ok", { timeoutMs: 150 });
     expect(result).toBe("b-ok");
-    await sleep(1_000); // let A's fn finish quietly (covered by its own handler)
+    await sleep(400); // let A's fn finish quietly (covered by its own handler)
   }, 10_000);
 });
