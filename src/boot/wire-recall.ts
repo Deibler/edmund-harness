@@ -8,7 +8,7 @@ import {
 import type { Config } from "../config/config.ts";
 import type { ChatDb } from "../imessage/db.ts";
 import { unavailableIntegrationSkills } from "../integrations/host.ts";
-import { autoRecall } from "../memory/auto-recall.ts";
+import { autoRecall, lessonsShown } from "../memory/auto-recall.ts";
 import { type EmbedProvider, makeProvider } from "../memory/embed-provider.ts";
 import { Indexer } from "../memory/indexer.ts";
 import { recallSnapshotPath } from "../memory/vector-snapshot.ts";
@@ -23,7 +23,7 @@ import type { StateStore } from "../sessions/store.ts";
 import { skillVisibleTo } from "../skills/author.ts";
 import { readDb } from "../skills/installer.ts";
 import { SmsStore } from "../sms/store.ts";
-import { humanCount, progressBar } from "../util/log.ts";
+import { humanCount, log, progressBar } from "../util/log.ts";
 
 /**
  * Where the model's verbatim sight of this conversation begins, so recall
@@ -367,6 +367,10 @@ export function wireRecall(args: {
           skillsToSkip: skillsUnavailableTo(sessionKey),
           speakerLabel: (sender) => (sender === "me" ? "You" : (contacts.label(sender) ?? sender)),
         });
+        // The memory channel only: it is a record to count from, not news.
+        for (const shown of lessonsShown(result.deep)) {
+          log.event("memory", "recall", "lesson shown", { session: sessionKey, ...shown });
+        }
         if (surfaced) {
           for (const h of [
             ...result.senderInChat,

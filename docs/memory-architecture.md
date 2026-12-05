@@ -179,6 +179,21 @@ Domain notes are global but are not in the prompt. They arrive through recall,
 which is the whole point: global scope at recall cost rather than at per turn
 cost.
 
+A lesson has to arrive whole to be of use. Until 2026-12-04 a subject file
+went through the chunker, which splits at `##`, and a lesson is a `###`: 229
+of 410 lessons were cut across chunks, and a recall line showed a chunk's
+first 200 characters. Of 21 lesson lines that reached a real turn in 30 days,
+one showed whether the thing had worked and 8 were the file's own header. A
+subject file is now read as its lessons (`parseSubjectFile`), recall holds
+one row for each, and the line shows the lesson whole.
+
+What was measured the same day and left alone: 34 of the 61 lessons from the
+preceding ten days were written in scheduled turns and wake-ups, which are
+given no recall, and replaying recall against those jobs' own instructions
+put the lesson that mattered between 5th and 430th place in all 6 cases where
+one already existed. A lesson about what goes wrong part way through a job is
+not found by the words that started the job.
+
 ## Recall, and why it suggests at most one skill
 
 `src/memory/auto-recall.ts` runs before every model invocation and injects

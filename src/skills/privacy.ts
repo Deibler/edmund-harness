@@ -36,12 +36,10 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import type { ContactBook } from "../sessions/contacts.ts";
+import { emailAddressesIn, phoneShapesIn } from "../util/contact-details.ts";
 
 export type LeakFinding = { kind: string; detail: string };
 
-/** Digits that could be a phone number, in the shapes people actually type. */
-const PHONE_RE = /(?:\+?1[\s.-]?)?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}\b/g;
-const EMAIL_RE = /\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b/gi;
 /** "@someone" — a social handle identifies a person without needing a domain. */
 const AT_HANDLE_RE = /(?<![\w@])@[a-z0-9_.]{2,30}\b/gi;
 /** "910 N 27th St", "42 Oak Avenue" — same shape the Maps card path keys on. */
@@ -233,15 +231,15 @@ export function findLeaks(
   const findings: LeakFinding[] = [];
   const allowed = new Set(allowNames.map((n) => fold(n).toLowerCase().trim()).filter(Boolean));
 
-  for (const m of text.matchAll(EMAIL_RE)) {
-    if (!allowed.has(m[0].toLowerCase())) findings.push({ kind: "email", detail: m[0] });
+  for (const email of emailAddressesIn(text)) {
+    if (!allowed.has(email.toLowerCase())) findings.push({ kind: "email", detail: email });
   }
-  for (const m of text.matchAll(PHONE_RE)) {
-    const digits = m[0].replace(/\D/g, "");
+  for (const phone of phoneShapesIn(text)) {
+    const digits = phone.replace(/\D/g, "");
     // A year range or an ID number is not a phone number; require the 10/11
     // digit shape rather than any run of digits.
     if (digits.length !== 10 && digits.length !== 11) continue;
-    if (!allowed.has(m[0].toLowerCase())) findings.push({ kind: "phone", detail: m[0] });
+    if (!allowed.has(phone.toLowerCase())) findings.push({ kind: "phone", detail: phone });
   }
   for (const m of text.matchAll(AT_HANDLE_RE)) {
     if (!allowed.has(m[0].toLowerCase())) findings.push({ kind: "handle", detail: m[0] });
