@@ -1,5 +1,6 @@
 import { deliverReply } from "../channels/deliver.ts";
 import type { Config } from "../config/config.ts";
+import { deliverySettles } from "../cron/retry-marker.ts";
 import { type RecentThread, wakeThreadBlock } from "../cron/wake-thread.ts";
 import type { ChatDb } from "../imessage/db.ts";
 import { decodeMessageText } from "../imessage/decode.ts";
@@ -58,6 +59,8 @@ export type RecoveryDeps = {
    *  provider thread (a healer dropped it, or it was never stored). Absent →
    *  the envelope carries only the unanswered messages. */
   recentThread?: RecentThread;
+  /** Test seam: the model call. */
+  run?: typeof runModel;
 };
 
 export type RecoveryResult =
@@ -172,7 +175,7 @@ export async function runRecoveryTurn(
 
   const result = await deps.locks.withLock(sessionKey, async () => {
     const started = Date.now();
-    const run = await runModel(
+    const run = await (deps.run ?? runModel)(
       {
         sessionKey,
         envelope,
@@ -241,7 +244,9 @@ export async function runRecoveryTurn(
       deps.config,
       deps.echoes,
     );
-    if (delivery.sent > 0) {
+    // A reply sent and a KEEP_QUIET the sanitizer dropped settle the burst
+    // alike; the empty-reply branch above already treats silence this way.
+    if (deliverySettles(delivery)) {
       deps.state.upsertSession({
         sessionKey,
         claudeSessionId: persistedSessionId,

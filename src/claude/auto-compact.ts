@@ -170,3 +170,65 @@ export function shouldCompact(
   const ctx = measured > 0 ? measured : contextTokens(usage);
   return ctx >= cfg.threshold_tokens;
 }
+
+/**
+ * How long a tripped compaction waits for the conversation to go quiet, and
+ * the size at which it stops waiting.
+ *
+ * It used to start the moment the turn that crossed the threshold ended,
+ * which is when a follow-up is most likely: 14 of 80 were aborted by an
+ * incoming message (30 of 122 over 16 days), and an aborted one recycles the
+ * worker and throws its work away. Now it waits for 90 s with no new turn in
+ * the conversation; one that starts cancels the wait, and its own end trips
+ * the threshold again. A conversation that never pauses would grow without
+ * bound, so at 25% over the threshold it compacts at once, as before.
+ */
+export const COMPACT_QUIET_MS = 90_000;
+const COMPACT_FORCE_RATIO = 1.25;
+
+export function compactNowOrQuiet(contextTokens: number, thresholdTokens: number): "now" | "quiet" {
+  return contextTokens >= thresholdTokens * COMPACT_FORCE_RATIO ? "now" : "quiet";
+}
+
+/** One waiting compaction per conversation; a new turn cancels its own. */
+export class QuietCompactions {
+  private readonly waits = new Map<string, ReturnType<typeof setTimeout>>();
+
+  constructor(
+    private readonly timers: {
+      set: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
+      clear: (t: ReturnType<typeof setTimeout>) => void;
+    } = {
+      set: (fn, ms) => {
+        const t = setTimeout(fn, ms);
+        (t as { unref?: () => void }).unref?.();
+        return t;
+      },
+      clear: (t) => clearTimeout(t),
+    },
+  ) {}
+
+  /** Run `start` once the conversation has had `ms` with no new turn. */
+  wait(key: string, start: () => void, ms = COMPACT_QUIET_MS): void {
+    this.cancel(key);
+    const t = this.timers.set(() => {
+      if (this.waits.get(key) !== t) return;
+      this.waits.delete(key);
+      start();
+    }, ms);
+    this.waits.set(key, t);
+  }
+
+  /** A turn began: the wait is off. True if there was one. */
+  cancel(key: string): boolean {
+    const t = this.waits.get(key);
+    if (t === undefined) return false;
+    this.timers.clear(t);
+    this.waits.delete(key);
+    return true;
+  }
+
+  waiting(key: string): boolean {
+    return this.waits.has(key);
+  }
+}

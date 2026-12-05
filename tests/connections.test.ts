@@ -874,6 +874,63 @@ describe("a service connected with a key the person texts in", () => {
     expect(sessionServers(store, PAT, { ...opts, keyed: {} }).servers).toEqual({});
   });
 
+  test("a bridge leaves as soon as its worker closes its input", async () => {
+    // Without this a client's close waited 2 s and then signalled it.
+    setKeys(["good-key-pat=pat"]);
+    await connectWithKey(kdeps(), { sessionKey: PAT, service: "hevy", key: "good-key-pat" });
+    const entry = sessionServers(store, PAT, {
+      dataDir: dir,
+      bun: process.execPath,
+      allowPrivate: true,
+      clientName: "Edmund",
+      keyed: { hevy: spec() },
+    }).servers["acct-hevy"];
+    if (!entry) throw new Error("no server entry");
+    const proc = Bun.spawn([entry.command, ...entry.args], {
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "ignore",
+    });
+    // Up, and a call made, so the service's own process is running under it
+    // (a bridge that has started nothing leaves on its own); then the worker
+    // lets go.
+    const send = (msg: object) => proc.stdin.write(`${JSON.stringify(msg)}\n`);
+    const reader = proc.stdout.getReader();
+    let got = "";
+    const answer = async (id: number) => {
+      while (!got.includes(`"id":${id}`)) {
+        const { value, done } = await reader.read();
+        if (done) throw new Error(`no answer to ${id}: ${got}`);
+        got += new TextDecoder().decode(value);
+      }
+    };
+    send({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "worker", version: "1" },
+      },
+    });
+    await answer(1);
+    send({ jsonrpc: "2.0", method: "notifications/initialized" });
+    send({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: { name: "whoami", arguments: {} },
+    });
+    await answer(2);
+    expect(got).toContain("pat");
+    reader.releaseLock();
+    proc.stdin.end();
+    const gone = await Promise.race([proc.exited, Bun.sleep(5_000).then(() => "still running")]);
+    if (gone === "still running") proc.kill("SIGKILL");
+    expect(gone).toBe(0);
+  }, 15_000);
+
   test("a key revoked on their side is found out on the next call, and a new key revives it", async () => {
     setKeys(["good-key-pat=pat"]);
     const made = await connectWithKey(kdeps(), {

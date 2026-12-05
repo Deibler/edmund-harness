@@ -305,10 +305,7 @@ export function buildEnvelope(ctx: EnvelopeContext): string {
   // to ignore this without friction, or the block becomes noise the model
   // learns to skip.
   if (ctx.skillSuggestions && ctx.skillSuggestions.length > 0) {
-    const names = ctx.skillSuggestions.map((n) => `read_skill("${n}")`).join(" or ");
-    sections.push(
-      `You have a worked-out method for something in this message: ${names}. Read it before improvising — it exists because this came up before and the details matter. If it turns out not to fit what they actually want, ignore it and carry on.`,
-    );
+    sections.push(skillSuggestionLine(ctx.skillSuggestions));
   }
 
   // Tapbacks people left on the bot's own recent messages. Informational —
@@ -641,4 +638,15 @@ function formatElapsed(lastMs: number | null, nowMs: number): string {
   if (delta < 3_600_000) return ` · ${Math.round(delta / 60_000)}m since last`;
   if (delta < 86_400_000) return ` · ${Math.round(delta / 3_600_000)}h since last`;
   return ` · ${Math.round(delta / 86_400_000)}d since last`;
+}
+
+/** The line that names a skill for the message, in the envelope or mid-turn. */
+function skillSuggestionLine(skills: string[]): string {
+  const names = skills.map((n) => `read_skill("${n}")`).join(" or ");
+  return `You have a worked-out method for something in this message: ${names}. Read it before improvising — it exists because this came up before and the details matter. If it turns out not to fit what they actually want, ignore it and carry on.`;
+}
+
+/** The same, for a turn already running when the suggestion came. */
+export function lateSkillSuggestionNote(skills: string[]): string {
+  return `[SYSTEM — about the message this turn is answering]\n${skillSuggestionLine(skills)} If you have already done what it covers, ignore this.`;
 }

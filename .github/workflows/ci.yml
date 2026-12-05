@@ -9,15 +9,34 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# The harness pins imcore-bridge's release tarball, which carries the compiled
-# client, so only this repository is checked out. The bridge's postinstall
-# compiles the dylib during install; it needs a Mac with SIP off to actually
-# load, which no runner has, so nothing here injects it.
+# The jobs run side by side; "typecheck, lint, tests" at the end is the one
+# the branch rules require, and it passes only when every one of them did.
+#
+# Measured on 2026-12-05, before this layout: one job, 3.5 to 18.7 minutes.
+# The tests were 157 to 172 s of it, run one file after another on a
+# three-core runner. The rest was downloads: `bun install` took 12 s or
+# 367 s and a dashboard install up to 425 s, depending on the registry that
+# minute. So the tests run as two shards, each with a worker per core
+# (--parallel), balanced and ordered by the last run's file times
+# (--timings), and every install starts from a cache of the downloads.
+#
+# Only the tests need a Mac (say, sips, afconvert, swiftc, the bridge's
+# dylib). The static checks, the front ends and the audit run on Linux and
+# install with --ignore-scripts: the one install script that matters is
+# imcore-bridge's, which compiles the dylib nothing on Linux loads.
+
+env:
+  BUN_VERSION: "1.4.5"
+
 jobs:
-  checks:
-    name: typecheck, lint, tests
+  tests:
+    name: tests (${{ matrix.shard }}/2)
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     defaults:
       run:
         working-directory: edmund-harness
@@ -27,10 +46,16 @@ jobs:
           path: edmund-harness
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.4.5"
+          bun-version: ${{ env.BUN_VERSION }}
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
+      - name: Download cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('edmund-harness/bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
       - name: Install
         run: bun install --frozen-lockfile
       # config.toml is gitignored (it holds keys), and several tests load it.
@@ -38,35 +63,62 @@ jobs:
       # placeholder keys, every optional subsystem off.
       - name: Configure
         run: cp config.example.toml config.toml
+      # Each shard reads the newest file of times, and writes it back with its
+      # own files' times updated. A missing file only makes the split by count.
+      - name: Test file times
+        uses: actions/cache@v6
+        with:
+          path: ${{ github.workspace }}/test-timings.json
+          key: test-timings-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
+          restore-keys: test-timings-
+      # On one line: tests/test-invocation.test.ts reads it, to hold every
+      # path to the ./ form.
+      - name: Tests
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: bun test --parallel --shard=$SHARD/2 --timings=../test-timings.json --update-timings ./tests/ ./integrations/kitchen/test ./integrations/printer/test ./integrations/pixelbar/test
+
+  static:
+    name: typecheck, lint, unused code
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: edmund-harness
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: edmund-harness
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - name: Download cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('edmund-harness/bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+      - name: Install
+        run: bun install --frozen-lockfile --ignore-scripts
       - name: Typecheck
         run: bun run typecheck
       - name: Lint and format
         run: bun run lint
-      - name: Tests
-        run: bun test ./tests/ ./integrations/kitchen/test ./integrations/printer/test
-      # The two front ends have their own package.json and lockfile and are
-      # not part of the root install, so nothing typechecked them until a
-      # dependency bump broke a build nobody ran. They are built here.
-      - name: Operator dashboard
-        working-directory: edmund-harness/dashboard/web
-        run: bun install --frozen-lockfile && bunx tsc --noEmit && bun run build
-      - name: User portal
-        working-directory: edmund-harness/dashboard/user-web
-        run: bun install --frozen-lockfile && bunx tsc --noEmit && bun run build
-      # The template every ideation page is built from (src/ideation/). A
-      # template that no longer builds fails every page at once, unseen.
-      - name: Ideation page template
-        working-directory: edmund-harness/dashboard/ideation-template
-        run: bun install --frozen-lockfile && bunx tsc --noEmit && bun run build
       # Unused files, exports and dependencies fail the build. An export that
       # only a script outside this repository uses is pinned by importing it
       # in tests/sandbox-api.test.ts, which is what tells knip it is used.
       - name: Unused code
         run: bun run knip
 
-  audit:
-    name: dependency audit
-    runs-on: macos-latest
+  # The three front ends have their own package.json and lockfile and are
+  # not part of the root install, so nothing typechecked them until a
+  # dependency bump broke a build nobody ran. Their typechecks also read
+  # files under src/ with the DOM's types, which the root typecheck does not.
+  # The ideation template is what every ideation page is built from: a
+  # template that no longer builds fails every page at once, unseen.
+  frontends:
+    name: front ends
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
       run:
@@ -77,8 +129,65 @@ jobs:
           path: edmund-harness
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.4.5"
+          bun-version: ${{ env.BUN_VERSION }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - name: Download cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.bun/install/cache
+          key: bun-fe-${{ runner.os }}-${{ hashFiles('edmund-harness/bun.lock', 'edmund-harness/dashboard/*/bun.lock') }}
+          restore-keys: bun-fe-${{ runner.os }}-
       - name: Install
-        run: bun install --frozen-lockfile
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Operator dashboard
+        working-directory: edmund-harness/dashboard/web
+        run: bun install --frozen-lockfile && bunx tsc --noEmit && bun run build
+      - name: User portal
+        working-directory: edmund-harness/dashboard/user-web
+        run: bun install --frozen-lockfile && bunx tsc --noEmit && bun run build
+      - name: Ideation page template
+        working-directory: edmund-harness/dashboard/ideation-template
+        run: bun install --frozen-lockfile && bunx tsc --noEmit && bun run build
+
+  checks:
+    name: typecheck, lint, tests
+    if: ${{ !cancelled() }}
+    needs: [tests, static, frontends]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every check passed
+        env:
+          TESTS: ${{ needs.tests.result }}
+          STATIC: ${{ needs.static.result }}
+          FRONTENDS: ${{ needs.frontends.result }}
+        run: |
+          echo "tests=$TESTS static=$STATIC frontends=$FRONTENDS"
+          test "$TESTS" = success && test "$STATIC" = success && test "$FRONTENDS" = success
+
+  audit:
+    name: dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: edmund-harness
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: edmund-harness
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - name: Download cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('edmund-harness/bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+      - name: Install
+        run: bun install --frozen-lockfile --ignore-scripts
       - name: Audit (high and critical advisories fail the build)
         run: bun run audit

@@ -1,11 +1,11 @@
 import { spawn } from "node:child_process";
-import { mkdirSync, statSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Config } from "../config/config.ts";
 import { deriveGuestLoadout } from "../guests/access.ts";
 import { withCallBlocks } from "../model/call-loadout.ts";
-import { buildRunSystemPrompt } from "../model/context.ts";
+import { buildRunSystemPrompt, prepareSubject } from "../model/context.ts";
 import { PROMPT_SNAPSHOT_ARGS, isolatedSettingsArgs, workerSettings } from "../model/direct-env.ts";
 import { type FailureClass, classifyError } from "../model/failure-class.ts";
 import { type InlineImage, prepareInlineImages } from "../model/inline-images.ts";
@@ -137,9 +137,52 @@ function transcriptSize(sandboxPath: string, sessionId: string): string {
   }
 }
 
-/** When each session last needed the browser loadout (in memory). */
+/**
+ * When each session last needed the browser loadout. Kept in
+ * `data/state/browser-sticky.json` as well: in memory alone, every restart of
+ * the daemon forgot it, and the next link in each of those conversations
+ * replaced its worker with one carrying the browser tools, a different tool
+ * list at the front of the prompt and so a full cache rewrite (six restarts on
+ * 2026-12-05 alone).
+ */
 const browserNeededAt = new Map<string, number>();
 const BROWSER_STICKY_MS = 24 * 60 * 60_000;
+let browserStickyFile: string | null = null;
+/** What the file holds for each session, as last written. */
+const browserSavedAt = new Map<string, number>();
+
+/** Read the kept choices once, and keep writing them to `path`. */
+export function keepBrowserChoicesIn(path: string, now = Date.now()): void {
+  browserStickyFile = path;
+  browserNeededAt.clear();
+  browserSavedAt.clear();
+  try {
+    const saved = JSON.parse(readFileSync(path, "utf8")) as Record<string, number>;
+    for (const [key, at] of Object.entries(saved)) {
+      if (typeof at === "number" && now - at < BROWSER_STICKY_MS) {
+        browserNeededAt.set(key, at);
+        browserSavedAt.set(key, at);
+      }
+    }
+  } catch {
+    // None kept yet, or unreadable: start from nothing, as before.
+  }
+}
+
+function saveBrowserChoices(now: number): void {
+  if (!browserStickyFile) return;
+  const live: Record<string, number> = {};
+  for (const [key, at] of browserNeededAt) if (now - at < BROWSER_STICKY_MS) live[key] = at;
+  browserSavedAt.clear();
+  for (const [key, at] of Object.entries(live)) browserSavedAt.set(key, at);
+  try {
+    mkdirSync(dirname(browserStickyFile), { recursive: true });
+    writeFileSync(`${browserStickyFile}.tmp`, JSON.stringify(live));
+    renameSync(`${browserStickyFile}.tmp`, browserStickyFile);
+  } catch (err) {
+    log.warn("claude", "could not keep the browser choices", { error: (err as Error).message });
+  }
+}
 
 /**
  * Whether this turn's worker should carry the browser loadout: when the turn
@@ -152,6 +195,9 @@ const BROWSER_STICKY_MS = 24 * 60 * 60_000;
 export function stickyBrowser(sessionKey: string, needs: boolean, now = Date.now()): boolean {
   if (needs) {
     browserNeededAt.set(sessionKey, now);
+    // Written when the kept copy is missing or an hour old, not every turn.
+    const kept = browserSavedAt.get(sessionKey);
+    if (kept === undefined || now - kept > 60 * 60_000) saveBrowserChoices(now);
     return true;
   }
   const last = browserNeededAt.get(sessionKey);
@@ -271,6 +317,15 @@ export type RunInput = {
    */
   freshSession?: boolean;
   /**
+   * Run in a model session of its own: a scheduled job set to a fresh
+   * context (P6-5, `schedule_reminder` context "fresh"). It never resumes the
+   * conversation's session, never becomes it, and leaves the conversation's
+   * warm worker, kept subject text, browser choice and error record alone.
+   * Its tools still act for the conversation (same session key, same
+   * sandbox), so what it sends goes to the chat.
+   */
+  ownSession?: boolean;
+  /**
    * Guest-access tier for this session's sender, resolved by the turn
    * pipeline (src/guests/access.ts). Present ⇒ the worker gets the guest
    * loadout: core MCP server only (no integrations/radaromega/browser),
@@ -292,13 +347,15 @@ export type RunInput = {
 /**
  * The stored session to resume, or null for a fresh one. Only an explicit
  * `freshSession` request starts fresh; a persona edit resumes, because the
- * new prompt arrives with the next process either way.
+ * new prompt arrives with the next process either way. A run in a session of
+ * its own (`ownSession`) never resumes the conversation's.
  */
 export function resumeIdFor(
   existing: { claudeSessionId: string | null } | null | undefined,
   freshSession: boolean,
+  ownSession = false,
 ): string | null {
-  return freshSession ? null : (existing?.claudeSessionId ?? null);
+  return freshSession || ownSession ? null : (existing?.claudeSessionId ?? null);
 }
 
 export type RunUsage = {
@@ -368,6 +425,8 @@ export async function runClaude(
   // log described a fresh start that never happened. It records the edit and
   // nothing more.
   const currentFingerprint = personaFingerprint();
+  const personaChanged =
+    existing?.systemPromptHash != null && existing.systemPromptHash !== currentFingerprint;
   if (
     existing?.claudeSessionId &&
     existing.systemPromptHash != null &&
@@ -387,13 +446,14 @@ export async function runClaude(
   // brand-new sessions where the row doesn't exist yet, this is a no-op
   // (UPDATE finds nothing); the row will be created by upsertSession in
   // turn.ts after the spawn, and the next turn will stamp then.
-  if (existing && existing.systemPromptHash !== currentFingerprint) {
+  const own = input.ownSession === true;
+  if (!own && existing && existing.systemPromptHash !== currentFingerprint) {
     store.setSystemPromptHash(input.sessionKey, currentFingerprint);
   }
   // A fresh session is started only when the caller asks for one (runModel
   // does on a provider switch). Everything below resumes this id, so it is
   // the one place that decides.
-  const resumeId = resumeIdFor(existing, input.freshSession === true);
+  const resumeId = resumeIdFor(existing, input.freshSession === true, own);
   const mcpConfigs = ensureMcpConfig(config);
   // Pick the lighter mcp config (no chrome-devtools) by default; switch to
   // the browser-enabled one only when the turn looks like it'll need it.
@@ -407,11 +467,16 @@ export async function runClaude(
   // down throws away the warm Chrome AND the cached prompt prefix, then
   // the next URL recycles back up. Downgrade happens naturally when the
   // worker is idle-evicted.
-  let needsBrowser = stickyBrowser(
-    input.sessionKey,
-    input.browserHint ?? envelopeNeedsBrowser(input.envelope),
-  );
-  if (!needsBrowser && getPool(config)?.currentRebindKey(input.sessionKey)?.includes("browser=1")) {
+  if (!browserStickyFile) {
+    keepBrowserChoicesIn(join(config.paths.data_dir, "state", "browser-sticky.json"));
+  }
+  const browserWanted = input.browserHint ?? envelopeNeedsBrowser(input.envelope);
+  let needsBrowser = own ? browserWanted : stickyBrowser(input.sessionKey, browserWanted);
+  if (
+    !own &&
+    !needsBrowser &&
+    getPool(config)?.currentRebindKey(input.sessionKey)?.includes("browser=1")
+  ) {
     needsBrowser = true;
   }
   // Guest sessions never get the chrome-devtools loadout, whatever the
@@ -430,13 +495,37 @@ export async function runClaude(
   const mcpConfigPath = loadout.path;
   const profile = modelProfileForSession(input.sessionKey, config);
 
+  // The person or group text, kept still while the cache is alive; what was
+  // added to the file since rides at the top of this turn's envelope. After
+  // the browser choice above, which reads the envelope as the person wrote it.
+  // A run in its own session renders the live file and keeps nothing: the
+  // kept text and its notes belong to the conversation's own prompt.
+  const subject = own
+    ? null
+    : prepareSubject(input, config, {
+        warm: getPool(config)?.currentRebindKey(input.sessionKey) != null,
+        personaChanged,
+      });
+  if (subject?.notesBlock)
+    input = { ...input, envelope: `${subject.notesBlock}\n\n${input.envelope}` };
+  if (subject) {
+    log.info("claude", "prompt", {
+      session: input.sessionKey,
+      hash: subject.hash.slice(0, 8),
+      subject: subject.mode,
+      ...(subject.reason ? { reason: subject.reason } : {}),
+      age_min: subject.ageMin,
+      ...(subject.notesBlock ? { new_notes_bytes: Buffer.byteLength(subject.notesBlock) } : {}),
+    });
+  }
+
   // Prep multimodal attachments first — if any succeed, switch the Claude
   // input format from plain text to stream-json so we can pass image blocks
   // alongside the envelope text. Fall back to text-only when the list is
   // empty (or nothing survived prep, e.g. all files oversize/unsupported).
   const inlineCacheDir = join(input.sandboxPath, ".inline-images");
   if (input.images && input.images.length > 0) mkdirSync(inlineCacheDir, { recursive: true });
-  const inlineImages = input.images ? prepareInlineImages(input.images, inlineCacheDir) : [];
+  const inlineImages = input.images ? await prepareInlineImages(input.images, inlineCacheDir) : [];
   // The legacy spawn-per-turn path uses `--input-format text` when there are
   // no inline images (cheaper, simpler payload). The pool path can't use
   // text mode: `claude -p --input-format text` waits for stdin EOF before
@@ -505,7 +594,7 @@ export async function runClaude(
     ...PROMPT_SNAPSHOT_ARGS,
     ...pluginDirArgs(config.claude.plugin_dirs, hostAccess(config), isGuest),
     "--append-system-prompt",
-    buildRunSystemPrompt(input, config),
+    buildRunSystemPrompt(subject ? { ...input, subjectText: subject.text } : input, config),
   ];
 
   const env = toolEnv(
@@ -568,7 +657,9 @@ export async function runClaude(
   // legacy spawn-per-turn path below so the failure-recovery behavior is
   // identical regardless of execution mode. The pool decides whether the
   // worker is fresh or reused.
-  const pool = getPool(config);
+  // A run in its own session never takes or replaces the conversation's
+  // warm worker: it is one process, started and ended here.
+  const pool = own ? null : getPool(config);
   if (pool) {
     return runViaPool({
       input,
@@ -581,12 +672,14 @@ export async function runClaude(
       useStreamJsonInput,
       needsBrowser,
       connections: loadout.connections,
+      subjectHash: subject?.hash.slice(0, 8) ?? "-",
       derivedId,
       existingSessionId: resumeId,
     });
   }
 
-  const onCompaction = compactionStamper(input.sessionKey, store);
+  // A compaction inside a run of its own is that run's, not the conversation's.
+  const onCompaction = own ? undefined : compactionStamper(input.sessionKey, store);
   const legacyOnTyping = (active: boolean) => {
     try {
       input.onTyping?.(active);
@@ -692,7 +785,7 @@ export async function runClaude(
   }
 
   const cold = await coldStartWithCollisionFallback(attempt, derivedId);
-  if (input.signal?.aborted) return cold;
+  if (input.signal?.aborted || own) return cold;
   if (cold.ok) {
     store.clearError(input.sessionKey);
     setImmediate(() =>
@@ -731,6 +824,8 @@ async function runViaPool(args: {
   needsBrowser: boolean;
   /** Which of the person's own servers the mcp-config holds (sessionMcpConfig). */
   connections: string;
+  /** The kept subject text's hash (prepareSubject), "-" when there is none. */
+  subjectHash: string;
   derivedId: string;
   existingSessionId: string | null;
 }): Promise<RunResult> {
@@ -744,6 +839,7 @@ async function runViaPool(args: {
     useStreamJsonInput,
     needsBrowser,
     connections,
+    subjectHash,
     derivedId,
   } = args;
   // Forward typing signals directly. The pool path may attempt multiple
@@ -825,6 +921,11 @@ async function runViaPool(args: {
     `host=${baseArgs[baseArgs.indexOf("--disallowedTools") + 1] ?? "?"}`,
     `model=${baseArgs[baseArgs.indexOf("--model") + 1] ?? "?"}`,
     `effort=${baseArgs[baseArgs.indexOf("--effort") + 1] ?? "?"}`,
+    // The kept subject text is in the system prompt. It changes only when a
+    // line the model was shown is gone from the file, or when no worker is
+    // left to keep it (subject-freeze.ts), so this recycles a warm worker for
+    // a correction and for nothing else.
+    `subj=${subjectHash}`,
   ].join("|");
 
   const perTurnIdleMs = args.config.claude.timeout_seconds * 1000;

@@ -30,12 +30,8 @@
     "afconvert",
     "ffmpeg",
     "ffprobe",
-    "osascript",
     "pdftotext",
     "pgrep",
-    "pkill",
-    "plutil",
-    "say",
     "sips",
     "swiftc"
   ],

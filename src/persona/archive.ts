@@ -244,7 +244,7 @@ export function archivePersonFile(
       const next = lines[i + 1] ?? "";
       if (!ARCHIVE_NOTE_RE.test(next)) {
         kept.push(
-          `_(older entries archived to archive/${liveName} — auto-recalled when relevant; searchable via memory_search)_`,
+          `_(older entries archived to archive/${liveName} — recalled automatically when relevant)_`,
         );
       }
     }

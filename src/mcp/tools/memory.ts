@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { z } from "zod";
-import { PEOPLE_DIR, PERSONA_DIR } from "../../model/persona.ts";
+import { PEOPLE_DIR, PERSONA_DIR, groupFilePath } from "../../model/persona.ts";
 import { appendDomainNote } from "../../persona/domains.ts";
 import {
   type SelfFile,
@@ -10,6 +10,7 @@ import {
   readSelfFile,
   writeSelfFile,
 } from "../../persona/self-memory.ts";
+import { chatIdFromKey, isGroupSession } from "../../sessions/key.ts";
 import type { ToolContext } from "../context.ts";
 import type { ToolDef } from "./types.ts";
 
@@ -138,25 +139,51 @@ function extractSnippet(text: string, queryTokens: string[], maxChars: number): 
   return `${prefix}${snippet}${suffix}`;
 }
 
-function loadPersonaFiles(): Array<{ source: string; text: string }> {
+/**
+ * The files memory_search reads: the top-level persona files, every person's
+ * file, and every person's archive. The archiver leaves a pointer to the
+ * archive in the live file, and until 2026-12-05 that pointer named this tool
+ * while the tool never read archives (3.0 MB archived against 1.5 MB live).
+ */
+export function loadPersonaFiles(
+  personaDir: string = PERSONA_DIR,
+  /** In a group: that group's file name, so its file and archive are read
+   *  too. No other group's (a group's notes stay in its own chat). */
+  opts: { groupFile?: string } = {},
+): Array<{ source: string; text: string }> {
   const files: Array<{ source: string; text: string }> = [];
 
   // Top-level persona files
   for (const name of ["IDENTITY.md", "SOUL.md", "AGENTS.md"]) {
-    const path = join(PERSONA_DIR, name);
+    const path = join(personaDir, name);
     if (existsSync(path)) {
       const text = readFileSync(path, "utf8").trim();
       if (text) files.push({ source: name, text });
     }
   }
 
-  // People files
-  if (existsSync(PEOPLE_DIR)) {
-    for (const entry of readdirSync(PEOPLE_DIR)) {
+  const peopleDir = personaDir === PERSONA_DIR ? PEOPLE_DIR : join(personaDir, "people");
+  for (const [dir, label] of [
+    [peopleDir, "people"],
+    [join(peopleDir, "archive"), "people/archive"],
+  ] as const) {
+    if (!existsSync(dir)) continue;
+    for (const entry of readdirSync(dir)) {
       if (!entry.endsWith(".md") || entry.endsWith(".bak")) continue;
-      const path = join(PEOPLE_DIR, entry);
+      const text = readFileSync(join(dir, entry), "utf8").trim();
+      if (text) files.push({ source: `${label}/${entry}`, text });
+    }
+  }
+
+  if (opts.groupFile) {
+    for (const [dir, label] of [
+      [join(personaDir, "groups"), "groups"],
+      [join(personaDir, "groups", "archive"), "groups/archive"],
+    ] as const) {
+      const path = join(dir, opts.groupFile);
+      if (!existsSync(path)) continue;
       const text = readFileSync(path, "utf8").trim();
-      if (text) files.push({ source: `people/${entry}`, text });
+      if (text) files.push({ source: `${label}/${opts.groupFile}`, text });
     }
   }
 
@@ -205,7 +232,39 @@ const RememberSubjectInput = z.object({
     ),
 });
 
-export function memoryTools(_ctx: ToolContext): ToolDef[] {
+const OUTCOMES = ["worked", "rejected", "mixed", "untested"] as const;
+
+/**
+ * Mends a `remember_about_subject` call whose `outcome` is a sentence. The
+ * description says one word, and 13 of 82 calls in the 11 days to 2026-12-05
+ * were refused for prose there; 4 of those lessons were never saved. The text
+ * goes on the end of `learned`, and the outcome is the word it starts with, or
+ * `untested` when it starts with none. A single unknown word is still refused.
+ */
+export function repairSubjectLesson(args: Record<string, unknown>): {
+  args: Record<string, unknown>;
+  notes: string[];
+} {
+  const outcome = args.outcome;
+  if (typeof outcome !== "string") return { args, notes: [] };
+  const text = outcome.trim();
+  const word = text.toLowerCase();
+  if ((OUTCOMES as readonly string[]).includes(word)) {
+    return word === outcome ? { args, notes: [] } : { args: { ...args, outcome: word }, notes: [] };
+  }
+  if (!/\s/.test(text)) return { args, notes: [] };
+  const lead = text.match(/^(worked|rejected|mixed|untested)\b/i)?.[1]?.toLowerCase();
+  const chosen = lead ?? "untested";
+  const learned = typeof args.learned === "string" ? args.learned.trim() : "";
+  return {
+    args: { ...args, outcome: chosen, learned: learned ? `${learned} Outcome: ${text}` : text },
+    notes: [
+      `outcome takes one word, so your text was added to the end of learned and the outcome recorded as ${chosen}.${lead ? "" : " If it worked, failed or was mixed, record the lesson again with that word."}`,
+    ],
+  };
+}
+
+export function memoryTools(ctx: ToolContext): ToolDef[] {
   return [
     {
       name: "remember_about_subject",
@@ -221,6 +280,7 @@ export function memoryTools(_ctx: ToolContext): ToolDef[] {
         "Indexed globally, so it surfaces by recall in any conversation, not just the one it came from. Write it so it is useful and fine for anyone to read: about the subject, no names or contact details.",
       ].join("\n"),
       inputSchema: RememberSubjectInput,
+      repair: repairSubjectLesson,
       handler: (args) => {
         try {
           const { path, appended } = appendDomainNote({
@@ -337,7 +397,7 @@ export function memoryTools(_ctx: ToolContext): ToolDef[] {
     {
       name: "memory_search",
       description:
-        "Search across all persona memory files (identity, soul, agents, memory, and all people files) for information matching your query. Use to recall facts about people, preferences, relationship history, or any stored context.",
+        "Search your memory files for information matching your query: identity, soul and agents, every person's file and the older notes archived out of them, and in a group, the group's own file and its archive. Use to recall facts about people, preferences, relationship history, or any stored context.",
       inputSchema: SearchInput,
       handler: (args) => {
         const maxResults = args.max_results ?? MAX_RESULTS;
@@ -350,7 +410,11 @@ export function memoryTools(_ctx: ToolContext): ToolDef[] {
           };
         }
 
-        const personaFiles = loadPersonaFiles();
+        const personaFiles = loadPersonaFiles(PERSONA_DIR, {
+          groupFile: isGroupSession(ctx.sessionKey)
+            ? basename(groupFilePath(chatIdFromKey(ctx.sessionKey)))
+            : undefined,
+        });
         const scored: MemoryChunk[] = [];
 
         for (const { source, text } of personaFiles) {

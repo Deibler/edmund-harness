@@ -2,6 +2,7 @@ import { deliverReply } from "../channels/deliver.ts";
 import { buildProactiveEnvelope } from "../channels/envelope.ts";
 import { isKeepQuiet } from "../channels/sanitize-outbound.ts";
 import type { Config } from "../config/config.ts";
+import { freshFireBlock } from "../cron/fresh-notes.ts";
 import { nextFire } from "../cron/next-fire.ts";
 import type { CronStore } from "../cron/store.ts";
 import type { CronJob } from "../cron/types.ts";
@@ -246,6 +247,7 @@ export async function fireBrownNose(
       sessionKey,
       onHeartbeat,
       recentThread,
+      crons,
     );
   } finally {
     acq.release();
@@ -262,6 +264,7 @@ async function fireImpl(
   sessionKey: SessionKey,
   onHeartbeat: (() => void) | undefined,
   recentThread: RecentThread,
+  crons: Pick<CronStore, "takeFreshFireNotes">,
 ): Promise<void> {
   const session = state.getSession(sessionKey);
   if (!session) {
@@ -287,7 +290,10 @@ async function fireImpl(
     }
   }
 
-  const envelope = buildProactiveEnvelope({
+  // A proactive fire is a turn of the conversation's own session: it is told
+  // what the conversation's fresh scheduled jobs sent (cron/fresh-notes.ts).
+  const freshFires = freshFireBlock(crons, sessionKey);
+  const proactive = buildProactiveEnvelope({
     brief: payload.brief,
     contextFiles: payload.contextFiles,
     tags: payload.tags,
@@ -296,6 +302,7 @@ async function fireImpl(
     recentThread: wakeThreadBlock(sessionKey, session.chatGuid, config, state, recentThread),
     ...(payload.forced ? { forced: { nudge: payload.nudge, ownerName: config.owner?.name } } : {}),
   });
+  const envelope = freshFires ? `${freshFires}\n\n${proactive}` : proactive;
 
   const started = Date.now();
   log.info("brown-nose-fire", "firing", {

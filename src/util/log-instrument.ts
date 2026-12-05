@@ -28,6 +28,20 @@ type Write = (entry: {
 let installed = false;
 let quiet = 0;
 
+/** Told of every synchronous child process: the command and how long it held the thread. */
+type SyncSpawnListener = (command: string, ms: number) => void;
+const syncSpawnListeners = new Set<SyncSpawnListener>();
+
+/**
+ * Hear about every synchronous spawn in this process (the loop monitor names
+ * what held the thread). Returns the undo. `node:child_process`'s spawnSync
+ * runs on `Bun.spawnSync`, so this sees both.
+ */
+export function onSyncSpawn(listener: SyncSpawnListener): () => void {
+  syncSpawnListeners.add(listener);
+  return () => syncSpawnListeners.delete(listener);
+}
+
 /**
  * The measuring tools themselves, while they run: `ps` is a child of the
  * daemon at the moment it lists the daemon's children, and would be in every
@@ -175,12 +189,38 @@ function argvOf(args: unknown[]): readonly unknown[] {
 }
 
 /**
+ * Commands whose exit status 1 means "found nothing", given their arguments.
+ * As warnings they were most of the warning records: in the four days to
+ * 2026-12-05, 1,048 `crontab -l` (no crontab), 322 `plutil -extract` (no such
+ * key), and `lsof`, `pgrep` and `pkill` finding no process.
+ */
+const NOTHING_FOUND: Record<string, (args: readonly string[]) => boolean> = {
+  crontab: (args) => args[0] === "-l",
+  plutil: (args) => args[0] === "-extract",
+  lsof: () => true,
+  pgrep: () => true,
+  pkill: () => true,
+};
+
+/**
  * A child that ended with a non-zero status failed, unless it was asked to
  * stop: the daemon lets the embedder go with SIGTERM every time it has been
- * idle for a minute, and that is not a warning. A kill, a crash or an abort is.
+ * idle for a minute, and that is not a warning. A child that caught the
+ * signal and exited with 128 + its number (143, 130) was asked too. A kill, a
+ * crash or an abort is a warning. So is exit status 1, except from a command
+ * that uses it to say it found nothing ({@link NOTHING_FOUND}).
  */
-function failed(code: number | null, signal: string | undefined): boolean {
+export function exitFailed(
+  argv: readonly unknown[],
+  code: number | null,
+  signal: string | undefined,
+): boolean {
   if (signal === "SIGTERM" || signal === "SIGINT" || signal === "SIGHUP") return false;
+  if (code === 143 || code === 130) return false;
+  if (code === 1) {
+    const words = argv.map((a) => (typeof a === "string" ? a : String(a)));
+    if (NOTHING_FOUND[basename(words[0] ?? "")]?.(words.slice(1))) return false;
+  }
   return code !== 0;
 }
 
@@ -219,7 +259,8 @@ function instrumentSpawn(write: Write): void {
       }
       try {
         const started = Date.now();
-        const described = describeCommand(argvOf(args));
+        const argv = argvOf(args);
+        const described = describeCommand(argv);
         const stillRunning = setTimeout(
           () => record("running", described, { pid: child.pid, ms: Date.now() - started }, false),
           LONG_RUNNING_MS,
@@ -233,7 +274,7 @@ function instrumentSpawn(write: Write): void {
               "exit",
               described,
               { pid: child.pid, code, ...(signal ? { signal } : {}), ms: Date.now() - started },
-              failed(code, signal),
+              exitFailed(argv, code, signal),
             );
           },
           () => clearTimeout(stillRunning),
@@ -247,12 +288,19 @@ function instrumentSpawn(write: Write): void {
         Bun,
         args,
       );
+      if (syncSpawnListeners.size > 0) {
+        try {
+          const command = String(argvOf(args)[0] ?? "?");
+          for (const listener of syncSpawnListeners) listener(command, Date.now() - started);
+        } catch {}
+      }
       if (quiet > 0) return result;
       try {
         const signal = (result as { signalCode?: string | null }).signalCode ?? undefined;
+        const argv = argvOf(args);
         record(
           "exit",
-          describeCommand(argvOf(args)),
+          describeCommand(argv),
           {
             pid: (result as { pid?: number }).pid,
             code: result.exitCode,
@@ -260,7 +308,7 @@ function instrumentSpawn(write: Write): void {
             ms: Date.now() - started,
             sync: true,
           },
-          failed(result.exitCode, signal),
+          exitFailed(argv, result.exitCode, signal),
         );
       } catch {}
       return result;

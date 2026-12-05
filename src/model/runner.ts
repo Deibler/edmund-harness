@@ -196,7 +196,10 @@ export async function runModel(
   const { profile, backend, transition } = sessionTransition(rawInput.sessionKey, config, store);
 
   let input = rawInput;
-  if (transition.switched) {
+  // A run in its own session (a fresh scheduled job) touches none of the
+  // conversation's model session: no switch, no stored id, no marks.
+  const own = rawInput.ownSession === true;
+  if (transition.switched && !own) {
     if (transition.priorBackend === "claude") {
       await evictWarmWorker(rawInput.sessionKey, `provider switch to ${backend}`);
     }
@@ -224,6 +227,7 @@ export async function runModel(
   } finally {
     releaseScreen(config, rawInput.sessionKey);
   }
+  if (own) return { ...result, backend };
   result = await dropRefusedThread(
     result,
     transition.sessionId,

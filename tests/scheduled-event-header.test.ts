@@ -21,7 +21,9 @@ describe("scheduledEventHeader", () => {
 
   test("the fired envelope uses it", () => {
     const fire = readFileSync(join(import.meta.dir, "../src/scheduler/fire.ts"), "utf8");
-    expect(fire).toContain("scheduledEventHeader(job.nextFireMs, now, latenessNote),");
+    expect(fire).toContain(
+      "const header = scheduledEventHeader(job.nextFireMs, now, latenessNote);",
+    );
     expect(fire).not.toContain("fired=${new Date(now).toISOString()}");
   });
 });

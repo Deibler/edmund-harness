@@ -1,4 +1,6 @@
+import { basename, join } from "node:path";
 import { z } from "zod";
+import { groupFilePath, readOptional } from "../../model/persona.ts";
 import { readPersonFile, writePersonFile } from "../../persona/crud.ts";
 import { type PersonSection, appendPersonNote } from "../../persona/write-note.ts";
 import { chatIdFromKey, isGroupSession, normalizeHandle } from "../../sessions/key.ts";
@@ -42,7 +44,9 @@ const ReadInput = z.object({
   handle: z
     .string()
     .optional()
-    .describe("Handle (phone E.164 or email). Omit in DMs to auto-target."),
+    .describe(
+      "Handle (phone E.164 or email). Omit in a DM for that person; omit in a group for the group's own file.",
+    ),
 });
 
 const WriteInput = z.object({
@@ -68,6 +72,33 @@ const NameInput = z.object({
     .describe("What they go by, e.g. 'Pat'. An empty string forgets a name set earlier."),
 });
 
+/**
+ * Section names the model reaches for that are not sections, and where that
+ * content belongs. The description already says there is no `preferences`
+ * section, and 19 of the 20 refused calls in the 11 days to 2026-12-05 used
+ * it; the other was the group section `recurring-topics`.
+ */
+const SECTION_ALIASES: Readonly<Record<string, PersonSection>> = {
+  preferences: "what-ive-learned",
+  "recurring-topics": "what-ive-learned",
+};
+
+/** Mends a `remember_about_person` call that names a section by an alias. */
+export function repairPersonNote(args: Record<string, unknown>): {
+  args: Record<string, unknown>;
+  notes: string[];
+} {
+  const section = args.section;
+  if (typeof section !== "string" || !Object.hasOwn(SECTION_ALIASES, section)) {
+    return { args, notes: [] };
+  }
+  const to = SECTION_ALIASES[section]!;
+  return {
+    args: { ...args, section: to },
+    notes: [`There is no "${section}" section, so the note was saved under ${to}.`],
+  };
+}
+
 export function personTools(ctx: ToolContext): ToolDef[] {
   return [
     {
@@ -78,6 +109,7 @@ export function personTools(ctx: ToolContext): ToolDef[] {
         "⚠️ CROSS-CHAT: notes here are injected into every future conversation involving this person (DMs with them, groups they're in, conversations where others mention them). See `remember_about_person` safety rules in AGENTS.md.",
       ].join("\n"),
       inputSchema: NoteInput,
+      repair: repairPersonNote,
       handler: (args) => {
         const handle = args.handle ?? deriveDmHandle(ctx);
         if (!handle) return errorResult("handle required in group sessions");
@@ -134,9 +166,15 @@ export function personTools(ctx: ToolContext): ToolDef[] {
     {
       name: "read_person_file",
       description:
-        "Fetch the current contents of a person's memory file. Use before `write_person_file` when you need to edit, restructure, or remove content.",
+        "Fetch the current contents of a person's memory file, whole: the copy in your prompt may be cut to fit. With no handle: in a DM, that person's; in a group, the group's own file. Use before `write_person_file` when you need to edit, restructure, or remove content.",
       inputSchema: ReadInput,
       handler: (args) => {
+        // The group's own file: the pointer at the end of a cut group text
+        // names this call.
+        if (!args.handle && isGroupSession(ctx.sessionKey)) {
+          const body = readOptional(groupFilePathFor(ctx));
+          return textResult(body ?? "(no file yet for this group)");
+        }
         const handle = args.handle ?? deriveDmHandle(ctx);
         if (!handle) return errorResult("handle required in group sessions");
         const file = readPersonFile(handle);
@@ -166,6 +204,13 @@ export function personTools(ctx: ToolContext): ToolDef[] {
       },
     },
   ];
+}
+
+/** Where the session's group file is; a test's context may name another folder. */
+function groupFilePathFor(ctx: ToolContext): string {
+  const path = groupFilePath(chatIdFromKey(ctx.sessionKey));
+  const dir = (ctx as { groupsDir?: string }).groupsDir;
+  return dir ? join(dir, basename(path)) : path;
 }
 
 function deriveDmHandle(ctx: ToolContext): string | null {

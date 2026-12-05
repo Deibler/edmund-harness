@@ -87,6 +87,20 @@ describe("probeUrl guard", () => {
   test("the default path refuses a private address before any request", async () => {
     await expect(probeUrl("http://127.0.0.1:1/nope")).rejects.toBeInstanceOf(SsrfBlockedError);
   });
+
+  test("a refused address is refused once, without the retry's wait", async () => {
+    let calls = 0;
+    const refuse = (async () => {
+      calls += 1;
+      throw new SsrfBlockedError("private address");
+    }) as unknown as typeof guardedFetch;
+    const started = performance.now();
+    await expect(
+      probeUrl("http://10.0.0.1/x", undefined, { fetchImpl: refuse, retryWaitMs: 2_000 }),
+    ).rejects.toBeInstanceOf(SsrfBlockedError);
+    expect(calls).toBe(1);
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
 });
 
 describe("probeUrl", () => {
@@ -105,6 +119,7 @@ describe("probeUrl", () => {
     try {
       const data = await probeUrl(`http://127.0.0.1:${server.port}/lsr.geojson`, undefined, {
         fetchImpl: plainFetch,
+        retryWaitMs: 10,
       });
       expect(hits).toBe(2);
       expect(data).toEqual({ features: [] });

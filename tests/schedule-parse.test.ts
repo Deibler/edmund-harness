@@ -51,3 +51,26 @@ describe("homeWallClockMs", () => {
     expect(homeWallClockMs(2026, 3, 8, 3, 30)).toBe(Date.UTC(2026, 2, 8, 7, 30)); // EDT
   });
 });
+
+describe("a time with a zone name after it", () => {
+  // The only schedule refused in the 30 days to 2026-12-05 (3 of 3).
+  test("is that wall-clock time in that zone", () => {
+    expect(parseSchedule("2026-11-30 09:00 America/New_York")).toEqual({
+      kind: "once",
+      atMs: Date.UTC(2026, 10, 30, 14, 0),
+    });
+    expect(parseSchedule("at 2026-07-01 09:00 America/Los_Angeles")).toEqual({
+      kind: "once",
+      atMs: Date.UTC(2026, 6, 1, 16, 0),
+    });
+    expect(parseSchedule("2026-11-30 09:00:30 UTC")).toEqual({
+      kind: "once",
+      atMs: Date.UTC(2026, 10, 30, 9, 0, 30),
+    });
+  });
+
+  test("an unknown zone or an impossible date is still refused", () => {
+    expect(() => parseSchedule("2026-11-30 09:00 Mars/Olympus")).toThrow();
+    expect(() => parseSchedule("2026-02-30 09:00 America/New_York")).toThrow();
+  });
+});

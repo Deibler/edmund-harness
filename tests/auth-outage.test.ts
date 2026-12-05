@@ -74,3 +74,19 @@ describe("scheduled jobs outlast a login outage", () => {
     expect(totalMs).toBeGreaterThan(8 * 60 * 60_000);
   });
 });
+
+describe("a network that cannot resolve names", () => {
+  // The exact text three fires failed with on 2026-11-13; none was retried.
+  test.each([
+    "Can't reach the API server — check your internet or DNS (ENOTFOUND)",
+    "Can’t reach the API server — check your internet or DNS",
+    "getaddrinfo ENOTFOUND api.anthropic.com",
+    "getaddrinfo EAI_AGAIN api.anthropic.com",
+  ])("%p is retried", (error) => {
+    expect(isRetryable(error)).toBe(true);
+  });
+
+  test("a refused request is still not retried", () => {
+    expect(isRetryable("invalid_request_error: prompt is too long")).toBe(false);
+  });
+});

@@ -1,10 +1,17 @@
 import { isOperatorActionable, isRetryable } from "../alerts/operator-alert.ts";
 import { type Offer, confirmDelivery, pickOffer } from "../announce/offer.ts";
-import { contextTokens, shouldCompact } from "../claude/auto-compact.ts";
+import {
+  COMPACT_QUIET_MS,
+  QuietCompactions,
+  compactNowOrQuiet,
+  contextTokens,
+  shouldCompact,
+} from "../claude/auto-compact.ts";
 import { takeSeenMidTurn } from "../claude/mid-turn.ts";
-import { compactWarmSession } from "../claude/runner.ts";
+import { compactWarmSession, injectIntoRunningTurn } from "../claude/runner.ts";
 import type { Config } from "../config/config.ts";
-import { cancelInboundRetries } from "../cron/retry-marker.ts";
+import { freshFireBlock } from "../cron/fresh-notes.ts";
+import { deliverySettles, settleBurst } from "../cron/retry-marker.ts";
 import type { CronStore } from "../cron/store.ts";
 import type { GuestGateContext } from "../gating/allowlist.ts";
 import { gateInbound, isAssistantMentioned, stripMention } from "../gating/allowlist.ts";
@@ -47,8 +54,8 @@ import { type SessionKey, chatIdFromKey } from "../sessions/key.ts";
 import { isMirrorSession, isSmsSession } from "../sessions/key.ts";
 import { isSessionStale } from "../sessions/staleness.ts";
 import { skillIndexFor } from "../skills/index-text.ts";
-import { takeSuggestion } from "../skills/suggest.ts";
-import { localDay, recordSpend, resumedRunSpend } from "../spend/ledger.ts";
+import { lateSuggestion, takeSuggestion } from "../skills/suggest.ts";
+import { localDay, recordCompaction, recordSpend, resumedRunSpend } from "../spend/ledger.ts";
 import { genId } from "../util/ids.ts";
 import { beginTurn, endTurn, withLogContext } from "../util/log-context.ts";
 import { humanCount, log, shortSession } from "../util/log.ts";
@@ -56,7 +63,7 @@ import { prefetchLinks } from "../web/link-prefetch.ts";
 import { clearCompact, registerCompact } from "./compact-gate.ts";
 import { deliverReply } from "./deliver.ts";
 import type { Deps } from "./deps.ts";
-import { buildEnvelope } from "./envelope.ts";
+import { buildEnvelope, lateSkillSuggestionNote } from "./envelope.ts";
 import {
   buildDowntimeNudge,
   buildHistoryBundle,
@@ -237,10 +244,14 @@ export async function handleBatch(
   // `backend` records which CLI's plan applies: claude injects /compact
   // into its warm worker, codex re-anchors (drops the thread id so the
   // next turn cold-starts with recent history).
-  const compactPlan: { wanted: boolean; backend: ModelBackend } = {
-    wanted: false,
-    backend: "claude",
-  };
+  const compactPlan: CompactPlan = { wanted: false, backend: "claude", context: 0, threshold: 0 };
+  // A turn is not a quiet moment: a compaction waiting for one waits again
+  // from this turn's end, if its threshold still trips there.
+  if (quietCompactions.cancel(key)) {
+    log.info("auto-compact", "wait cancelled — the conversation went on", {
+      session: shortSession(key),
+    });
+  }
   // Every record written while this turn runs carries the conversation and
   // the turn, whichever channel it lands in: `edmund logs trace` reads a turn
   // back across all of them.
@@ -306,7 +317,16 @@ export async function handleBatch(
       });
     } else if (compactPlan.wanted) {
       if (compactPlan.backend === "codex") reanchorCodexThread(key, deps);
-      else scheduleDeferredCompact(key, deps);
+      else if (compactNowOrQuiet(compactPlan.context, compactPlan.threshold) === "now") {
+        scheduleDeferredCompact(key, deps);
+      } else {
+        log.info("auto-compact", "waiting for a quiet moment", {
+          session: shortSession(key),
+          context: humanCount(compactPlan.context),
+          quiet_s: COMPACT_QUIET_MS / 1000,
+        });
+        quietCompactions.wait(key, () => scheduleDeferredCompact(key, deps));
+      }
     }
   }
 }
@@ -326,6 +346,18 @@ function reanchorCodexThread(key: SessionKey, deps: Deps): void {
     session: shortSession(key),
   });
 }
+
+/** What a finished turn asks of compaction (see handleBatch). */
+type CompactPlan = {
+  wanted: boolean;
+  backend: ModelBackend;
+  /** The context size that tripped it, and the threshold it crossed. */
+  context: number;
+  threshold: number;
+};
+
+/** Compactions waiting for their conversation to go quiet. */
+const quietCompactions = new QuietCompactions();
 
 /**
  * Run a tripped /compact in its OWN session-lock section, chained behind
@@ -364,11 +396,17 @@ function scheduleDeferredCompact(key: SessionKey, deps: Deps): void {
         const compactResult = await compactWarmSession(key, controller.signal);
         if (compactResult?.ok) {
           state.markCompacted(key);
+          recordCompaction(config.paths.data_dir, key, "applied");
           log.info("auto-compact", "applied in-place; session continues", {
             session: shortSession(key),
             dur_ms: compactResult.durationMs,
           });
         } else if (compactResult) {
+          recordCompaction(
+            config.paths.data_dir,
+            key,
+            controller.signal.aborted ? "aborted" : "failed",
+          );
           if (controller.signal.aborted) {
             // A message arrived mid-compact; the abort recycled the worker
             // so the incoming turn isn't stuck behind us. Expected path.
@@ -469,7 +507,7 @@ async function handleBatchInner(
   modelTurn: { id: string; signal: AbortSignal },
   // See handleBatch: flipped when usage trips the auto-compact threshold;
   // the compact itself runs after this locked section releases.
-  compactPlan: { wanted: boolean; backend: ModelBackend },
+  compactPlan: CompactPlan,
 ): Promise<void> {
   const { config, state, contacts, echoes, chatDb } = deps;
   const first = batch[0]!;
@@ -664,6 +702,19 @@ async function handleBatchInner(
       // the `send_failed` healer relaunches Messages. Re-enqueueing would
       // tight-loop because the next handleBatchInner would hit the same
       // wedge.
+      //
+      // Record the new inbound first. The sweeper only looks at a session
+      // whose last inbound is newer than its last outbound, and the outbox
+      // drainer stamps the outbound at the failed reply's time once it gets
+      // through: unrecorded, this message would look answered by a reply
+      // composed before it arrived.
+      state.markTurnStart({
+        sessionKey: key,
+        claudeSessionId,
+        chatGuid: first.chatGuid,
+        isGroup: isGroup ? 1 : 0,
+        lastInboundMs: batch[batch.length - 1]!.timestampMs,
+      });
       console.warn(
         `[outbox] ${shortSession(key)} flush failed (${flush.errors[0]?.slice(0, 100) ?? "no err"}); deferring to recovery sweeper`,
       );
@@ -797,6 +848,22 @@ async function handleBatchInner(
       });
     if (delivery.silenced)
       console.log(`[outbound] ${shortSession(key)} silenced (sanitizer collapsed reply)`);
+    // A sent reply and a chosen silence both settle the burst; only a failed
+    // send leaves it owed (settleBurst in cron/retry-marker.ts).
+    if (deliverySettles(delivery)) {
+      state.upsertSession({
+        sessionKey: key,
+        claudeSessionId,
+        chatGuid: first.chatGuid,
+        isGroup: isGroup ? 1 : 0,
+        lastInboundMs,
+        lastOutboundMs: Date.now(),
+      });
+      // Any inbound-retry cron queued by an earlier failed attempt at this
+      // burst is now stale. Letting it fire would re-invoke the model on a
+      // resolved failure and send a second reply.
+      settleBurst(state, deps.crons, key);
+    }
     if (mirrorTurn && delivery.sent === 0) {
       await deps.mirrorLifecycle?.onSettled(modelTurn.id, delivery.silenced ? "silent" : "error");
     }
@@ -847,18 +914,6 @@ async function handleBatchInner(
       }
     }
     if (delivery.sent > 0) {
-      state.upsertSession({
-        sessionKey: key,
-        claudeSessionId,
-        chatGuid: first.chatGuid,
-        isGroup: isGroup ? 1 : 0,
-        lastInboundMs,
-        lastOutboundMs: Date.now(),
-      });
-      // The burst is answered — any inbound-retry cron queued by an earlier
-      // failed attempt at it is now stale. Letting it fire would re-invoke
-      // the model on a resolved failure and send a second reply.
-      cancelInboundRetries(deps.crons, key);
       console.log(
         `[outbound] ${shortSession(key)} → sent  ${delivery.sent} chunk${delivery.sent === 1 ? "" : "s"}`,
       );
@@ -1177,15 +1232,26 @@ async function handleBatchInner(
     // Only on the first model iteration: a tool-using turn loops through here
     // several times, and re-suggesting the same skill on each pass would read
     // as nagging to a model that has already decided against it.
-    const skillSuggestions =
-      iter === 0
-        ? [
-            ...new Set([
-              ...(await takeSuggestion(suggestPromise, config.skill_suggest.wait_ms, key)),
-              ...recallResult.skillSuggestions,
-            ]),
-          ].slice(0, 3)
-        : [];
+    // The suggester's answer, if it has come; one still out goes to the
+    // running turn at its next tool step (src/skills/suggest.ts).
+    let skillSuggestions: string[] = [];
+    let lateSkills: { poke: () => void; end: () => void } | null = null;
+    if (iter === 0) {
+      const taken = await takeSuggestion(suggestPromise);
+      skillSuggestions = [...new Set([...taken.names, ...recallResult.skillSuggestions])].slice(
+        0,
+        3,
+      );
+      if (taken.late) {
+        const named = new Set(skillSuggestions);
+        lateSkills = lateSuggestion({
+          late: taken.late.then((names) => names.filter((n) => !named.has(n))),
+          sessionKey: key,
+          note: lateSkillSuggestionNote,
+          inject: (text) => injectIntoRunningTurn(key, text),
+        });
+      }
+    }
 
     const baseEnvelope = buildEnvelope({
       messages: cleaned,
@@ -1262,10 +1328,14 @@ async function handleBatchInner(
       bufferedGuest.length > 0
         ? `${guestBufferNote(bufferedGuest)}\n\n---\n\n${withCall}`
         : withCall;
+    // What this conversation's fresh scheduled jobs sent since its last
+    // turn (cron/fresh-notes.ts). Taken once, on the first pass.
+    const freshFires = iter === 0 ? freshFireBlock(deps.crons, key) : null;
+    const withFreshFires = freshFires ? `${freshFires}\n\n${withGuestBuffer}` : withGuestBuffer;
     const envelope =
       isCoalesce && prevDraft
-        ? `${coalesceNote(prevDraft)}\n\n---\n\n${withGuestBuffer}`
-        : withGuestBuffer;
+        ? `${coalesceNote(prevDraft)}\n\n---\n\n${withFreshFires}`
+        : withFreshFires;
 
     // Unified context summary: what's actually going into this turn. One
     // line covers the model invocation so the operator doesn't need to
@@ -1329,7 +1399,7 @@ async function handleBatchInner(
     }
     armLivenessTyping();
     const turnStartedAt = Date.now();
-    const result = await runModel(
+    const modelRun = runModel(
       {
         sessionKey: key,
         envelope,
@@ -1366,6 +1436,7 @@ async function handleBatchInner(
           }
         },
         onActivity: (activity, detail) => {
+          lateSkills?.poke();
           if (mirrorTurn) void deps.mirrorLifecycle?.onActivity(modelTurn.id, activity, detail);
         },
         onTextDelta: (text) => {
@@ -1392,6 +1463,11 @@ async function handleBatchInner(
       config,
       state,
     );
+    // Ended before anything after the turn runs, thrown or not: a late
+    // suggestion must never reach the next turn.
+    const endLateSkills = () => lateSkills?.end();
+    modelRun.then(endLateSkills, endLateSkills);
+    const result = await modelRun;
     const seenNow = takeSeenMidTurn(key);
     if (result.ok) for (const u of seenNow) seenMidTurn.add(u);
     // Model time is over either way — a notice after this point would race
@@ -1408,6 +1484,11 @@ async function handleBatchInner(
       durMs: Date.now() - turnStartedAt,
       contextTokens: result.ok ? (result.contextTokens ?? null) : null,
     });
+    if (result.ok) {
+      for (const c of result.compactions ?? []) {
+        if (c.trigger === "auto") recordCompaction(config.paths.data_dir, key, "auto");
+      }
+    }
     if (!result.ok) {
       // Errored before the model produced a reply — stop the bubble if it
       // was up, otherwise it'd pulse for ~30s after the operator alert.
@@ -1469,6 +1550,8 @@ async function handleBatchInner(
       if (!shouldCompact(result.usage, compactCfg, result.contextTokens, compacted)) return;
       compactPlan.wanted = true;
       compactPlan.backend = result.backend;
+      compactPlan.context = result.contextTokens ?? contextTokens(result.usage);
+      compactPlan.threshold = compactCfg.threshold_tokens;
       // Claude compacts in place (/compact into the warm worker). Codex has
       // no equivalent — its exec threads just grow, and the first live day
       // proved it: nothing bounded the thread, context ballooned past 260k
@@ -1518,7 +1601,7 @@ async function handleBatchInner(
       typing?.stop();
       // Burst handled (via tools or deliberate silence) — same staleness
       // rule as the delivered path: drop any queued inbound retries.
-      cancelInboundRetries(deps.crons, key);
+      settleBurst(state, deps.crons, key);
       console.log(`[outbound] ${shortSession(key)} tool-only (no text reply)`);
       if (mirrorTurn) await deps.mirrorLifecycle?.onSettled(modelTurn.id, "tool-only");
       callVoice?.onTurnSettled(modelTurn.id, "tool-only");

@@ -40,17 +40,49 @@ returns empty and the conversation looks one-sided. An ad-hoc parser that
 returns empty on rich-text bodies makes a delivered message look unsent; check
 `is_delivered` instead.
 
-## The known-flaky test set: do not chase it
-`SpeechSidecar` (3) fails on a clean baseline. `evaluateTrigger`,
-`DataTriggerWatcher`, `runRefreshScriptSource`, `RefreshWatcher`,
-`protectStdout` flap under parallel load and pass in isolation. The baseline
-itself varies run to run with unchanged code. **Compare the failing set, never
-the count.** Run `bun test ./tests/`, with the `./`. Without it bun reads the
-argument as a name filter over the whole checkout: it also runs the stale
-copies in the `sandbox/*/wt/` worktrees and vendored specs, and holds about
-14,000 file descriptors open, which leaves child processes' piped output empty
-(the ffprobe round-trip then fails). Measured 2026-09-23: 30 descriptors by
-path against 14,290 by filter.
+## Running the tests: in parallel, with `./` paths
+`bun run test` runs every test file in six worker processes (`--parallel`):
+about 23 s on the Mac mini against 155 s one file at a time (measured
+2026-12-05, 371 files; ten workers were slower, with the daemon running).
+The files' times add up to about 135 s, so the wall time is bounded by that
+over six and by the slowest file, `calls-manager` at 22 s. What makes a file
+slow here is waiting on a real clock: a retry's fixed pause, a supervisor's
+sync interval, a child process that lingers. Give the code a seam for the
+wait rather than shrinking a test's margins (`retryWaitMs` in `probeUrl`,
+`touchThrottleMs` in `SessionLocks`).
+
+`bun run test:changed` runs only the files whose imports reach a file
+changed since `origin/main`; it cannot see a test that reads a source file
+as text (the source checks), so it is for iterating, not for a push.
+`bun run ci` runs everything CI runs, on the committed tree in a throwaway
+worktree with the example config, in about 30 s: run it before a push.
+In the checkout itself the tests read the live `config.toml`.
+
+CI runs the tests as two shards on Macs, each with a worker per core,
+balanced by the last run's file times, and the static checks, the front ends
+and the audit on Linux, all at once (`.github/workflows/ci.yml`). Every
+install starts from a cache of the downloads: a cold `bun install` took 12 s
+or 367 s depending on the registry that minute.
+
+Run test files by path, with the `./`. Without it bun reads the argument as a
+name filter over the whole checkout: it also runs the stale copies in the
+`sandbox/*/wt/` worktrees and vendored specs, and holds about 14,000 file
+descriptors open, which leaves child processes' piped output empty (the
+ffprobe round-trip then fails). Measured 2026-09-23: 30 descriptors by path
+against 14,290 by filter. `tests/test-invocation.test.ts` holds the package
+scripts and CI to it, and reads a CI command only on its first line.
+
+Files run side by side now, so a test must not depend on what another file
+is doing. Two that did were fixed on 2026-12-05. The agent-runner tests read
+the log as soon as the heartbeat was set, and the heartbeat is set by the
+CLI's first line, not by the message they looked for (about one run in six,
+`main` included). The turn detector rendered its speech with `say` at each
+run, and a render made while another `say` runs is different audio: one of
+eight scored 0.44 against the usual 0.73 (its clips are fixtures now).
+`SpeechSidecar`, `evaluateTrigger`, `DataTriggerWatcher`,
+`runRefreshScriptSource`, `RefreshWatcher` and `protectStdout` were known to
+flap under load; none failed in four parallel runs that day, which is too
+few to call them fixed. **Compare the failing set, never the count.**
 
 ## `sandbox/` and `persona/sessions/` may be symlinks to another disk
 Keeping the old paths as symlinks keeps every absolute path in cron jobs,
@@ -670,19 +702,54 @@ lines before moving it. It asks once and never holds a turn, and it must
 stay that way: the address check and the screen guard share Jev's three
 slots with it.
 
-Its wait is counted from when the turn is ready to use the answer, not from
-when the question was asked (`takeSuggestion`). The first real message after
-it went in logged its answer 1,442 ms later against a 1,500 ms deadline, 17
-ms after recall finished: recall had held the daemon's one thread for 1,320
-ms of that. Recall takes over a second on about one message in eight (140 of
-1,130 in eleven days). Anything timed in the daemon while recall runs is
-timing recall.
+Since 2026-12-05 the turn does not wait for it at all. `takeSuggestion` takes
+an answer that is already in (after the callbacks the thread owes), and one
+that comes later is written into the running turn at its next tool step
+(`lateSuggestion`, through the mid-turn queue); one that comes after the turn
+is only logged. It had a 1,500 ms wait before that, and the first real
+message logged its answer 1,442 ms later, 17 ms after recall finished: recall
+had held the daemon's one thread for 1,320 ms of it. Recall takes over a
+second on about one message in eight (140 of 1,130 in eleven days). Anything
+timed in the daemon while recall runs is timing recall.
+
+## A person file in the prompt is frozen while the cache is alive
+The person or group file is the last thing in the system prompt, and any
+change to it rewrote the conversation's cached prompt: the maintainer edits
+files many times a day. Since 2026-12-05 each conversation keeps the text
+its cache was written with (`src/model/subject-freeze.ts`, snapshots in
+`data/state/subject-snapshots/`). Lines added since are shown once in the
+turn's envelope; a line removed that is not in the archive (a correction)
+refreshes at once; idle past 55 minutes, a snapshot over 6 hours old or a
+persona edit refreshes only at a cold start. The file is also cut to 12 KB in
+a DM and 8 KB in a group, ending with where the whole of it is
+(`src/model/subject.ts`), and `tests/prompt-budget.test.ts` holds the whole
+prompt to a ceiling. So a change to a person file does not reach the prompt
+when it is saved, and a test that reads the prompt has to say which state it
+expects.
+
+## A job can run in a session of its own
+`schedule_reminder` takes `context: "fresh"` (default `"conversation"`). A
+fresh fire runs with `ownSession`: no pool, no stored session, nothing
+written back to the conversation's session, the recent thread in its
+envelope, and booked as `cron-fresh`. What it sent is read back from chat.db
+when it ends (`fresh_fire_notes`) and put at the top of the conversation's
+next turn, inbound, scheduled or proactive, once. A fresh job cannot see what
+was said in the conversation, so it suits a self-contained recurring job, not
+a reminder about something said.
 
 ## stdout is sacred in MCP servers
 `src/mcp/server.ts` speaks JSON-RPC over stdout. A stray `console.log` corrupts
 the stream. `protectStdout()` redirects the console to stderr; don't remove it.
 An unsupported zod type in a tool schema publishes an **empty** schema and the
 model then guesses the call shape.
+
+A stdio server has to leave when its input ends. The SDK's server transport
+does not notice the end (SDK 1.32), and its client's `close()` ends the
+child's input, waits 2 s for it to exit, then signals it. A person's MCP
+bridge (`src/connections/bridge.ts`) stayed up for those 2 s at every close
+until 2026-12-05, because the keyed service it had started kept it alive;
+it now exits on `end`. Whether the CLI closes `src/mcp/server.ts` the same
+way has not been measured.
 
 ---
 

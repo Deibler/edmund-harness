@@ -124,6 +124,10 @@ export const CONFIG_LAYOUT: LayoutTier[] = [
       },
       { name: "alerts", note: "Where operator alerts go (auth failures, crashes)." },
       {
+        name: "heartbeat",
+        note: "The watch outside this Mac, which texts the operator when Edmund goes quiet.",
+      },
+      {
         name: "security",
         note: "Trust policy: what the model may touch on this Mac and what contacts get.",
       },

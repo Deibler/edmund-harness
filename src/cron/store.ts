@@ -5,7 +5,7 @@ import { z } from "zod";
 import { openDb } from "../db/open.ts";
 import { genId } from "../util/ids.ts";
 import { nextFire } from "./next-fire.ts";
-import type { CronJob, JobInput, JobSchedule } from "./types.ts";
+import type { CronJob, FreshFireNote, JobContext, JobInput, JobSchedule } from "./types.ts";
 
 /** Runtime shape check for the `schedule_json` blob — guards against a
  * hand-edited DB or a schema drift feeding garbage into the scheduler. */
@@ -53,6 +53,7 @@ const FiredJobSchema = z.object({
   gracePeriodMs: z.number().nullable(),
   attachImages: z.array(z.string()).nullable(),
   harnessWritten: z.boolean(),
+  context: z.enum(["conversation", "fresh"]).optional(),
 });
 
 function parseJobSchedule(raw: string): JobSchedule | null {
@@ -62,6 +63,9 @@ function parseJobSchedule(raw: string): JobSchedule | null {
     return null;
   }
 }
+
+/** The most fresh-fire notes a session keeps for its next turn. */
+export const FRESH_NOTES_KEPT = 50;
 
 export class CronStore {
   private db: Database;
@@ -103,6 +107,28 @@ export class CronStore {
     } catch {
       // Column already exists.
     }
+    // Migration: which context a fire runs in (CronJob.context).
+    try {
+      this.db.exec("ALTER TABLE jobs ADD COLUMN context TEXT NOT NULL DEFAULT 'conversation'");
+    } catch {
+      // Column already exists.
+    }
+    // Fresh fires the conversation has not been told of yet.
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS fresh_fire_notes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_key TEXT NOT NULL,
+        job_id TEXT NOT NULL,
+        event TEXT NOT NULL,
+        started_ms INTEGER NOT NULL,
+        ended_ms INTEGER NOT NULL,
+        sends_json TEXT NOT NULL DEFAULT '[]'
+      );
+      CREATE INDEX IF NOT EXISTS fresh_fire_notes_session_idx ON fresh_fire_notes(session_key, id);
+    `);
+    // Notes of fires that sent nothing were kept for a few hours on
+    // 2026-12-05 and are never shown; a job-only session would hold them forever.
+    this.db.exec("DELETE FROM fresh_fire_notes WHERE sends_json = '[]'");
     // When each scheduled fire ran, so the next fire can look up in chat.db
     // what it sent and whether anyone answered (see scheduler/reception.ts).
     this.db.exec(`
@@ -145,6 +171,67 @@ export class CronStore {
     return rows.reverse().map((r) => ({ startedMs: r.started_ms, endedMs: r.ended_ms }));
   }
 
+  /**
+   * A fresh fire ended: its conversation is told at its next turn. A fire
+   * that sent nothing is not kept (there is nothing to tell), and a session
+   * keeps its newest FRESH_NOTES_KEPT: a session with no turns of its own
+   * (a job-only one) never takes its notes, and must not grow a row a fire.
+   * Returns whether the note was kept.
+   */
+  noteFreshFire(sessionKey: string, note: FreshFireNote): boolean {
+    if (note.sends.length === 0) return false;
+    this.db
+      .query(
+        "INSERT INTO fresh_fire_notes(session_key, job_id, event, started_ms, ended_ms, sends_json) VALUES (?,?,?,?,?,?)",
+      )
+      .run(
+        sessionKey,
+        note.jobId,
+        note.event,
+        note.startedMs,
+        note.endedMs,
+        JSON.stringify(note.sends),
+      );
+    this.db
+      .query(
+        `DELETE FROM fresh_fire_notes WHERE session_key = ? AND id NOT IN (
+           SELECT id FROM fresh_fire_notes WHERE session_key = ? ORDER BY id DESC LIMIT ?)`,
+      )
+      .run(sessionKey, sessionKey, FRESH_NOTES_KEPT);
+    return true;
+  }
+
+  /**
+   * The fresh fires this conversation has not been told of, oldest first, at
+   * most `max` (the newest); every one is forgotten here, told or not.
+   */
+  takeFreshFireNotes(sessionKey: string, max = 8): { notes: FreshFireNote[]; dropped: number } {
+    const rows = this.db
+      .query(
+        "SELECT job_id, event, started_ms, ended_ms, sends_json FROM fresh_fire_notes WHERE session_key = ? ORDER BY id",
+      )
+      .all(sessionKey) as Array<{
+      job_id: string;
+      event: string;
+      started_ms: number;
+      ended_ms: number;
+      sends_json: string;
+    }>;
+    if (rows.length === 0) return { notes: [], dropped: 0 };
+    this.db.query("DELETE FROM fresh_fire_notes WHERE session_key = ?").run(sessionKey);
+    const kept = rows.slice(-max);
+    return {
+      notes: kept.map((r) => ({
+        jobId: r.job_id,
+        event: r.event,
+        startedMs: r.started_ms,
+        endedMs: r.ended_ms,
+        sends: parseSends(r.sends_json),
+      })),
+      dropped: rows.length - kept.length,
+    };
+  }
+
   create(input: JobInput): CronJob {
     const now = Date.now();
     const next = nextFire(input.schedule, now);
@@ -164,10 +251,11 @@ export class CronStore {
       gracePeriodMs,
       attachImages,
       harnessWritten: input.harnessWritten === true,
+      context: input.context ?? "conversation",
     };
     this.db
       .query(
-        "INSERT INTO jobs(id, session_key, system_event, schedule_json, next_fire_ms, created_at, last_fired_ms, status, grace_period_ms, attach_images_json, harness_written) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO jobs(id, session_key, system_event, schedule_json, next_fire_ms, created_at, last_fired_ms, status, grace_period_ms, attach_images_json, harness_written, context) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
       )
       .run(
         job.id,
@@ -181,6 +269,7 @@ export class CronStore {
         gracePeriodMs,
         attachImages ? JSON.stringify(attachImages) : null,
         job.harnessWritten ? 1 : 0,
+        job.context ?? "conversation",
       );
     return job;
   }
@@ -252,7 +341,12 @@ export class CronStore {
    */
   update(
     id: string,
-    changes: { schedule?: JobSchedule; systemEvent?: string; gracePeriodMs?: number | null },
+    changes: {
+      schedule?: JobSchedule;
+      systemEvent?: string;
+      gracePeriodMs?: number | null;
+      context?: JobContext;
+    },
   ): CronJob | null {
     const job = this.get(id);
     if (!job || job.status !== "active") return null;
@@ -265,11 +359,20 @@ export class CronStore {
     // Only the updater's code knows who wrote new text, and today every
     // caller is a model tool, so rewritten text is never the harness's.
     const harnessWritten = job.harnessWritten && newEvent === job.systemEvent;
+    const newContext = changes.context ?? job.context ?? "conversation";
     this.db
       .query(
-        "UPDATE jobs SET system_event=?, schedule_json=?, next_fire_ms=?, grace_period_ms=?, harness_written=? WHERE id=? AND status='active'",
+        "UPDATE jobs SET system_event=?, schedule_json=?, next_fire_ms=?, grace_period_ms=?, harness_written=?, context=? WHERE id=? AND status='active'",
       )
-      .run(newEvent, JSON.stringify(newSchedule), newNext, newGrace, harnessWritten ? 1 : 0, id);
+      .run(
+        newEvent,
+        JSON.stringify(newSchedule),
+        newNext,
+        newGrace,
+        harnessWritten ? 1 : 0,
+        newContext,
+        id,
+      );
     return {
       ...job,
       systemEvent: newEvent,
@@ -277,6 +380,7 @@ export class CronStore {
       nextFireMs: newNext,
       gracePeriodMs: newGrace,
       harnessWritten,
+      context: newContext,
     };
   }
 
@@ -560,6 +664,15 @@ export class CronStore {
   }
 }
 
+function parseSends(raw: string): string[] {
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((s): s is string => typeof s === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
 type RawRow = {
   id: string;
   session_key: string;
@@ -572,6 +685,7 @@ type RawRow = {
   grace_period_ms: number | null;
   attach_images_json: string | null;
   harness_written: number | null;
+  context?: string | null;
 };
 
 /** Hydrate a DB row into a CronJob, or `null` if its schedule blob is
@@ -607,5 +721,6 @@ function rowToJob(r: RawRow): CronJob | null {
     gracePeriodMs: r.grace_period_ms,
     attachImages,
     harnessWritten: r.harness_written === 1,
+    context: r.context === "fresh" ? "fresh" : "conversation",
   };
 }

@@ -84,23 +84,49 @@ describe("a message written to a running turn", () => {
     }
   });
 
-  test("is refused while no tool step is in flight", async () => {
-    const { w } = worker();
+  test("one that arrives while the model thinks is written at its next tool step and joins", async () => {
+    const { w, sessionKey } = worker();
     try {
-      const done = w.turn({ stdinPayload: user("notool") });
-      // The turn is pending but no tool has started: the model may be writing
-      // its final reply, and a message now would become a turn of its own.
-      expect(w.inject("too late")).toEqual({ ok: false, reason: "no tool step in flight" });
+      const done = w.turn({ stdinPayload: user("think first") });
+      await Bun.sleep(50);
+      const joined: boolean[] = [];
+      const shown = w.inject("Sam: what time is the game?", (j) => joined.push(j));
+      expect(shown).toMatchObject({ ok: true, queued: true });
       const r = await done;
-      expect(r.ok && r.reply).toBe("no tool");
-      expect(r.ok && r.seenMidTurn).toEqual([]);
-      expect(w.inject("between turns")).toEqual({ ok: false, reason: "no turn running" });
+      expect(r.ok && r.reply).toBe("done; saw: Sam: what time is the game?");
+      if (!r.ok || !shown.ok) return;
+      expect(r.seenMidTurn).toEqual([shown.uuid]);
+      expect([...takeSeenMidTurn(sessionKey)]).toEqual([shown.uuid]);
+      expect(joined).toEqual([true]);
     } finally {
       await w.shutdown("test done");
     }
   });
 
-  test("is refused once the tool step has returned and the reply is being written", async () => {
+  test("one queued in a turn with no tool step left is never written, and is told so", async () => {
+    const { w } = worker();
+    try {
+      const done = w.turn({ stdinPayload: user("notool") });
+      // The turn is pending but no tool has started: the model may be writing
+      // its final reply, and a message written now would become a turn of its
+      // own. It waits instead, and this turn has no tool step to carry it.
+      const joined: boolean[] = [];
+      expect(w.inject("too late", (j) => joined.push(j))).toMatchObject({ ok: true, queued: true });
+      const r = await done;
+      expect(r.ok && r.reply).toBe("no tool");
+      expect(r.ok && r.seenMidTurn).toEqual([]);
+      expect(joined).toEqual([false]);
+      await Bun.sleep(50);
+      expect(w.isDead).toBe(false);
+      expect(w.inject("between turns")).toEqual({ ok: false, reason: "no turn running" });
+      const next = await w.turn({ stdinPayload: user("again") });
+      expect(next.ok && next.reply).toBe("done: again");
+    } finally {
+      await w.shutdown("test done");
+    }
+  });
+
+  test("one that arrives once the tool step has returned waits, and the worker carries on", async () => {
     const { w } = worker([], { FAKE_FINAL_MS: "300" });
     try {
       let phase = "";
@@ -116,9 +142,10 @@ describe("a message written to a running turn", () => {
         },
       });
       await returned;
-      expect(w.inject("Sam: hello?")).toEqual({ ok: false, reason: "no tool step in flight" });
+      expect(w.inject("Sam: hello?")).toMatchObject({ ok: true, queued: true });
       const r = await done;
       expect(r.ok && r.reply).toBe("done: the long job");
+      await Bun.sleep(50);
       expect(w.isDead).toBe(false);
     } finally {
       await w.shutdown("test done");

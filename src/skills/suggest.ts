@@ -181,49 +181,104 @@ export function makeSkillSuggester(deps: {
   };
 }
 
-const afterPendingCallbacks = () => new Promise<void>((resolve) => setImmediate(resolve));
+/**
+ * One full pass of the event loop: an answer whose timer or socket came due
+ * while the thread was busy is delivered by then, whichever phase this was
+ * called from. About a millisecond.
+ */
+const afterPendingCallbacks = async () => {
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+};
 
 /**
- * What a turn does with the answer at the moment it is ready to use one.
+ * What a turn does with the answer at the moment it is ready to use one: take
+ * it if it has come, and otherwise go on without waiting.
  *
- * The first real message after this went in showed why the wait cannot be
- * timed from when the question was asked: the answer was logged 1,442 ms
- * later, 17 ms after recall finished, because recall had held the thread
- * for 1,320 ms of that (it takes over a second on about one message in
- * eight). A deadline counted from the start would expire, on a slow recall,
- * with the answer already here and nobody free to read it.
+ * It used to wait up to `wait_ms` more. The answer took a median 903 ms (90th
+ * percentile 1.2 s) on 596 messages and named a skill on 10.9% of them, so
+ * the wait was in front of nearly every reply for a name on one in nine. An
+ * answer that comes after the turn began goes to it at its next tool step
+ * instead (`lateSuggestion`); a turn that makes no tool call does without.
  *
- * So an answer that has arrived is taken, however long ago it was asked
- * for, and one that has not is waited for `waitMs` more and no longer.
+ * What arrived while the thread was busy is taken, however long ago it was
+ * asked for: the first real message after this went in logged its answer
+ * 17 ms after recall finished, recall having held the thread for 1,320 ms.
  */
 export async function takeSuggestion(
   pending: Promise<string[]>,
-  waitMs: number,
-  sessionKey = "",
-): Promise<string[]> {
+): Promise<{ names: string[]; late: Promise<string[]> | null }> {
   const box: { answer: string[] | null } = { answer: null };
   const settled = pending.then(
     (names) => {
       box.answer = names;
+      return names;
     },
     () => {
       box.answer = [];
+      return [] as string[];
     },
   );
   // Let what arrived while the thread was busy be delivered.
   await afterPendingCallbacks();
-  if (box.answer) return box.answer;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  await Promise.race([
-    settled,
-    new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, Math.max(0, waitMs));
-    }),
-  ]);
-  clearTimeout(timer);
-  // The answer and the end of the wait can come due in the same pass.
-  if (!box.answer) await afterPendingCallbacks();
-  if (box.answer) return box.answer;
-  log.info("skills", "suggestion not waited for", { session: sessionKey, waited_ms: waitMs });
-  return [];
+  if (box.answer) return { names: box.answer, late: null };
+  return { names: [], late: settled };
+}
+
+/** What `inject` reports: written, waiting for a tool step, or refused. */
+type Shown = { ok: true; queued?: boolean } | { ok: false; reason: string };
+
+/**
+ * Give a turn the suggestion that came after it began. The running worker
+ * holds it until the turn's next tool step (`Worker.inject`), so it never
+ * lands while the model writes its last reply. The worker cannot take it
+ * before the turn has started, so `poke` tries again: the turn calls it on
+ * each sign of activity. `end` is the turn's end; anything later is dropped.
+ */
+export function lateSuggestion(opts: {
+  late: Promise<string[]>;
+  sessionKey: string;
+  note: (names: string[]) => string;
+  inject: (text: string) => Shown;
+}): { poke: () => void; end: () => void } {
+  const asked = Date.now();
+  let names: string[] | null = null;
+  let given = false;
+  let ended = false;
+  const give = () => {
+    if (ended || given || !names || names.length === 0) return;
+    const r = opts.inject(opts.note(names));
+    if (!r.ok) return;
+    given = true;
+    log.info("skills", "suggestion given to the running turn", {
+      session: opts.sessionKey,
+      shown: names.join(","),
+      at: r.queued ? "next tool step" : "now",
+      after_ms: Date.now() - asked,
+    });
+  };
+  void opts.late.then((n) => {
+    names = n;
+    if (ended && n.length > 0) {
+      log.info("skills", "suggestion came after the turn", {
+        session: opts.sessionKey,
+        shown: n.join(","),
+        after_ms: Date.now() - asked,
+      });
+    }
+    give();
+  });
+  return {
+    poke: give,
+    end: () => {
+      if (ended) return;
+      ended = true;
+      if (names && names.length > 0 && !given) {
+        log.info("skills", "suggestion not given: no step of the turn could take it", {
+          session: opts.sessionKey,
+          shown: names.join(","),
+        });
+      }
+    },
+  };
 }

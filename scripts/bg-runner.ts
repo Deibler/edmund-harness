@@ -16,7 +16,7 @@
  *   6. Cancel any pending self-pokes (they're redundant now)
  */
 
-import { BG_EXECUTORS } from "../src/background/registry.ts";
+import { BG_EXECUTORS, settleIndexing } from "../src/background/registry.ts";
 import { BgJobStore } from "../src/background/store.ts";
 import { loadConfig } from "../src/config/config.ts";
 import { CronStore } from "../src/cron/store.ts";
@@ -142,6 +142,9 @@ try {
   log.info("bg", "runner done", { id: jobId, dur_ms: durMs, path: result.resultPath });
 
   fireWakeUp("done", result.summary, result.resultPath);
+  // Indexing the result for recall is still running; the conversation is
+  // already awake, so waiting here costs nobody anything.
+  await settleIndexing(20_000);
   process.exit(0);
 } catch (err) {
   const msg = err instanceof Error ? err.message : String(err);

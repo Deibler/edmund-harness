@@ -82,6 +82,17 @@ const JOIN_WAIT_MS = 10_000;
  *  "still downloading" becomes "wedged". */
 const ATTACHMENT_WAIT_MS = 120_000;
 
+/**
+ * Apple's data for a link-preview card, stored as an attachment of a message
+ * that carries a URL. Nothing here reads it, and it is often left an empty
+ * file with a non-zero recorded size, so waiting for it to fill held every
+ * chat's inbound for the whole attachment deadline: 9 of 12 such holds in the
+ * 31 days to 2026-12-05. It is neither waited for nor passed on.
+ */
+function isLinkPreviewPayload(filename: string | null): boolean {
+  return filename?.endsWith(".pluginPayloadAttachment") === true;
+}
+
 /** The object-replacement character iMessage leaves where an attachment goes.
  *  Its presence says this message is supposed to carry files even when the
  *  attachment rows have not landed yet. */
@@ -115,6 +126,7 @@ function deliveryHoldup(r: Row, attachStmt: AttachmentStmt): "join" | "attachmen
   const home = process.env.HOME ?? "";
   for (const a of rows) {
     if (!a.filename) return "attachments";
+    if (isLinkPreviewPayload(a.filename)) continue;
     const path = a.filename.replace(/^~/, home);
     let size: number;
     try {
@@ -404,6 +416,7 @@ function rowToMessage(r: Row, attachStmt: AttachmentStmt): InboundMessage | null
   const attachments: string[] = [];
   const attachmentTranscripts: Record<string, string> = {};
   for (const a of attachStmt.all(r.row_id)) {
+    if (isLinkPreviewPayload(a.filename)) continue;
     const path = (a.filename ?? "").replace(/^~/, home);
     if (!path) continue;
     attachments.push(path);

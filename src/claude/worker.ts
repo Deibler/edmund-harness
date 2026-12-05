@@ -334,6 +334,10 @@ export class Worker {
      *  is told exactly once: at the echo (true), or at the result or the
      *  worker's death (false). */
     joinWaiters: Map<string, (joined: boolean) => void>;
+    /** Messages that arrived with no tool step out, written when the next
+     *  top-level tool step starts. Not in `injected`: never written, they
+     *  cannot come back as a turn of their own. */
+    queued: { uuid: string; text: string; onSettled?: (joined: boolean) => void }[];
   } | null = null;
   /** The session id observed on the FIRST init event. Subsequent events
    *  must match it; if they don't, the worker is poisoned and must be
@@ -526,6 +530,7 @@ export class Worker {
         toolsInFlight: new Set(),
         injected: new Map(),
         joinWaiters: new Map(),
+        queued: [],
       };
       if (payload.signal) {
         const onAbort = () => this.die(`turn interrupted: ${abortReason(payload.signal!)}`);
@@ -552,17 +557,57 @@ export class Worker {
   /**
    * Show a message to the running turn (see mid-turn.ts). Written only while
    * a tool step is in flight: the CLI then makes another request and the
-   * message joins the turn there. With none out, the model may be writing
-   * its final reply, and the message would become a CLI turn of its own that
-   * nothing here is waiting for.
+   * message joins the turn there. Never written with no tool step out: the
+   * model may be writing its final reply, and the message would become a CLI
+   * turn of its own that nothing here is waiting for.
+   *
+   * A message that arrives with none out waits on the turn and is written
+   * when the next top-level tool step starts. It used to be refused there
+   * and left for the end of the turn: 12 shown against 141 left, 46 of those
+   * waiting over a minute in turns that had later tool steps. If the turn
+   * ends first, its caller is told it did not join, as before.
    */
   inject(text: string, onSettled?: (joined: boolean) => void): InjectResult {
     if (this.deadReason !== null) return { ok: false, reason: "worker dead" };
     const p = this.pending;
     if (!p) return { ok: false, reason: "no turn running" };
     if (p.turnUuid === null) return { ok: false, reason: "turn is not stream-json" };
-    if (p.toolsInFlight.size === 0) return { ok: false, reason: "no tool step in flight" };
-    const uuid = crypto.randomUUID();
+    if (p.toolsInFlight.size === 0) {
+      const uuid = crypto.randomUUID();
+      p.queued.push({ uuid, text, ...(onSettled ? { onSettled } : {}) });
+      return { ok: true, uuid, queued: true };
+    }
+    return this.writeInjected(p, crypto.randomUUID(), text, onSettled);
+  }
+
+  /** Write the queued messages, now that a tool step is out. */
+  private flushQueued(): void {
+    const p = this.pending;
+    if (!p || p.queued.length === 0) return;
+    for (const q of p.queued.splice(0)) {
+      const r = this.writeInjected(p, q.uuid, q.text, q.onSettled);
+      if (!r.ok) {
+        try {
+          q.onSettled?.(false);
+        } catch {}
+      }
+      log.info(
+        "mid-turn",
+        r.ok ? "queued message written at a tool step" : "queued message not written",
+        {
+          session: this.sessionKey,
+          ...(r.ok ? {} : { reason: r.reason }),
+        },
+      );
+    }
+  }
+
+  private writeInjected(
+    p: NonNullable<Worker["pending"]>,
+    uuid: string,
+    text: string,
+    onSettled?: (joined: boolean) => void,
+  ): InjectResult {
     const event = {
       type: "user",
       uuid,
@@ -587,6 +632,11 @@ export class Worker {
       p.joinWaiters.delete(uuid);
       try {
         cb(false);
+      } catch {}
+    }
+    for (const q of p.queued.splice(0)) {
+      try {
+        q.onSettled?.(false);
       } catch {}
     }
   }
@@ -850,7 +900,10 @@ export class Worker {
         if (b.type === "tool_use") {
           this.pending.toolUses++;
           const tu = b as { name?: string; id?: string; input?: unknown };
-          if (!evt.parent_tool_use_id && tu.id) this.pending.toolsInFlight.add(tu.id);
+          if (!evt.parent_tool_use_id && tu.id) {
+            this.pending.toolsInFlight.add(tu.id);
+            this.flushQueued();
+          }
           // Tool name in the message text (not a field) so the log viewer's
           // event column reads "tool_use Bash" instead of a bare "tool_use"
           // with the name buried in the field tail.

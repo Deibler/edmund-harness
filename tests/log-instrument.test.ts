@@ -8,7 +8,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type ChannelRecord, readChannel } from "../src/util/log-files.ts";
-import { describeCommand, safePath } from "../src/util/log-instrument.ts";
+import { describeCommand, exitFailed, safePath } from "../src/util/log-instrument.ts";
 
 const CHILD = join(import.meta.dir, "fixtures", "log-instrument-child.ts");
 
@@ -157,5 +157,36 @@ describe("what is kept of a path and a command line", () => {
     expect(describeCommand(["claude", "a", "b", "c", "d", "e", "f"]).args).toBe(
       "a b c d (+2 more)",
     );
+  });
+});
+
+describe("which child exits are warnings", () => {
+  test.each([
+    [["/usr/bin/crontab", "-l"], 1, undefined, false, "no crontab"],
+    [["plutil", "-extract", "x", "raw", "-o", "-", "f"], 1, undefined, false, "no such key"],
+    [["pgrep", "-f", "EdmundCallAudio"], 1, undefined, false, "no process"],
+    [["pkill", "-f", "mouth"], 1, undefined, false, "no process"],
+    [["lsof", "-nP", "-i"], 1, undefined, false, "nothing open"],
+    [["claude", "-p"], 143, undefined, false, "caught the stop signal"],
+    [["embedder"], null, "SIGTERM", false, "asked to stop"],
+    [["crontab", "-r"], 1, undefined, true, "a crontab change that failed"],
+    [["plutil", "-lint", "f"], 1, undefined, true, "a malformed file"],
+    [["pgrep", "-f", "x"], 2, undefined, true, "a usage error"],
+    [["osascript", "-e", "x"], 1, undefined, true, "a script that failed"],
+    [["Google Chrome"], null, "SIGKILL", true, "a kill"],
+  ] as const)("%p exit %p signal %p → warning %p (%s)", (argv, code, signal, warn) => {
+    expect(exitFailed(argv, code, signal)).toBe(warn);
+  });
+});
+
+describe("hearing about synchronous spawns", () => {
+  test("both kinds are heard with how long they held the thread, until the listener is removed", () => {
+    const child = Bun.spawnSync(
+      [process.execPath, join(import.meta.dir, "fixtures", "sync-spawn-listener-child.ts")],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    const heard = JSON.parse(child.stdout.toString()) as { command: string; ms: number }[];
+    expect(heard.map((h) => h.command)).toEqual(["/usr/bin/true", "/bin/sleep"]);
+    expect(heard[1]!.ms).toBeGreaterThanOrEqual(40);
   });
 });

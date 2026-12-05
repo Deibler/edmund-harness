@@ -1,7 +1,10 @@
-import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { extname, join } from "node:path";
 import { log } from "../util/log.ts";
+import { runCommand } from "../util/run-command.ts";
+
+/** sips on one photo takes 20 to 180 ms (2026-12-02 to 12-05); a hung one is let go. */
+const SIPS_TIMEOUT_MS = 30_000;
 
 /**
  * Prep attachment paths for multimodal input to `claude -p`.
@@ -66,7 +69,10 @@ export type InlineImage = {
  * conversion attempts are skipped with a log line — callers get back only
  * the ones that succeeded. Duplicate paths are deduped.
  */
-export function prepareInlineImages(paths: string[], cacheDir: string): InlineImage[] {
+export async function prepareInlineImages(
+  paths: string[],
+  cacheDir: string,
+): Promise<InlineImage[]> {
   if (paths.length === 0) return [];
   const seen = new Set<string>();
   const out: InlineImage[] = [];
@@ -78,7 +84,7 @@ export function prepareInlineImages(paths: string[], cacheDir: string): InlineIm
     }
     if (seen.has(raw)) continue;
     seen.add(raw);
-    const prepared = prepareOne(raw, cacheDir);
+    const prepared = await prepareOne(raw, cacheDir);
     if (!prepared) continue;
     // base64 size ≈ data length; use it directly so we don't have to decode.
     const projected = totalBytes + prepared.base64.length;
@@ -96,7 +102,7 @@ export function prepareInlineImages(paths: string[], cacheDir: string): InlineIm
   return out;
 }
 
-function prepareOne(path: string, cacheDir: string): InlineImage | null {
+async function prepareOne(path: string, cacheDir: string): Promise<InlineImage | null> {
   if (!existsSync(path)) {
     log.warn("inline-images", "skip missing", { path });
     return null;
@@ -106,7 +112,7 @@ function prepareOne(path: string, cacheDir: string): InlineImage | null {
   let mediaType = SUPPORTED[ext] ?? null;
 
   if (!mediaType && CONVERTIBLE.has(ext)) {
-    const converted = convertToJpeg(path, cacheDir);
+    const converted = await convertToJpeg(path, cacheDir);
     if (!converted) return null;
     effectivePath = converted;
     mediaType = "image/jpeg";
@@ -116,7 +122,7 @@ function prepareOne(path: string, cacheDir: string): InlineImage | null {
     return null;
   }
 
-  const bounded = enforceMaxDim(effectivePath, cacheDir);
+  const bounded = await enforceMaxDim(effectivePath, cacheDir);
   if (bounded && bounded !== effectivePath) {
     effectivePath = bounded;
     mediaType = "image/jpeg";
@@ -155,51 +161,38 @@ function prepareOne(path: string, cacheDir: string): InlineImage | null {
  * we resized. Cached by basename + dim so repeated turns on the same source
  * don't re-run sips.
  */
-function enforceMaxDim(sourcePath: string, cacheDir: string): string | null {
-  const dims = readDimensions(sourcePath);
+async function enforceMaxDim(sourcePath: string, cacheDir: string): Promise<string | null> {
+  const dims = await readDimensions(sourcePath);
   if (!dims) return sourcePath;
   if (dims.width <= MAX_IMAGE_DIM && dims.height <= MAX_IMAGE_DIM) return sourcePath;
 
   const base = sourcePath.split("/").pop() ?? "image";
   const outPath = join(cacheDir, `${base}.cap${MAX_IMAGE_DIM}.jpg`);
   if (existsSync(outPath)) return outPath;
-  try {
-    const res = spawnSync(
-      "sips",
-      ["-Z", String(MAX_IMAGE_DIM), "-s", "format", "jpeg", sourcePath, "--out", outPath],
-      { stdio: ["ignore", "ignore", "pipe"] },
-    );
-    if (res.status !== 0) {
-      log.warn("inline-images", "sips downscale failed", {
-        path: sourcePath,
-        stderr: String(res.stderr ?? "").slice(0, 200),
-      });
-      return sourcePath;
-    }
-    return existsSync(outPath) ? outPath : sourcePath;
-  } catch (err) {
-    log.warn("inline-images", "sips downscale exec failed", {
+  const res = await runCommand(
+    ["sips", "-Z", String(MAX_IMAGE_DIM), "-s", "format", "jpeg", sourcePath, "--out", outPath],
+    { timeoutMs: SIPS_TIMEOUT_MS },
+  );
+  if (res.code !== 0) {
+    log.warn("inline-images", "sips downscale failed", {
       path: sourcePath,
-      err: String(err).slice(0, 200),
+      stderr: res.stderr.slice(0, 200),
+      timed_out: res.timedOut,
     });
     return sourcePath;
   }
+  return existsSync(outPath) ? outPath : sourcePath;
 }
 
-function readDimensions(path: string): { width: number; height: number } | null {
-  try {
-    const res = spawnSync("sips", ["-g", "pixelWidth", "-g", "pixelHeight", path], {
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    if (res.status !== 0) return null;
-    const out = String(res.stdout ?? "");
-    const w = out.match(/pixelWidth:\s*(\d+)/);
-    const h = out.match(/pixelHeight:\s*(\d+)/);
-    if (!w || !h) return null;
-    return { width: Number(w[1]), height: Number(h[1]) };
-  } catch {
-    return null;
-  }
+async function readDimensions(path: string): Promise<{ width: number; height: number } | null> {
+  const res = await runCommand(["sips", "-g", "pixelWidth", "-g", "pixelHeight", path], {
+    timeoutMs: SIPS_TIMEOUT_MS,
+  });
+  if (res.code !== 0) return null;
+  const w = res.stdout.match(/pixelWidth:\s*(\d+)/);
+  const h = res.stdout.match(/pixelHeight:\s*(\d+)/);
+  if (!w || !h) return null;
+  return { width: Number(w[1]), height: Number(h[1]) };
 }
 
 /**
@@ -208,27 +201,20 @@ function readDimensions(path: string): { width: number; height: number } | null 
  * Cached by source filename so repeated inbounds on the same file don't
  * re-run the conversion every turn.
  */
-function convertToJpeg(sourcePath: string, cacheDir: string): string | null {
+async function convertToJpeg(sourcePath: string, cacheDir: string): Promise<string | null> {
   const base = sourcePath.split("/").pop() ?? "image";
   const outPath = join(cacheDir, `${base}.inline.jpg`);
   if (existsSync(outPath)) return outPath;
-  try {
-    const res = spawnSync("sips", ["-s", "format", "jpeg", sourcePath, "--out", outPath], {
-      stdio: ["ignore", "ignore", "pipe"],
-    });
-    if (res.status !== 0) {
-      log.warn("inline-images", "sips conversion failed", {
-        path: sourcePath,
-        stderr: String(res.stderr ?? "").slice(0, 200),
-      });
-      return null;
-    }
-    return existsSync(outPath) ? outPath : null;
-  } catch (err) {
-    log.warn("inline-images", "sips exec failed", {
+  const res = await runCommand(["sips", "-s", "format", "jpeg", sourcePath, "--out", outPath], {
+    timeoutMs: SIPS_TIMEOUT_MS,
+  });
+  if (res.code !== 0) {
+    log.warn("inline-images", "sips conversion failed", {
       path: sourcePath,
-      err: String(err).slice(0, 200),
+      stderr: res.stderr.slice(0, 200),
+      timed_out: res.timedOut,
     });
     return null;
   }
+  return existsSync(outPath) ? outPath : null;
 }

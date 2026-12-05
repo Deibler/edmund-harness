@@ -224,4 +224,31 @@ describe("watcher and half-written messages", () => {
     await waitFor(() => got.length === 1);
     expect(got[0]!.attachments).toEqual([filePath]);
   });
+
+  test("a link preview's empty payload file holds nothing and is not passed on", async () => {
+    const { db, dir, got } = startFixtureWatcher();
+
+    // A shared link, as Messages writes it: the URL as text, flagged as
+    // carrying an attachment, and that attachment Apple's preview data, an
+    // empty file whose recorded size it never reaches.
+    db.query(
+      `INSERT INTO message (ROWID, guid, text, date, handle_id, service, cache_has_attachments)
+       VALUES (70, 'guid-70', 'https://example.com/a-story', ?, 7, 'iMessage', 1)`,
+    ).run(appleNs(Date.now()));
+    db.query("INSERT INTO chat_message_join (chat_id, message_id) VALUES (1, 70)").run();
+    const payload = join(dir, "5B1E.pluginPayloadAttachment");
+    writeFileSync(payload, "");
+    db.query("INSERT INTO attachment (ROWID, filename, total_bytes) VALUES (7000, ?, 2048)").run(
+      payload,
+    );
+    db.query(
+      "INSERT INTO message_attachment_join (message_id, attachment_id) VALUES (70, 7000)",
+    ).run();
+    insertText(db, 71, "did you see this");
+
+    // Well inside the 120 s attachment deadline the line would otherwise wait out.
+    await waitFor(() => got.length === 2, 1_500);
+    expect(got.map((m) => m.text)).toEqual(["https://example.com/a-story", "did you see this"]);
+    expect(got[0]!.attachments).toEqual([]);
+  });
 });

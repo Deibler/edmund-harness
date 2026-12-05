@@ -1,11 +1,22 @@
 import { z } from "zod";
 import { parseSchedule } from "../../cron/parse.ts";
-import type { JobSchedule } from "../../cron/types.ts";
+import type { JobContext, JobSchedule } from "../../cron/types.ts";
 import { describeCadence, describeEastern, humanDelta } from "../../util/clock.ts";
 import type { ToolContext } from "../context.ts";
 import type { ToolDef } from "./types.ts";
 
 const DEFAULT_GRACE_MS = 30 * 60 * 1000; // 30 minutes
+
+/**
+ * The stored grace for `grace_minutes`: undefined when it was not given,
+ * null (no grace, always fire) for 0, as the argument's description says.
+ * 0 was stored as 0 ms, and a job is skipped when it is any later than its
+ * grace, so "always fire" meant "skip whenever late at all".
+ */
+export function graceFromMinutes(minutes: number | undefined): number | null | undefined {
+  if (minutes === undefined) return undefined;
+  return minutes === 0 ? null : minutes * 60_000;
+}
 
 /**
  * The confirmation the model reads back after scheduling/updating a job. It
@@ -23,9 +34,11 @@ function confirmBlock(opts: {
   nextFireMs: number;
   gracePeriodMs: number | null;
   event?: string;
+  context?: JobContext;
 }): string {
   const now = Date.now();
   const lines = [opts.header];
+  if (opts.context === "fresh") lines.push("  context: fresh (runs in a session of its own)");
   if (opts.schedule.kind === "cron") {
     lines.push(`  type: recurring — ${describeCadence(opts.schedule.expr, opts.nextFireMs)}`);
     lines.push(
@@ -51,6 +64,9 @@ function confirmBlock(opts: {
   return lines.join("\n");
 }
 
+const CONTEXT_DESCRIPTION =
+  'Where the job runs. "conversation" (the default): this conversation is resumed with everything said in it, right for a reminder or anything that needs what was said. "fresh": a small session of its own with this chat\'s tools, sandbox and recent thread but not the conversation\'s history, right for a self-contained recurring job (a morning post, a daily digest, a check that reports) and far cheaper per fire. What a fresh job sends is shown to this conversation at its next turn.';
+
 const ScheduleInput = z.object({
   when: z
     .string()
@@ -70,6 +86,7 @@ const ScheduleInput = z.object({
     .describe(
       "How many minutes late this job may still fire. If the daemon restarts after this window the job is skipped rather than delivered stale. Default: 30 minutes (good for morning briefs and daily summaries). Set to 0 to always fire no matter how late.",
     ),
+  context: z.enum(["conversation", "fresh"]).optional().describe(CONTEXT_DESCRIPTION),
 });
 
 const UpdateInput = z.object({
@@ -87,6 +104,10 @@ const UpdateInput = z.object({
     .min(0)
     .optional()
     .describe("Update the grace window in minutes. Omit to keep the current value."),
+  context: z
+    .enum(["conversation", "fresh"])
+    .optional()
+    .describe("Change where the job runs (see schedule_reminder). Omit to keep it."),
 });
 
 const ListInput = z.object({}).optional();
@@ -113,17 +134,17 @@ export function cronTools(ctx: ToolContext): ToolDef[] {
     {
       name: "schedule_reminder",
       description:
-        "Schedule a future action in THIS conversation. When the time comes, you (the same model session) will be resumed and handed the `event` text as if it just arrived. Use for reminders, morning briefs, check-ins, recurring prompts. Defaults to a 30-minute grace window — if the daemon is down and restarts late, stale morning briefs are skipped automatically. The tool echoes back the resolved fire time and the current time, both in Eastern (the owner's timezone) — ALWAYS read that echo and confirm the day/date is what the user asked for before moving on.",
+        "Schedule a future action in THIS conversation. When the time comes, you are handed the `event` text as if it just arrived: in this conversation's own session (the default), or with `context: \"fresh\"` in a small session of its own for a self-contained recurring job. Use for reminders, morning briefs, check-ins, recurring prompts. Defaults to a 30-minute grace window — if the daemon is down and restarts late, stale morning briefs are skipped automatically. The tool echoes back the resolved fire time and the current time, both in Eastern (the owner's timezone) — ALWAYS read that echo and confirm the day/date is what the user asked for before moving on.",
       inputSchema: ScheduleInput,
       handler: (args) => {
         const schedule = parseSchedule(args.when);
-        const gracePeriodMs =
-          args.grace_minutes !== undefined ? args.grace_minutes * 60_000 : DEFAULT_GRACE_MS;
+        const gracePeriodMs = graceFromMinutes(args.grace_minutes) ?? DEFAULT_GRACE_MS;
         const job = ctx.cron.create({
           sessionKey: ctx.sessionKey,
           systemEvent: args.event,
           schedule,
           gracePeriodMs,
+          ...(args.context ? { context: args.context } : {}),
         });
         return {
           content: [
@@ -135,6 +156,7 @@ export function cronTools(ctx: ToolContext): ToolDef[] {
                 nextFireMs: job.nextFireMs,
                 gracePeriodMs: job.gracePeriodMs,
                 event: args.event,
+                context: job.context,
               }),
             },
           ],
@@ -144,24 +166,27 @@ export function cronTools(ctx: ToolContext): ToolDef[] {
     {
       name: "update_reminder",
       description:
-        "Update an existing scheduled job — change its time, its event text, or both. Use when the user wants to reschedule ('move the morning brief to 9am'), change what it does ('make it shorter'), or adjust the grace window. Provide at least one of when / event / grace_minutes.",
+        "Update an existing scheduled job — change its time, its event text, or both. Use when the user wants to reschedule ('move the morning brief to 9am'), change what it does ('make it shorter'), adjust the grace window, or move it to or from a fresh context. Provide at least one of when / event / grace_minutes / context.",
       inputSchema: UpdateInput,
       handler: (args) => {
-        if (!args.when && !args.event && args.grace_minutes === undefined) {
+        if (!args.when && !args.event && args.grace_minutes === undefined && !args.context) {
           return {
             content: [
-              { type: "text", text: "provide at least one of: when, event, grace_minutes" },
+              {
+                type: "text",
+                text: "provide at least one of: when, event, grace_minutes, context",
+              },
             ],
             isError: true,
           };
         }
         const schedule = args.when ? parseSchedule(args.when) : undefined;
-        const gracePeriodMs =
-          args.grace_minutes !== undefined ? args.grace_minutes * 60_000 : undefined;
+        const gracePeriodMs = graceFromMinutes(args.grace_minutes);
         const updated = ctx.cron.update(args.id, {
           schedule,
           systemEvent: args.event,
           gracePeriodMs,
+          ...(args.context ? { context: args.context } : {}),
         });
         if (!updated) {
           return {
@@ -179,6 +204,7 @@ export function cronTools(ctx: ToolContext): ToolDef[] {
                 nextFireMs: updated.nextFireMs,
                 gracePeriodMs: updated.gracePeriodMs,
                 event: args.event ?? updated.systemEvent,
+                context: updated.context,
               }),
             },
           ],
@@ -210,7 +236,8 @@ export function cronTools(ctx: ToolContext): ToolDef[] {
               ? `recurring (${describeCadence(j.schedule.expr, j.nextFireMs)})`
               : "one-time";
           const ev = j.systemEvent.length > 60 ? `${j.systemEvent.slice(0, 60)}…` : j.systemEvent;
-          return `${j.id}  ${kind}\n    fires ${describeEastern(new Date(j.nextFireMs))} (${humanDelta(now, j.nextFireMs)})${graceMin}\n    event=${ev}`;
+          const fresh = j.context === "fresh" ? "  context=fresh" : "";
+          return `${j.id}  ${kind}${fresh}\n    fires ${describeEastern(new Date(j.nextFireMs))} (${humanDelta(now, j.nextFireMs)})${graceMin}\n    event=${ev}`;
         });
         return {
           content: [

@@ -63,6 +63,9 @@ export type SessionLocksOptions = {
    *  wired to the operator alert channel. Receives the key, total ms the
    *  holder ran, and the inactivity ceiling it breached. */
   onTimeout?: (key: string, elapsedMs: number, timeoutMs?: number) => void;
+  /** Touches closer together than this re-arm once. Defaults to 1 s; tests
+   *  shrink it to run on a scale of milliseconds. */
+  touchThrottleMs?: number;
 };
 
 /** Live holder registry entry — lets touch(key) reach the active hold's
@@ -80,9 +83,11 @@ export class SessionLocks {
   private readonly defaultTimeoutMs: number;
   private readonly onTimeout?: (key: string, elapsedMs: number, timeoutMs?: number) => void;
 
+  private readonly touchThrottleMs: number;
   constructor(opts: SessionLocksOptions = {}) {
     this.defaultTimeoutMs = opts.defaultTimeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS;
     this.onTimeout = opts.onTimeout;
+    this.touchThrottleMs = opts.touchThrottleMs ?? TOUCH_THROTTLE_MS;
   }
 
   /**
@@ -158,7 +163,7 @@ export class SessionLocks {
           extend: () => {
             if (timedOut) return;
             const now = Date.now();
-            if (now - lastArmAt < TOUCH_THROTTLE_MS) return;
+            if (now - lastArmAt < this.touchThrottleMs) return;
             lastArmAt = now;
             // One log line per hold the first time a lease outlives the old
             // wall-clock cap — the operator sees "long turn, still alive"

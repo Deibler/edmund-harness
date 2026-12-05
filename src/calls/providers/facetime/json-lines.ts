@@ -7,11 +7,20 @@
  * one replaces the old, which is what a relaunched helper looks like.
  */
 
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, rmSync } from "node:fs";
 import { type Server, type Socket, createServer } from "node:net";
 import { dirname } from "node:path";
 
 export type JsonMessage = Record<string, unknown>;
+
+/** The inode at `path`, or null when nothing is there. */
+function inodeOf(path: string): number | null {
+  try {
+    return lstatSync(path).ino;
+  } catch {
+    return null;
+  }
+}
 
 type Pending = {
   resolve: (value: unknown) => void;
@@ -25,6 +34,8 @@ export class JsonLinesServer {
   private buffer = "";
   private sequence = 0;
   private readonly pending = new Map<string, Pending>();
+  /** The socket file this server made, by inode, while it is listening. */
+  private boundIno: number | null = null;
 
   constructor(
     readonly path: string,
@@ -38,9 +49,34 @@ export class JsonLinesServer {
     return new Promise((resolve, reject) => {
       const server = createServer((socket) => this.adopt(socket));
       server.once("error", reject);
-      server.listen(this.path, () => resolve());
+      server.listen(this.path, () => {
+        this.boundIno = inodeOf(this.path);
+        resolve();
+      });
       this.server = server;
     });
+  }
+
+  /**
+   * Is the socket file this server made still at its path? A connected helper
+   * keeps working without it, but a helper that dials in needs it.
+   *
+   * macOS can replace an app container's `tmp` folder under a running daemon.
+   * On 2026-12-03 FaceTime's was recreated nine seconds before its helper
+   * stopped connecting, and with the socket file gone, relaunching FaceTime
+   * could never fix it: 9,742 relaunches in two stretches, ended only by
+   * restarting the daemon.
+   */
+  bound(): boolean {
+    return this.server !== null && this.boundIno !== null && inodeOf(this.path) === this.boundIno;
+  }
+
+  /** Listen again at the same path. A connected helper is left alone. */
+  async relisten(): Promise<void> {
+    this.server?.close();
+    this.server = null;
+    this.boundIno = null;
+    await this.listen();
   }
 
   connected(): boolean {
@@ -69,7 +105,11 @@ export class JsonLinesServer {
     this.server?.close();
     this.server = null;
     this.failPending(`${this.name} closed`);
-    if (existsSync(this.path)) rmSync(this.path);
+    // Bun's server.close() unlinks whatever is at the path, even a socket a
+    // newer daemon made there during a restart (measured 2026-12-05). That
+    // daemon's supervisor finds its file gone and listens again (bound()).
+    if (this.boundIno !== null && inodeOf(this.path) === this.boundIno) rmSync(this.path);
+    this.boundIno = null;
   }
 
   private adopt(socket: Socket): void {

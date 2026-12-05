@@ -221,6 +221,7 @@ export async function startCallRuntime(deps: CallRuntimeDeps): Promise<CallRunti
         callAudioProcesses: settings.call_audio_processes,
         transcribe: (pcm) => transcriber.transcribe(pcm),
         turnVerdict,
+        alert: deps.alert,
         ...(settings.keep_turn_clips
           ? { turnClipDir: join(dataDir, "run", "facetime", "turn-clips") }
           : {}),

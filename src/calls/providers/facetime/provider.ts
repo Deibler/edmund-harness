@@ -12,7 +12,7 @@
  * decides nothing about calls; the CallManager does.
  */
 
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -23,6 +23,40 @@ import { JsonLinesServer, type JsonMessage } from "./json-lines.ts";
 import { type RouteReport, type RouteVerdict, judgeRoute, parseRoute } from "./route.ts";
 
 const FACETIME_BINARY = "/System/Applications/FaceTime.app/Contents/MacOS/FaceTime";
+
+const HELPERS = ["control", "audio", "mouth"] as const;
+type Helper = (typeof HELPERS)[number];
+
+/** One helper's supervision: when it was last launched (or went missing),
+ *  how many launches have not brought it back, and whether a launch or a
+ *  re-listen is under way. */
+type HelperState = { since: number; launches: number; alerted: boolean; busy: boolean };
+const idleHelper = (): HelperState => ({ since: 0, launches: 0, alerted: false, busy: false });
+
+/** The longest wait between relaunches of a helper that will not connect. */
+export const MAX_RELAUNCH_WAIT_MS = 10 * 60_000;
+/** Relaunches without a connection before the operator is told calls are down. */
+export const ALERT_AFTER_LAUNCHES = 5;
+
+/** How long to wait before the next relaunch, after `launches` that failed. */
+export function relaunchWait(graceMs: number, launches: number): number {
+  return Math.min(graceMs * 2 ** launches, MAX_RELAUNCH_WAIT_MS);
+}
+
+/** Run a command for its effect, without holding the daemon's thread; gives
+ *  up on it after `timeoutMs`. Never throws. */
+function runQuietly(command: string, args: string[], timeoutMs: number): Promise<void> {
+  return new Promise((done) => {
+    const child = spawn(command, args, { stdio: "ignore" });
+    const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
+    const finish = () => {
+      clearTimeout(timer);
+      done();
+    };
+    child.once("error", finish);
+    child.once("close", finish);
+  });
+}
 
 /** What the call-audio helper says it streams; an older build streams nothing. */
 const AUDIO_FORMAT = "pcm16k";
@@ -75,11 +109,18 @@ export type FaceTimeOptions = {
   turnVerdict: EarDeps["turnVerdict"];
   /** Test seams: how the helpers are started, and where FaceTime's dylib dials. */
   controlSocketPath?: string;
-  launchFaceTime?: () => void;
-  launchAudio?: () => void;
-  launchMouth?: () => void;
-  /** How long a helper may stay disconnected before it is relaunched. */
+  launchFaceTime?: () => void | Promise<void>;
+  launchAudio?: () => void | Promise<void>;
+  launchMouth?: () => void | Promise<void>;
+  /** How long a helper may stay disconnected before it is relaunched; each
+   *  relaunch that does not bring it back doubles the wait, up to
+   *  {@link MAX_RELAUNCH_WAIT_MS}. */
   reconnectGraceMs?: number;
+  /** How often the helpers are checked. Test seam; 2 s otherwise. */
+  superviseEveryMs?: number;
+  /** Tells the operator calls are down, once a helper has not come back
+   *  after {@link ALERT_AFTER_LAUNCHES} relaunches, and again when it does. */
+  alert?: (message: string) => void;
   /** How long after connecting FaceTime may take to open the microphone. */
   routeTimeoutMs?: number;
   /** How long a call's audio may stop arriving before the call counts as unheard. */
@@ -165,7 +206,11 @@ export class FaceTimeProvider implements CallProvider {
   private readonly mouth: JsonLinesServer;
   private onEvent: (event: ProviderEvent) => void = () => {};
   private supervisor: ReturnType<typeof setInterval> | null = null;
-  private disconnectedSince = { control: 0, audio: 0, mouth: 0 };
+  private helpers: Record<Helper, HelperState> = {
+    control: idleHelper(),
+    audio: idleHelper(),
+    mouth: idleHelper(),
+  };
   private readonly ear: Ear;
   /** Between listen() and stopListening(): a helper that reconnects is told again. */
   private listening = false;
@@ -211,8 +256,8 @@ export class FaceTimeProvider implements CallProvider {
     // A FaceTime or helper left running by the previous daemon redials on its
     // own; only relaunch what has not come back after the grace period.
     const now = Date.now();
-    this.disconnectedSince = { control: now, audio: now, mouth: now };
-    this.supervisor = setInterval(() => this.supervise(), 2_000);
+    for (const which of HELPERS) this.helpers[which] = { ...idleHelper(), since: now };
+    this.supervisor = setInterval(() => this.supervise(), this.options.superviseEveryMs ?? 2_000);
   }
 
   async stop(): Promise<void> {
@@ -552,36 +597,90 @@ export class FaceTimeProvider implements CallProvider {
   private supervise(): void {
     const grace = this.options.reconnectGraceMs ?? 8_000;
     const now = Date.now();
-    for (const which of ["control", "audio", "mouth"] as const) {
-      const server =
-        which === "control" ? this.control : which === "audio" ? this.audio : this.mouth;
+    for (const which of HELPERS) {
+      const server = this.serverFor(which);
+      const helper = this.helpers[which];
       if (server.connected()) {
-        this.disconnectedSince[which] = 0;
+        if (helper.alerted) {
+          this.options.alert?.(`FaceTime calls are back: the ${which} helper connected again.`);
+        }
+        if (helper.launches > 0) {
+          log.info("facetime", `${which} helper connected`, { after_launches: helper.launches });
+        }
+        this.helpers[which] = idleHelper();
         continue;
       }
-      if (this.disconnectedSince[which] === 0) {
-        this.disconnectedSince[which] = now;
+      if (helper.busy) continue;
+      // Nothing can dial a socket file that is gone, so relaunching the
+      // helper would never help: listen again and let it redial.
+      if (!server.bound()) {
+        log.warn("facetime", `${which} socket file was gone; listening again`);
+        helper.busy = true;
+        server
+          .relisten()
+          .catch((err) =>
+            log.error("facetime", `${which} socket could not listen again`, {
+              err: String(err).slice(0, 200),
+            }),
+          )
+          .finally(() => {
+            helper.busy = false;
+            helper.since = Date.now();
+          });
         continue;
       }
-      if (now - this.disconnectedSince[which] < grace) continue;
-      this.disconnectedSince[which] = now;
-      log.warn("facetime", `${which} helper not connected; launching it`);
-      if (which === "control") (this.options.launchFaceTime ?? (() => this.launchFaceTime()))();
-      else if (which === "audio") (this.options.launchAudio ?? (() => this.launchAudio()))();
-      else (this.options.launchMouth ?? (() => this.launchMouth()))();
+      if (helper.since === 0) {
+        helper.since = now;
+        continue;
+      }
+      if (now - helper.since < relaunchWait(grace, helper.launches)) continue;
+      helper.since = now;
+      helper.launches += 1;
+      log.warn("facetime", `${which} helper not connected; launching it`, {
+        attempt: helper.launches,
+        next_check_s: Math.round(relaunchWait(grace, helper.launches) / 1000),
+      });
+      if (helper.launches === ALERT_AFTER_LAUNCHES && !helper.alerted) {
+        helper.alerted = true;
+        this.options.alert?.(
+          `FaceTime calls are down: the ${which} helper has not connected after ${helper.launches} relaunches. Still trying, at most every ${MAX_RELAUNCH_WAIT_MS / 60_000} minutes.`,
+        );
+      }
+      const launch =
+        which === "control"
+          ? (this.options.launchFaceTime ?? (() => this.launchFaceTime()))
+          : which === "audio"
+            ? (this.options.launchAudio ?? (() => this.launchAudio()))
+            : (this.options.launchMouth ?? (() => this.launchMouth()));
+      helper.busy = true;
+      Promise.resolve()
+        .then(launch)
+        .catch((err) =>
+          log.error("facetime", `${which} helper launch failed`, {
+            err: String(err).slice(0, 200),
+          }),
+        )
+        .finally(() => {
+          helper.busy = false;
+        });
     }
+  }
+
+  private serverFor(which: Helper): JsonLinesServer {
+    return which === "control" ? this.control : which === "audio" ? this.audio : this.mouth;
   }
 
   /**
    * FaceTime with the dylib injected. It is exec'd directly: `open` strips
    * DYLD_* from the environment. A FaceTime already running without the dylib
    * is quit first, or the launch would only focus it.
+   *
+   * The quit is waited for without blocking: as a synchronous call it held the
+   * daemon's thread about 650 ms each time, 105 minutes over the 2026-12
+   * relaunch loop.
    */
-  private launchFaceTime(): void {
-    spawnSync("osascript", ["-e", 'tell application "FaceTime" to quit'], {
-      stdio: "ignore",
-      timeout: 10_000,
-    });
+  private async launchFaceTime(): Promise<void> {
+    await runQuietly("osascript", ["-e", 'tell application "FaceTime" to quit'], 10_000);
     const child = spawn(FACETIME_BINARY, [], {
       env: {
         ...process.env,
@@ -598,10 +697,8 @@ export class FaceTimeProvider implements CallProvider {
    * Through LaunchServices, so macOS attributes the audio-capture permission
    * to the helper app rather than to the daemon that started it.
    */
-  private launchAudio(): void {
-    spawnSync("pkill", ["-f", "EdmundCallAudio.app/Contents/MacOS/EdmundCallAudio"], {
-      stdio: "ignore",
-    });
+  private async launchAudio(): Promise<void> {
+    await runQuietly("pkill", ["-f", "EdmundCallAudio.app/Contents/MacOS/EdmundCallAudio"], 5_000);
     spawn(
       "open",
       [
@@ -618,8 +715,8 @@ export class FaceTimeProvider implements CallProvider {
   }
 
   /** A plain child: playing audio needs no permission to attribute. */
-  private launchMouth(): void {
-    spawnSync("pkill", ["-f", this.options.mouthPath], { stdio: "ignore" });
+  private async launchMouth(): Promise<void> {
+    await runQuietly("pkill", ["-f", this.options.mouthPath], 5_000);
     spawn(
       this.options.mouthPath,
       [

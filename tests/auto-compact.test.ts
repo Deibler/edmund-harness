@@ -4,10 +4,16 @@
  * is exercised via the worker/pool integration paths, not here.
  */
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { contextTokens, shouldCompact } from "../src/claude/auto-compact.ts";
+import {
+  COMPACT_QUIET_MS,
+  QuietCompactions,
+  compactNowOrQuiet,
+  contextTokens,
+  shouldCompact,
+} from "../src/claude/auto-compact.ts";
 import { StateStore } from "../src/sessions/store.ts";
 
 const CFG_ON = {
@@ -152,5 +158,108 @@ describe("StateStore markCompacted", () => {
     } finally {
       cleanup();
     }
+  });
+});
+
+describe("a tripped compaction waits for a quiet moment", () => {
+  function clock() {
+    let now = 0;
+    let seq = 0;
+    const due = new Map<number, { at: number; fn: () => void }>();
+    return {
+      timers: {
+        set: (fn: () => void, ms: number) => {
+          seq += 1;
+          due.set(seq, { at: now + ms, fn });
+          return seq as unknown as ReturnType<typeof setTimeout>;
+        },
+        clear: (t: ReturnType<typeof setTimeout>) => {
+          due.delete(t as unknown as number);
+        },
+      },
+      advance(ms: number) {
+        now += ms;
+        for (const [id, d] of [...due]) {
+          if (d.at <= now) {
+            due.delete(id);
+            d.fn();
+          }
+        }
+      },
+    };
+  }
+  const KEY = "imessage:dm:+15550100071";
+
+  test("starts after 90 s with no new turn, and not before", () => {
+    const c = clock();
+    const q = new QuietCompactions(c.timers);
+    let started = 0;
+    q.wait(KEY, () => started++);
+    c.advance(COMPACT_QUIET_MS - 1);
+    expect(started).toBe(0);
+    c.advance(1);
+    expect(started).toBe(1);
+    expect(q.waiting(KEY)).toBe(false);
+  });
+
+  test("a turn in the conversation cancels it, and the next trip waits afresh", () => {
+    const c = clock();
+    const q = new QuietCompactions(c.timers);
+    let started = 0;
+    q.wait(KEY, () => started++);
+    c.advance(60_000);
+    expect(q.cancel(KEY)).toBe(true);
+    c.advance(60_000);
+    expect(started).toBe(0);
+    q.wait(KEY, () => started++);
+    c.advance(60_000);
+    expect(started).toBe(0);
+    c.advance(30_000);
+    expect(started).toBe(1);
+    expect(q.cancel(KEY)).toBe(false);
+  });
+
+  test("a second trip replaces the first wait: one compaction, timed from the last", () => {
+    const c = clock();
+    const q = new QuietCompactions(c.timers);
+    let started = 0;
+    q.wait(KEY, () => started++);
+    c.advance(60_000);
+    q.wait(KEY, () => started++);
+    c.advance(60_000);
+    expect(started).toBe(0);
+    c.advance(30_000);
+    expect(started).toBe(1);
+    c.advance(COMPACT_QUIET_MS * 2);
+    expect(started).toBe(1);
+  });
+
+  test("one conversation's turn does not cancel another's wait", () => {
+    const c = clock();
+    const q = new QuietCompactions(c.timers);
+    let started = 0;
+    q.wait(KEY, () => started++);
+    q.cancel("imessage:dm:+15550100072");
+    c.advance(COMPACT_QUIET_MS);
+    expect(started).toBe(1);
+  });
+
+  test("a quarter over the threshold, it does not wait", () => {
+    expect(compactNowOrQuiet(200_000, 200_000)).toBe("quiet");
+    expect(compactNowOrQuiet(249_999, 200_000)).toBe("quiet");
+    expect(compactNowOrQuiet(250_000, 200_000)).toBe("now");
+  });
+
+  test("the turn cancels a wait when it begins and waits only below the forcing size", () => {
+    const turn = readFileSync(join(import.meta.dir, "..", "src", "channels", "turn.ts"), "utf8");
+    const begin = turn.indexOf("export async function handleBatch(");
+    const cancel = turn.indexOf("quietCompactions.cancel(key)");
+    expect(cancel).toBeGreaterThan(begin);
+    expect(cancel).toBeLessThan(turn.indexOf("beginTurn(key, turnId);"));
+    const decide = turn.indexOf("compactNowOrQuiet(compactPlan.context, compactPlan.threshold)");
+    expect(decide).toBeGreaterThan(0);
+    expect(turn.slice(decide, decide + 700)).toContain(
+      "quietCompactions.wait(key, () => scheduleDeferredCompact(key, deps));",
+    );
   });
 });

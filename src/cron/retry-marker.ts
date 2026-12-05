@@ -1,3 +1,5 @@
+import type { SessionKey } from "../sessions/key.ts";
+import type { StateStore } from "../sessions/store.ts";
 import { log } from "../util/log.ts";
 import type { CronStore } from "./store.ts";
 
@@ -67,4 +69,43 @@ export function cancelInboundRetries(crons: CronStore, sessionKey: string): numb
     log.info("cron", "cancelled stale inbound retries", { session: sessionKey, count: n });
   }
   return n;
+}
+
+/**
+ * Did this delivery settle the burst it was for? A reply that went out did,
+ * and so did one that was dropped on purpose: `KEEP_QUIET`, a silence-intent
+ * line the sanitizer collapsed, a reply the security watch held back. Only a
+ * failed send leaves the burst owed.
+ *
+ * A chosen silence used to leave the chat looking unanswered, so the sweeper
+ * ran a recovery turn on the same messages about two minutes later: 23 of 27
+ * recovery turns in 16 days (to 2026-12-05) followed one, and 6 of them sent
+ * the message the model had decided not to send.
+ */
+export function deliverySettles(delivery: { sent: number; silenced: boolean }): boolean {
+  return delivery.sent > 0 || delivery.silenced;
+}
+
+/**
+ * Record that a session's burst is settled, at `answeredAtMs`. Every path
+ * that ends a burst without leaving it owed calls this: the live turn, a
+ * recovery turn, an inbound-retry fire, the outbox drainer.
+ *
+ * The stamp only moves `last_outbound_ms` forward (the column is shared with
+ * mid-turn tool sends). Queued inbound retries are cancelled only when the
+ * session then owes nothing, because a burst that arrived after
+ * `answeredAtMs` is still waiting for its answer.
+ */
+export function settleBurst(
+  state: Pick<StateStore, "noteToolSend" | "getSession">,
+  crons: CronStore | null,
+  sessionKey: SessionKey,
+  answeredAtMs: number = Date.now(),
+): void {
+  state.noteToolSend(sessionKey, answeredAtMs);
+  if (!crons) return;
+  const session = state.getSession(sessionKey);
+  if (session && session.lastOutboundMs >= session.lastInboundMs) {
+    cancelInboundRetries(crons, sessionKey);
+  }
 }

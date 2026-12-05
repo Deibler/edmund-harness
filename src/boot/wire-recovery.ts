@@ -155,7 +155,14 @@ export function wireRecovery(args: {
 
   // Delivery retries on their own clock, so a queued reply no longer waits
   // for the person to write again before it goes out.
-  const outboxDrainInterval = startOutboxDrainer({ state, config, echoes, chatDb, contacts });
+  const outboxDrainInterval = startOutboxDrainer({
+    state,
+    config,
+    echoes,
+    chatDb,
+    contacts,
+    crons,
+  });
 
   // A runner starts from the env an MCP child of that parent would have:
   // the daemon's own lacks the agent model, plugins and host-access policy.

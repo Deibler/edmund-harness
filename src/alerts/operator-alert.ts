@@ -7,10 +7,13 @@ import type { AlertStore } from "./store.ts";
  * persistent runner failures, quota exhaustion) — a normal outbound would
  * just error again.
  *
- * Rate-limited in-memory by error signature: if auth is dead, we'd
- * otherwise spam the operator every 30s as inbound messages pile up. One
- * alert per signature per configured window is plenty to raise awareness
- * without drowning them.
+ * Rate-limited by error signature: if auth is dead, we'd otherwise spam the
+ * operator every 30s as inbound messages pile up. One alert per signature per
+ * configured window is plenty to raise awareness without drowning them. The
+ * last send is read back from the alert store after a restart, and a
+ * signature is claimed before its send is awaited: kept only in memory and
+ * set after the send, the window reset at every one of 30 boots in five days
+ * and let ten identical alerts out within 256 ms (2026-11-28).
  *
  * Signature = category prefix (e.g. "claude-inbound", "cron-fire") + first
  * ~120 chars of the error. Different error shapes alert independently,
@@ -26,15 +29,19 @@ export class OperatorAlert {
   private handle: string;
   private minIntervalMs: number;
   private store: AlertStore | null;
+  private send: typeof sendMessage;
 
   constructor(params: {
     operatorHandle: string;
     minIntervalMinutes: number;
     store?: AlertStore | null;
+    /** Test seam: the iMessage send. */
+    send?: typeof sendMessage;
   }) {
     this.handle = params.operatorHandle.trim();
     this.minIntervalMs = params.minIntervalMinutes * 60_000;
     this.store = params.store ?? null;
+    this.send = params.send ?? sendMessage;
   }
 
   enabled(): boolean {
@@ -49,12 +56,15 @@ export class OperatorAlert {
     category: string;
     error: string;
     context?: Record<string, string | number>;
+    /** The window for this alert, when it is not the configured one: a
+     *  standing condition is worth saying once a day, not every half hour. */
+    everyMs?: number;
   }): Promise<boolean> {
     if (!this.enabled()) return false;
     const sig = this.signature(params.category, params.error);
     const now = Date.now();
-    const last = this.lastSentAt.get(sig) ?? 0;
-    if (now - last < this.minIntervalMs) return false;
+    if (now - this.lastSent(sig) < (params.everyMs ?? this.minIntervalMs)) return false;
+    const release = this.claim(sig, now);
 
     // Persistent per-category mute (set from dashboard). Suppresses
     // delivery but still records the attempt so operators can see what
@@ -64,7 +74,7 @@ export class OperatorAlert {
     const body = this.formatBody(params);
     const res = muted
       ? { ok: false as const, error: "muted" }
-      : await sendMessage({ to: this.handle, isGroup: false, text: body });
+      : await this.send({ to: this.handle, isGroup: false, text: body });
     if (this.store) {
       this.store.record({
         category: params.category,
@@ -75,21 +85,45 @@ export class OperatorAlert {
       });
     }
     if (res.ok) {
-      // Map insertion order = age; if we're at the cap, drop the
-      // oldest entry before inserting. Cheap LRU-by-insertion since
-      // we never update an existing key without also having sent.
-      if (this.lastSentAt.size >= MAX_SIGNATURES) {
-        const oldest = this.lastSentAt.keys().next().value;
-        if (oldest !== undefined) this.lastSentAt.delete(oldest);
-      }
-      this.lastSentAt.set(sig, now);
       console.log(`[alert] sent to ${this.handle} category=${params.category}`);
       return true;
     }
+    release();
     // If the alert itself failed to send (Messages.app down, imsg broken),
     // logging is all we've got — don't recurse into another alert attempt.
-    console.error(`[alert] failed to deliver: ${res.error}`);
+    // A mute lands here too, and is recorded on every attempt as before.
+    if (!muted) console.error(`[alert] failed to deliver: ${res.error}`);
     return false;
+  }
+
+  /** When this signature last reached the operator: memory first, then the store. */
+  private lastSent(sig: string): number {
+    const known = this.lastSentAt.get(sig);
+    if (known !== undefined) return known;
+    const stored = this.store?.lastDeliveredAt(sig) ?? 0;
+    if (stored > 0) this.remember(sig, stored);
+    return stored;
+  }
+
+  /** Mark a signature sent before its send is awaited, so a second call in
+   *  the meantime stays quiet. Returns the undo, for a send that failed. */
+  private claim(sig: string, now: number): () => void {
+    const previous = this.lastSentAt.get(sig);
+    this.remember(sig, now);
+    return () => {
+      if (previous === undefined) this.lastSentAt.delete(sig);
+      else this.lastSentAt.set(sig, previous);
+    };
+  }
+
+  /** Map insertion order is age; at the cap the oldest entry goes first. */
+  private remember(sig: string, at: number): void {
+    this.lastSentAt.delete(sig);
+    if (this.lastSentAt.size >= MAX_SIGNATURES) {
+      const oldest = this.lastSentAt.keys().next().value;
+      if (oldest !== undefined) this.lastSentAt.delete(oldest);
+    }
+    this.lastSentAt.set(sig, at);
   }
 
   /**
@@ -103,11 +137,12 @@ export class OperatorAlert {
     if (!this.enabled()) return false;
     const sig = `${params.category}::${params.signature}`;
     const now = Date.now();
-    if (now - (this.lastSentAt.get(sig) ?? 0) < this.minIntervalMs) return false;
+    if (now - this.lastSent(sig) < this.minIntervalMs) return false;
+    const release = this.claim(sig, now);
     const muted = this.store?.isMuted(params.category, now) ?? false;
     const res = muted
       ? { ok: false as const, error: "muted" }
-      : await sendMessage({ to: this.handle, isGroup: false, text: params.text });
+      : await this.send({ to: this.handle, isGroup: false, text: params.text });
     this.store?.record({
       category: params.category,
       signature: sig,
@@ -116,14 +151,10 @@ export class OperatorAlert {
       delivered: res.ok,
     });
     if (!res.ok) {
-      console.error(`[alert] failed to deliver: ${res.error}`);
+      release();
+      if (!muted) console.error(`[alert] failed to deliver: ${res.error}`);
       return false;
     }
-    if (this.lastSentAt.size >= MAX_SIGNATURES) {
-      const oldest = this.lastSentAt.keys().next().value;
-      if (oldest !== undefined) this.lastSentAt.delete(oldest);
-    }
-    this.lastSentAt.set(sig, now);
     console.log(`[alert] sent to ${this.handle} category=${params.category}`);
     return true;
   }
@@ -228,6 +259,12 @@ export function isRetryable(error: string): boolean {
     e.includes("socket hang up") ||
     e.includes("network error") ||
     e.includes("fetch failed") ||
+    // A failed name lookup: the network or its DNS was down. Three fires on
+    // 2026-11-13 failed this way and were never retried; one was a finished
+    // sub-agent's result that was never read.
+    e.includes("enotfound") ||
+    e.includes("eai_again") ||
+    e.includes("reach the api server") || // either apostrophe in "can't"
     e.includes("claude exited without result") ||
     /claude exit [1-9]/.test(e) ||
     // A turn is mid-flight on this session's worker — inherently transient.
