@@ -21,6 +21,10 @@ import { ContactBook } from "../src/sessions/contacts.ts";
  */
 
 const DAY = 86_400_000;
+/** One clock for the whole check: the fake database and the rule both read
+ *  this. Reading Date.now() in each let a millisecond fall between them, and
+ *  5 days of tenure floored to 4 (7 of 20,000 checks, more under load). */
+const NOW = Date.now();
 const REGULAR = "+15550001111";
 const OCCASIONAL = "+15550002222";
 
@@ -41,7 +45,7 @@ function fakeChatDb(byHandle: Record<string, { days: number; tenureDays: number 
         const hit = handles.map((h) => byHandle[h]).find(Boolean);
         if (!hit) return sql.includes("MIN(m.date)") ? { first: null } : { days: 0 };
         if (sql.includes("MIN(m.date)")) {
-          const firstMs = Date.now() - hit.tenureDays * DAY;
+          const firstMs = NOW - hit.tenureDays * DAY;
           return { first: (firstMs - 978_307_200_000) * 1_000_000 };
         }
         return { days: hit.days };
@@ -79,6 +83,7 @@ function check(sessionKey: string, over: Partial<Parameters<typeof checkEligibil
     guestTier: null,
     lastOfferMs: 0,
     config: cfg,
+    now: NOW,
     ...over,
   });
 }
@@ -124,16 +129,14 @@ describe("who may be told", () => {
   });
 
   test("someone told recently is left alone", () => {
-    const result = check(`imessage:dm:${REGULAR}`, { lastOfferMs: Date.now() - 3 * DAY });
+    const result = check(`imessage:dm:${REGULAR}`, { lastOfferMs: NOW - 3 * DAY });
     expect(result.eligible).toBe(false);
     if (result.eligible) throw new Error("unreachable");
     expect(result.reason).toContain("cooldown");
   });
 
   test("the cooldown expires", () => {
-    expect(check(`imessage:dm:${REGULAR}`, { lastOfferMs: Date.now() - 20 * DAY }).eligible).toBe(
-      true,
-    );
+    expect(check(`imessage:dm:${REGULAR}`, { lastOfferMs: NOW - 20 * DAY }).eligible).toBe(true);
   });
 
   test("an announcement may raise its own floor but the global one still binds", () => {
