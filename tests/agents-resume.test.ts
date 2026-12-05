@@ -144,8 +144,17 @@ function run(
   });
   if (child.pid) groups.push(child.pid);
   const exited = new Promise<number | null>((r) => child.on("exit", (code) => r(code)));
+  // Running, and the CLI's conversation recorded. The runner beats the
+  // heartbeat and records the session id while reading the same first line,
+  // but as two writes: a read between them saw a heartbeat and no session id
+  // (CI on main, 2026-12-05). Wait for the session id itself.
   const started = async () => {
-    expect(await waitFor(() => f.store.get(a.id)?.heartbeatAt != null)).toBe(true);
+    expect(
+      await waitFor(() => {
+        const row = f.store.get(a.id);
+        return row?.heartbeatAt != null && row.cliSessionId != null;
+      }),
+    ).toBe(true);
   };
   return { child, exited, started };
 }
