@@ -670,13 +670,40 @@ lines before moving it. It asks once and never holds a turn, and it must
 stay that way: the address check and the screen guard share Jev's three
 slots with it.
 
-Its wait is counted from when the turn is ready to use the answer, not from
-when the question was asked (`takeSuggestion`). The first real message after
-it went in logged its answer 1,442 ms later against a 1,500 ms deadline, 17
-ms after recall finished: recall had held the daemon's one thread for 1,320
-ms of that. Recall takes over a second on about one message in eight (140 of
-1,130 in eleven days). Anything timed in the daemon while recall runs is
-timing recall.
+Since 2026-12-05 the turn does not wait for it at all. `takeSuggestion` takes
+an answer that is already in (after the callbacks the thread owes), and one
+that comes later is written into the running turn at its next tool step
+(`lateSuggestion`, through the mid-turn queue); one that comes after the turn
+is only logged. It had a 1,500 ms wait before that, and the first real
+message logged its answer 1,442 ms later, 17 ms after recall finished: recall
+had held the daemon's one thread for 1,320 ms of it. Recall takes over a
+second on about one message in eight (140 of 1,130 in eleven days). Anything
+timed in the daemon while recall runs is timing recall.
+
+## A person file in the prompt is frozen while the cache is alive
+The person or group file is the last thing in the system prompt, and any
+change to it rewrote the conversation's cached prompt: the maintainer edits
+files many times a day. Since 2026-12-05 each conversation keeps the text
+its cache was written with (`src/model/subject-freeze.ts`, snapshots in
+`data/state/subject-snapshots/`). Lines added since are shown once in the
+turn's envelope; a line removed that is not in the archive (a correction)
+refreshes at once; idle past 55 minutes, a snapshot over 6 hours old or a
+persona edit refreshes only at a cold start. The file is also cut to 12 KB in
+a DM and 8 KB in a group, ending with where the whole of it is
+(`src/model/subject.ts`), and `tests/prompt-budget.test.ts` holds the whole
+prompt to a ceiling. So a change to a person file does not reach the prompt
+when it is saved, and a test that reads the prompt has to say which state it
+expects.
+
+## A job can run in a session of its own
+`schedule_reminder` takes `context: "fresh"` (default `"conversation"`). A
+fresh fire runs with `ownSession`: no pool, no stored session, nothing
+written back to the conversation's session, the recent thread in its
+envelope, and booked as `cron-fresh`. What it sent is read back from chat.db
+when it ends (`fresh_fire_notes`) and put at the top of the conversation's
+next turn, inbound, scheduled or proactive, once. A fresh job cannot see what
+was said in the conversation, so it suits a self-contained recurring job, not
+a reminder about something said.
 
 ## stdout is sacred in MCP servers
 `src/mcp/server.ts` speaks JSON-RPC over stdout. A stray `console.log` corrupts

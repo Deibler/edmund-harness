@@ -7,6 +7,7 @@ import {
 import { deliverReply } from "../channels/deliver.ts";
 import { injectIntoRunningTurnAndConfirm } from "../claude/runner.ts";
 import type { Config } from "../config/config.ts";
+import { freshFireBlock } from "../cron/fresh-notes.ts";
 import {
   deliverySettles,
   inboundRetryAlreadyAnswered,
@@ -52,6 +53,17 @@ const AUTH_RETRY_CEILING_MS = 2 * 60 * 60 * 1000;
  * the model can see what it had already done. Without this it is handed the
  * same event twice and has no reason not to act on it twice.
  */
+/** A fresh job's turn is not in front of the run that takes it over. */
+export const FRESH_CUT_OFF_NOTE = [
+  "[A run of this job was cut off when the assistant's service restarted. Its work is not in front of you, and nothing it had running survived.",
+  "Anything it had already sent stands: look at what the thread shows was sent and do not send any of it again.",
+  "Finish what is left. If nothing is left, end the turn with an empty reply.]",
+].join(" ");
+
+/** The line a fresh job's run is told under its header (CronJob.context). */
+export const FRESH_CONTEXT_NOTE =
+  "[This job runs in a session of its own, without the conversation's history: what you know of the chat is what is below. What you send goes to the chat as always, and the conversation is told what you sent.]";
+
 export const CUT_OFF_NOTE = [
   "[You were already part-way through handling this when the assistant's service restarted, and your turn was cut off.",
   "Anything you had already sent or done still stands. Nothing you had running survived.",
@@ -205,6 +217,7 @@ export async function fireJob(
   await locks.withLock(job.sessionKey, async () => {
     // A fire is a turn of its conversation; its records are found under the job's id.
     beginTurn(job.sessionKey, job.id);
+    const firedMs = Date.now();
     try {
       await withLogContext({ session: job.sessionKey, turn: job.id }, () =>
         runAndDeliver(
@@ -222,8 +235,47 @@ export async function fireJob(
       );
     } finally {
       endTurn(job.sessionKey, job.id);
+      if (job.context === "fresh")
+        noteFreshFire(job, crons, session.chatGuid, firedMs, opts.chatDb);
     }
   });
+}
+
+/**
+ * What a fresh fire sent, read back from chat.db (the system of record, not
+ * what the run reported), kept for the conversation's next turn.
+ */
+function noteFreshFire(
+  job: CronJob,
+  crons: CronStore,
+  chatGuid: string,
+  startedMs: number,
+  chatDb: ChatDb | undefined,
+): void {
+  const endedMs = Date.now();
+  let sends: string[] = [];
+  try {
+    if (chatDb) {
+      sends = fireReceptions(chatDb, chatGuid, [{ startedMs, endedMs }], endedMs)[0]?.sends ?? [];
+    }
+    const kept = crons.noteFreshFire(job.sessionKey, {
+      jobId: job.id,
+      event: job.systemEvent,
+      startedMs,
+      endedMs,
+      sends,
+    });
+    log.info(
+      "cron",
+      kept ? "fresh fire kept for the conversation" : "fresh fire sent nothing to tell",
+      { job: job.id, session: job.sessionKey, sends: sends.length },
+    );
+  } catch (err) {
+    log.warn("cron", "could not keep a fresh fire's sends", {
+      job: job.id,
+      err: (err as Error).message,
+    });
+  }
 }
 
 /**
@@ -277,7 +329,16 @@ async function runAndDeliver(
   const now = Date.now();
   const latenessMs = now - job.nextFireMs;
   const latenessNote = latenessMs > 90_000 ? ` · ${Math.round(latenessMs / 60_000)}m late` : "";
-  const thread = wakeThreadBlock(job.sessionKey, chatGuid, config, state, recentThread);
+  const fresh = job.context === "fresh";
+  const thread = wakeThreadBlock(
+    job.sessionKey,
+    chatGuid,
+    config,
+    state,
+    recentThread,
+    true,
+    fresh,
+  );
   const kind = classifyEvent(job.systemEvent);
   // A recurring job sees how its last sends landed (scheduler/reception.ts).
   const recurring = job.schedule.kind !== "once" && kind === "scheduled";
@@ -291,13 +352,18 @@ async function runAndDeliver(
       log.warn("cron", "reception lookup failed", { job: job.id, err: (err as Error).message });
     }
   }
-  const envelope = wakeEnvelope(
+  const header = scheduledEventHeader(job.nextFireMs, now, latenessNote);
+  const wake = wakeEnvelope(
     job,
-    scheduledEventHeader(job.nextFireMs, now, latenessNote),
+    fresh ? `${header}\n${FRESH_CONTEXT_NOTE}` : header,
     reception,
     thread,
-    opts.cutOff ? CUT_OFF_NOTE : null,
+    opts.cutOff ? (fresh ? FRESH_CUT_OFF_NOTE : CUT_OFF_NOTE) : null,
   );
+  // A fire in the conversation's own session is one of its turns: it is
+  // told what its fresh jobs sent since the last one (cron/fresh-notes.ts).
+  const told = fresh ? null : freshFireBlock(crons, job.sessionKey);
+  const envelope = told ? `${told}\n\n${wake}` : wake;
 
   log.info("cron", `fire ${kind}`, {
     job: job.id,
@@ -333,13 +399,14 @@ async function runAndDeliver(
       inboundDepth: parseInboundDepth(job.systemEvent),
       cronJob: job.id,
       onHeartbeat,
+      ...(fresh ? { ownSession: true } : {}),
     },
     config,
     state,
   );
   recordSpend(config.paths.data_dir, {
     sessionKey: job.sessionKey,
-    subsystem: "cron",
+    subsystem: fresh ? "cron-fresh" : "cron",
     ...resumedRunSpend(result),
     durMs: Date.now() - started,
     contextTokens: result.ok ? (result.contextTokens ?? null) : null,
@@ -381,8 +448,11 @@ async function runAndDeliver(
   // The turn ran to its end. What is left is delivery and bookkeeping, and a
   // restart from here on must not run the turn a second time.
   crons.fireRan(fireId);
-  state.setClaudeSessionId(job.sessionKey, result.claudeSessionId);
-  reanchorCodexIfNeeded(result, compactConfigFor("codex", config), state, job.sessionKey);
+  // A fresh job's session is its own, and is not kept.
+  if (!fresh) {
+    state.setClaudeSessionId(job.sessionKey, result.claudeSessionId);
+    reanchorCodexIfNeeded(result, compactConfigFor("codex", config), state, job.sessionKey);
+  }
 
   // Tool-only handling: if the model handled the event entirely via mid-turn
   // tools (send_message, send_attachment, etc.) its final assistant text is
@@ -518,6 +588,7 @@ export function scheduleRetry(job: CronJob, crons: CronStore, error = ""): void 
       schedule: { kind: "once", atMs: Date.now() + plan.delayMs },
       // The same text under a retry prefix, so it keeps its author.
       harnessWritten: job.harnessWritten,
+      ...(job.context ? { context: job.context } : {}),
     });
     log.info("cron", "retry scheduled", {
       parent: job.id,

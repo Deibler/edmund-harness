@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { finishedResult, isCompletionEvent, withInlineResults } from "./agents/messages.ts";
 import { AgentStore } from "./agents/store.ts";
+import { startHeartbeat } from "./alerts/heartbeat.ts";
 import { OperatorAlert } from "./alerts/operator-alert.ts";
 import { AlertStore } from "./alerts/store.ts";
 import { UndeliveredAlert } from "./alerts/undelivered.ts";
@@ -22,7 +23,7 @@ import { type CatchUp, runCatchUp } from "./boot/catchup.ts";
 import { ExposureWatch } from "./boot/exposure.ts";
 import { hardenHarnessPermissions } from "./boot/harden-permissions.ts";
 import { checkLoadout, formatLoadoutReport } from "./boot/loadout-check.ts";
-import { LoopLagMonitor } from "./boot/loop-lag.ts";
+import { LoopLagMonitor, describeWindow } from "./boot/loop-lag.ts";
 import { schedulingPriority, throttledQosWarning } from "./boot/qos.ts";
 import {
   ResourceGovernor,
@@ -112,6 +113,7 @@ import { resolveTwilioCreds } from "./sms/creds.ts";
 import { startSmsServer } from "./sms/server.ts";
 import { SmsStore } from "./sms/store.ts";
 import { ensureTwilioWebhooks } from "./sms/twilio-config.ts";
+import { startDailyCostLine } from "./spend/day-line.ts";
 import { startWatch } from "./watch/runtime.ts";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -131,7 +133,7 @@ import { DataTriggerWatcher } from "./triggers/watcher.ts";
 import { PREFLIGHT_OK, markDaemonReady } from "./util/daemon-restart.ts";
 import { dataFolderProblem, prepareDataFolder, strayDatabasesNote } from "./util/data-migrate.ts";
 import { readChannel, runLogJanitor } from "./util/log-files.ts";
-import { withoutProcessLog } from "./util/log-instrument.ts";
+import { onSyncSpawn, withoutProcessLog } from "./util/log-instrument.ts";
 import { installLogSink } from "./util/log-sink.ts";
 import { log } from "./util/log.ts";
 
@@ -191,7 +193,13 @@ async function main() {
     onCall: anyVoiceLive,
     report: ({ ms, onCall }) =>
       console.warn(`[loop] main thread stopped ms=${ms}${onCall ? " during_call=true" : ""}`),
+    onWindow: (window) => {
+      const { text, warn } = describeWindow(window);
+      if (warn) console.warn(text);
+      else console.log(text);
+    },
   });
+  onSyncSpawn((command, ms) => loopLag.noteSyncSpawn(command, ms));
   loopLag.start();
   // Before the control socket is served and before catch-up replays anything:
   // a worker the last daemon left running would deliver the same turn again.
@@ -378,6 +386,20 @@ async function main() {
     chatDb,
   });
   skillCurator.start();
+  if (config.heartbeat.url && config.heartbeat.secret) {
+    startHeartbeat({
+      url: config.heartbeat.url,
+      secret: config.heartbeat.secret,
+      everyMs: config.heartbeat.every_minutes * 60_000,
+    });
+    log.info("heartbeat", "beating to the watch outside this Mac", {
+      every_min: config.heartbeat.every_minutes,
+    });
+  }
+  startDailyCostLine({
+    dataDir: config.paths.data_dir,
+    statePath: resolve(config.paths.data_dir, "state", "cost-line.json"),
+  });
   const alertStore = new AlertStore(config.paths.data_dir);
   const alert = new OperatorAlert({
     operatorHandle: config.alerts.operator_handle,

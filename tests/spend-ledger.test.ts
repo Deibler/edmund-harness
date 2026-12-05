@@ -165,9 +165,25 @@ describe("turns that resume a conversation", () => {
       claudeSessionId: "s",
       resumedProcess: true,
     });
-    expect(spend).toEqual({ sessionTotalUsd: 99.03, modelSessionId: "s", resumedProcess: true });
+    expect(spend).toEqual({
+      sessionTotalUsd: 99.03,
+      modelSessionId: "s",
+      resumedProcess: true,
+      cacheWriteTokens: null,
+    });
     expect("costUsd" in spend).toBe(false);
-    expect(resumedRunSpend({ ok: false })).toEqual({ sessionTotalUsd: null });
+    expect(resumedRunSpend({ ok: false })).toEqual({
+      sessionTotalUsd: null,
+      cacheWriteTokens: null,
+    });
+    // The run's cache writes go with it, for the daily cost line's rewrites.
+    expect(
+      resumedRunSpend({
+        ok: true,
+        totalCostUsd: 1,
+        usage: { cache_creation_input_tokens: 150_000 },
+      }).cacheWriteTokens,
+    ).toBe(150_000);
   });
 
   test("no caller books a running total as a cost", () => {

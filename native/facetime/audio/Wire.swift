@@ -58,26 +58,7 @@ final class Wire {
     }
   }
 
-  private func dial() -> Int32 {
-    let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
-    guard fd >= 0 else { return -1 }
-    var addr = sockaddr_un()
-    addr.sun_family = sa_family_t(AF_UNIX)
-    let capacity = MemoryLayout.size(ofValue: addr.sun_path)
-    withUnsafeMutableBytes(of: &addr.sun_path) { buffer in
-      _ = path.withCString { strlcpy(buffer.baseAddress!.assumingMemoryBound(to: CChar.self), $0, capacity) }
-    }
-    let connected = withUnsafePointer(to: &addr) {
-      $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-        connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-      }
-    }
-    if connected != 0 {
-      close(fd)
-      return -1
-    }
-    return fd
-  }
+  private func dial() -> Int32 { dialDaemonSocket(path) }
 
   private func readLoop() {
     var backoff: useconds_t = 500_000
@@ -110,4 +91,36 @@ final class Wire {
       close(fd)
     }
   }
+}
+
+/// Dial the daemon's socket. Free, not a method, so the stand-in in
+/// tests/fixtures/sigpipe-standin runs this exact code.
+///
+/// SO_NOSIGPIPE: a write to a daemon that has just hung up fails with EPIPE
+/// instead of raising SIGPIPE, whose default action ends the process. This
+/// helper died that way at every daemon stop ("exited due to SIGPIPE").
+func dialDaemonSocket(_ path: String) -> Int32 {
+  let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+  guard fd >= 0 else { return -1 }
+  var one: Int32 = 1
+  if setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size)) != 0 {
+    close(fd)
+    return -1
+  }
+  var addr = sockaddr_un()
+  addr.sun_family = sa_family_t(AF_UNIX)
+  let capacity = MemoryLayout.size(ofValue: addr.sun_path)
+  withUnsafeMutableBytes(of: &addr.sun_path) { buffer in
+    _ = path.withCString { strlcpy(buffer.baseAddress!.assumingMemoryBound(to: CChar.self), $0, capacity) }
+  }
+  let connected = withUnsafePointer(to: &addr) {
+    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+      connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+    }
+  }
+  if connected != 0 {
+    close(fd)
+    return -1
+  }
+  return fd
 }

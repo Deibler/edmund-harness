@@ -1,4 +1,6 @@
+import { basename, join } from "node:path";
 import { z } from "zod";
+import { groupFilePath, readOptional } from "../../model/persona.ts";
 import { readPersonFile, writePersonFile } from "../../persona/crud.ts";
 import { type PersonSection, appendPersonNote } from "../../persona/write-note.ts";
 import { chatIdFromKey, isGroupSession, normalizeHandle } from "../../sessions/key.ts";
@@ -42,7 +44,9 @@ const ReadInput = z.object({
   handle: z
     .string()
     .optional()
-    .describe("Handle (phone E.164 or email). Omit in DMs to auto-target."),
+    .describe(
+      "Handle (phone E.164 or email). Omit in a DM for that person; omit in a group for the group's own file.",
+    ),
 });
 
 const WriteInput = z.object({
@@ -162,9 +166,15 @@ export function personTools(ctx: ToolContext): ToolDef[] {
     {
       name: "read_person_file",
       description:
-        "Fetch the current contents of a person's memory file. Use before `write_person_file` when you need to edit, restructure, or remove content.",
+        "Fetch the current contents of a person's memory file, whole: the copy in your prompt may be cut to fit. With no handle: in a DM, that person's; in a group, the group's own file. Use before `write_person_file` when you need to edit, restructure, or remove content.",
       inputSchema: ReadInput,
       handler: (args) => {
+        // The group's own file: the pointer at the end of a cut group text
+        // names this call.
+        if (!args.handle && isGroupSession(ctx.sessionKey)) {
+          const body = readOptional(groupFilePathFor(ctx));
+          return textResult(body ?? "(no file yet for this group)");
+        }
         const handle = args.handle ?? deriveDmHandle(ctx);
         if (!handle) return errorResult("handle required in group sessions");
         const file = readPersonFile(handle);
@@ -194,6 +204,13 @@ export function personTools(ctx: ToolContext): ToolDef[] {
       },
     },
   ];
+}
+
+/** Where the session's group file is; a test's context may name another folder. */
+function groupFilePathFor(ctx: ToolContext): string {
+  const path = groupFilePath(chatIdFromKey(ctx.sessionKey));
+  const dir = (ctx as { groupsDir?: string }).groupsDir;
+  return dir ? join(dir, basename(path)) : path;
 }
 
 function deriveDmHandle(ctx: ToolContext): string | null {

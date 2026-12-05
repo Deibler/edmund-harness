@@ -45,8 +45,15 @@ export type SpendRecord = {
   resumedProcess?: boolean;
   durMs?: number | null;
   contextTokens?: number | null;
+  /** Tokens the run wrote to the prompt cache: a run that rewrote its
+   *  whole prefix wrote about its whole context (see day-line.ts). */
+  cacheWriteTokens?: number | null;
   tools?: number | null;
 };
+
+/** What happened to a compaction: the harness's own `/compact`
+ *  (applied, aborted for a message, failed) or the CLI's own mid-turn. */
+export type CompactionOutcome = "applied" | "aborted" | "failed" | "auto";
 
 export type DailyRow = {
   day: string;
@@ -103,6 +110,16 @@ export class SpendLedger {
       this.db.exec("ALTER TABLE turns ADD COLUMN model_session_id TEXT");
     if (!cols.has("session_total_usd"))
       this.db.exec("ALTER TABLE turns ADD COLUMN session_total_usd REAL");
+    if (!cols.has("cache_write_tokens"))
+      this.db.exec("ALTER TABLE turns ADD COLUMN cache_write_tokens INTEGER");
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS compactions (
+        ts INTEGER NOT NULL,
+        session_key TEXT NOT NULL,
+        outcome TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS compactions_ts_idx ON compactions(ts);
+    `);
     this.db.exec(
       "CREATE INDEX IF NOT EXISTS turns_model_session_idx ON turns(model_session_id, id)",
     );
@@ -138,8 +155,8 @@ export class SpendLedger {
     this.db
       .query(
         `INSERT INTO turns (ts, session_key, subsystem, model, dur_ms, ctx_tokens, cost_usd, tools,
-                            model_session_id, session_total_usd)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                            model_session_id, session_total_usd, cache_write_tokens)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         nowMs,
@@ -152,6 +169,7 @@ export class SpendLedger {
         r.tools ?? null,
         r.modelSessionId ?? null,
         r.sessionTotalUsd ?? null,
+        r.cacheWriteTokens ?? null,
       );
     this.db
       .query(
@@ -164,6 +182,18 @@ export class SpendLedger {
       )
       .run(localDay(nowMs), r.sessionKey, r.subsystem, cost ?? 0, r.durMs ?? 0);
     return cost;
+  }
+
+  /** One compaction and how it went (counted by the daily cost line). */
+  recordCompaction(sessionKey: string, outcome: CompactionOutcome, nowMs = Date.now()): void {
+    this.db
+      .query("INSERT INTO compactions (ts, session_key, outcome) VALUES (?, ?, ?)")
+      .run(nowMs, sessionKey, outcome);
+  }
+
+  /** The handle, for read-only summaries in this folder (day-line.ts). */
+  get database(): Database {
+    return this.db;
   }
 
   /** Lifetime cost across all sessions for one subsystem tag. The guest
@@ -289,11 +319,36 @@ export function resumedRunSpend(result: {
   totalCostUsd?: number;
   claudeSessionId?: string;
   resumedProcess?: boolean;
-}): Pick<SpendRecord, "sessionTotalUsd" | "modelSessionId" | "resumedProcess"> {
-  if (!result.ok || typeof result.totalCostUsd !== "number") return { sessionTotalUsd: null };
+  usage?: { cache_creation_input_tokens?: number };
+}): Pick<
+  SpendRecord,
+  "sessionTotalUsd" | "modelSessionId" | "resumedProcess" | "cacheWriteTokens"
+> {
+  const cacheWriteTokens =
+    result.ok && typeof result.usage?.cache_creation_input_tokens === "number"
+      ? result.usage.cache_creation_input_tokens
+      : null;
+  if (!result.ok || typeof result.totalCostUsd !== "number") {
+    return { sessionTotalUsd: null, cacheWriteTokens };
+  }
   return {
     sessionTotalUsd: result.totalCostUsd,
     modelSessionId: result.claudeSessionId ?? null,
     resumedProcess: result.resumedProcess === true,
+    cacheWriteTokens,
   };
+}
+
+/** Best-effort, like recordSpend. */
+export function recordCompaction(
+  dataDir: string,
+  sessionKey: string,
+  outcome: CompactionOutcome,
+  nowMs = Date.now(),
+): void {
+  try {
+    getSpendLedger(dataDir).recordCompaction(sessionKey, outcome, nowMs);
+  } catch (err) {
+    console.warn(`[spend] compaction record failed: ${(err as Error).message}`);
+  }
 }

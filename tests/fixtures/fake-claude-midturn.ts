@@ -8,7 +8,8 @@
  * the first result.
  *
  * Each turn calls one "tool" that takes FAKE_TOOL_MS (default 300) unless the
- * message text is "notool", then spends FAKE_FINAL_MS writing its reply. The
+ * message text is "notool", then spends FAKE_FINAL_MS writing its reply. A
+ * message starting "think" first spends FAKE_THINK_MS before its tool step. The
  * reply lists any messages that joined the turn.
  */
 const late = process.argv.includes("--late");
@@ -44,6 +45,8 @@ async function runTurn(m: Msg): Promise<void> {
     out({ type: "assistant", message: { content: [{ type: "text", text: "no tool" }] } });
     result("no tool", 1);
   } else {
+    // "think…": the model thinks before its tool step, with none out.
+    if (textOf(m).startsWith("think")) await Bun.sleep(Number(process.env.FAKE_THINK_MS ?? 300));
     out({
       type: "assistant",
       message: { content: [{ type: "tool_use", id: "tool-1", name: "Bash", input: {} }] },

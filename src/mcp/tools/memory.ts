@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { z } from "zod";
-import { PEOPLE_DIR, PERSONA_DIR } from "../../model/persona.ts";
+import { PEOPLE_DIR, PERSONA_DIR, groupFilePath } from "../../model/persona.ts";
 import { appendDomainNote } from "../../persona/domains.ts";
 import {
   type SelfFile,
@@ -10,6 +10,7 @@ import {
   readSelfFile,
   writeSelfFile,
 } from "../../persona/self-memory.ts";
+import { chatIdFromKey, isGroupSession } from "../../sessions/key.ts";
 import type { ToolContext } from "../context.ts";
 import type { ToolDef } from "./types.ts";
 
@@ -146,6 +147,9 @@ function extractSnippet(text: string, queryTokens: string[], maxChars: number): 
  */
 export function loadPersonaFiles(
   personaDir: string = PERSONA_DIR,
+  /** In a group: that group's file name, so its file and archive are read
+   *  too. No other group's (a group's notes stay in its own chat). */
+  opts: { groupFile?: string } = {},
 ): Array<{ source: string; text: string }> {
   const files: Array<{ source: string; text: string }> = [];
 
@@ -168,6 +172,18 @@ export function loadPersonaFiles(
       if (!entry.endsWith(".md") || entry.endsWith(".bak")) continue;
       const text = readFileSync(join(dir, entry), "utf8").trim();
       if (text) files.push({ source: `${label}/${entry}`, text });
+    }
+  }
+
+  if (opts.groupFile) {
+    for (const [dir, label] of [
+      [join(personaDir, "groups"), "groups"],
+      [join(personaDir, "groups", "archive"), "groups/archive"],
+    ] as const) {
+      const path = join(dir, opts.groupFile);
+      if (!existsSync(path)) continue;
+      const text = readFileSync(path, "utf8").trim();
+      if (text) files.push({ source: `${label}/${opts.groupFile}`, text });
     }
   }
 
@@ -248,7 +264,7 @@ export function repairSubjectLesson(args: Record<string, unknown>): {
   };
 }
 
-export function memoryTools(_ctx: ToolContext): ToolDef[] {
+export function memoryTools(ctx: ToolContext): ToolDef[] {
   return [
     {
       name: "remember_about_subject",
@@ -381,7 +397,7 @@ export function memoryTools(_ctx: ToolContext): ToolDef[] {
     {
       name: "memory_search",
       description:
-        "Search across all persona memory files (identity, soul, agents, memory, and all people files) for information matching your query. Use to recall facts about people, preferences, relationship history, or any stored context.",
+        "Search your memory files for information matching your query: identity, soul and agents, every person's file and the older notes archived out of them, and in a group, the group's own file and its archive. Use to recall facts about people, preferences, relationship history, or any stored context.",
       inputSchema: SearchInput,
       handler: (args) => {
         const maxResults = args.max_results ?? MAX_RESULTS;
@@ -394,7 +410,11 @@ export function memoryTools(_ctx: ToolContext): ToolDef[] {
           };
         }
 
-        const personaFiles = loadPersonaFiles();
+        const personaFiles = loadPersonaFiles(PERSONA_DIR, {
+          groupFile: isGroupSession(ctx.sessionKey)
+            ? basename(groupFilePath(chatIdFromKey(ctx.sessionKey)))
+            : undefined,
+        });
         const scored: MemoryChunk[] = [];
 
         for (const { source, text } of personaFiles) {

@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -11,6 +10,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { runCommand } from "../../../src/util/run-command.ts";
 import { SAME_COLOR, colorDistance } from "./color.ts";
 import type { Tray } from "./report.ts";
 
@@ -299,8 +299,13 @@ export function mayPress(tree: AxNode, n: AxNode): string | null {
 /**
  * The compiled helper for the current source, built on first use. Builds go
  * to a temporary name and are renamed into place.
+ *
+ * Every call to the helper, and the build, is asynchronous: the class runs in
+ * the daemon (the printer runtime sends each print), and a send reads the
+ * app's accessibility tree every 400 ms for up to six minutes. Run with
+ * spawnSync, each read held the daemon's only thread.
  */
-function helperBinary(): string {
+async function helperBinary(): Promise<string> {
   const source = readFileSync(SOURCE);
   const hash = createHash("sha256").update(source).digest("hex").slice(0, 12);
   const dir = join(homedir(), "Library", "Caches", "edmund-harness", "printer");
@@ -308,13 +313,12 @@ function helperBinary(): string {
   if (existsSync(bin)) return bin;
   mkdirSync(dir, { recursive: true });
   const tmp = `${bin}.${process.pid}.tmp`;
-  const built = spawnSync("swiftc", ["-O", "-swift-version", "5", "-o", tmp, SOURCE], {
-    encoding: "utf8",
-    timeout: 180_000,
+  const built = await runCommand(["swiftc", "-O", "-swift-version", "5", "-o", tmp, SOURCE], {
+    timeoutMs: 180_000,
   });
-  if (built.status !== 0) {
+  if (built.code !== 0) {
     throw new Error(
-      `could not build the Bambu Connect helper (swiftc exit ${built.status}): ${(built.stderr || built.error?.message || "").slice(0, 400)}`,
+      `could not build the Bambu Connect helper (swiftc exit ${built.code}${built.timedOut ? ", timed out" : ""}): ${built.stderr.slice(0, 400)}`,
     );
   }
   renameSync(tmp, bin);
@@ -376,29 +380,24 @@ export class BambuConnect {
     return run;
   }
 
-  private pid(): number | null {
-    const r = spawnSync("pgrep", ["-x", PROCESS_NAME], { encoding: "utf8" });
+  private async pid(): Promise<number | null> {
+    const r = await runCommand(["pgrep", "-x", PROCESS_NAME], { timeoutMs: 10_000 });
     const first = r.stdout.split("\n").find(Boolean);
     return first ? Number(first) : null;
   }
 
-  private tree(pid: number): AxNode {
-    const r = spawnSync(helperBinary(), ["tree", String(pid)], {
-      encoding: "utf8",
-      timeout: 20_000,
-      maxBuffer: 64 * 1024 * 1024,
-    });
+  private async tree(pid: number): Promise<AxNode> {
+    const r = await runCommand([await helperBinary(), "tree", String(pid)], { timeoutMs: 20_000 });
     const parsed = JSON.parse(r.stdout || "{}") as AxNode & { error?: string };
     if (parsed.error) throw new Error(parsed.error);
     return parsed;
   }
 
-  private press(pid: number, tree: AxNode, n: AxNode): void {
+  private async press(pid: number, tree: AxNode, n: AxNode): Promise<void> {
     const refused = mayPress(tree, n);
     if (refused) throw new Error(`Not pressing it: ${refused}.`);
-    const r = spawnSync(helperBinary(), ["press", String(pid), n.path], {
-      encoding: "utf8",
-      timeout: 10_000,
+    const r = await runCommand([await helperBinary(), "press", String(pid), n.path], {
+      timeoutMs: 10_000,
     });
     const out = JSON.parse(r.stdout || "{}") as { error?: string };
     if (out.error) throw new Error(out.error);
@@ -414,7 +413,7 @@ export class BambuConnect {
     const end = Date.now() + ms;
     let last: AxNode | null = null;
     while (Date.now() < end) {
-      last = this.tree(pid);
+      last = await this.tree(pid);
       const value = read(last);
       if (value) return { value, tree: last };
       await sleep(400);
@@ -426,13 +425,13 @@ export class BambuConnect {
   }
 
   private async running(): Promise<number> {
-    let pid = this.pid();
+    let pid = await this.pid();
     if (!pid) {
-      spawnSync("open", ["-g", "-a", this.app]);
+      await runCommand(["open", "-g", "-a", this.app], { timeoutMs: 30_000 });
       const end = Date.now() + 40_000;
       while (!pid && Date.now() < end) {
         await sleep(500);
-        pid = this.pid();
+        pid = await this.pid();
       }
       if (!pid) throw new Error("Bambu Connect did not start.");
     }
@@ -449,12 +448,12 @@ export class BambuConnect {
   /** Closes whatever dialog is open, so a run never starts inside someone else's. */
   private async clear(pid: number): Promise<void> {
     for (let i = 0; i < 3; i++) {
-      const t = this.tree(pid);
+      const t = await this.tree(pid);
       const m = openModal(t);
       if (!m) return;
       const exit = modalExit(m.node);
       if (!exit) throw new Error(`Bambu Connect has "${m.title}" open and no way to close it.`);
-      this.press(pid, t, exit);
+      await this.press(pid, t, exit);
       await sleep(600);
     }
   }
@@ -476,8 +475,8 @@ export class BambuConnect {
 
   private async sendIn(pid: number, req: SendRequest): Promise<SendOutcome> {
     const link = `bambu-connect://import-file?path=${encodeURIComponent(req.file)}&name=${encodeURIComponent(req.name)}&version=1.0.0`;
-    const opened = spawnSync("open", ["-g", link], { encoding: "utf8" });
-    if (opened.status !== 0)
+    const opened = await runCommand(["open", "-g", link], { timeoutMs: 30_000 });
+    if (opened.code !== 0)
       throw new Error(`Could not open Bambu Connect's import link: ${opened.stderr}`);
 
     const imp = await this.waitFor(
@@ -489,7 +488,7 @@ export class BambuConnect {
       20_000,
       `the import of "${req.name}"`,
     );
-    this.press(pid, imp.tree, imp.value.confirm);
+    await this.press(pid, imp.tree, imp.value.confirm);
 
     // A press that lands while Bambu Connect is still reading a big file is
     // dropped and the dialog just stays (a 22 MB three-color print sat on it;
@@ -501,7 +500,7 @@ export class BambuConnect {
     let page: { value: PrintPage; tree: AxNode } | null = null;
     while (!page) {
       await sleep(1000);
-      const t = this.tree(pid);
+      const t = await this.tree(pid);
       const shown = readPrintPage(t);
       if (shown && shownName(shown.file) === req.name) {
         page = { value: shown, tree: t };
@@ -515,7 +514,7 @@ export class BambuConnect {
       }
       const still = readImport(t);
       if (still && still.file === req.name && Date.now() - pressedAt >= 5_000) {
-        this.press(pid, t, still.confirm);
+        await this.press(pid, t, still.confirm);
         pressedAt = Date.now();
       }
     }
@@ -528,17 +527,17 @@ export class BambuConnect {
           seen: "",
         };
       }
-      this.press(pid, page.tree, plate.node);
+      await this.press(pid, page.tree, plate.node);
       await sleep(500);
     }
     const ready = await this.waitFor(pid, readPrintPage, 5_000, "the print button");
-    this.press(pid, ready.tree, ready.value.print);
+    await this.press(pid, ready.tree, ready.value.print);
 
     let dlg = await this.waitFor(pid, readSendDialog, 20_000, "the send dialog");
     const wantTl = req.timelapse ? "On" : "Off";
     const tl = dlg.value.options.Timelapse;
     if (tl && tl.checked !== wantTl && tl.choices[wantTl]) {
-      this.press(pid, dlg.tree, tl.choices[wantTl] as AxNode);
+      await this.press(pid, dlg.tree, tl.choices[wantTl] as AxNode);
       await sleep(400);
       dlg = await this.waitFor(pid, readSendDialog, 5_000, "the send dialog");
     }
@@ -550,10 +549,10 @@ export class BambuConnect {
       .join(", ")}`;
     const problems = checkSendDialog(d, req);
     if (problems.length || req.dryRun) {
-      if (d.cancel) this.press(pid, dlg.tree, d.cancel);
+      if (d.cancel) await this.press(pid, dlg.tree, d.cancel);
       return { ok: problems.length === 0, problems, seen };
     }
-    this.press(pid, dlg.tree, d.send);
+    await this.press(pid, dlg.tree, d.send);
     // The dialog closes when Bambu Connect has taken the job; an error keeps it open.
     await this.waitFor(pid, (t) => (readSendDialog(t) ? null : true), 60_000, "the send finishing");
     return { ok: true, problems: [], seen };

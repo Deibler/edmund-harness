@@ -5,7 +5,7 @@ import type { RunInput, RunResult, RunUsage } from "../claude/runner.ts";
 import { type ModelActivity, activityDetailForTool, textDeltaForBlock } from "../claude/worker.ts";
 import type { Config } from "../config/config.ts";
 import { deriveGuestLoadout } from "../guests/access.ts";
-import { buildRunSystemPrompt } from "../model/context.ts";
+import { buildRunSystemPrompt, prepareSubject } from "../model/context.ts";
 import { classifyError } from "../model/failure-class.ts";
 import { type InlineImage, prepareInlineImages } from "../model/inline-images.ts";
 import {
@@ -201,7 +201,8 @@ export async function runCodex(
     if (derived) input = { ...input, guest: derived };
   }
 
-  const existing = store.getSession(input.sessionKey);
+  const own = input.ownSession === true;
+  const existing = own ? null : store.getSession(input.sessionKey);
   const currentFingerprint = personaFingerprint();
   const personaChanged =
     existing?.claudeSessionId != null &&
@@ -236,11 +237,27 @@ export async function runCodex(
   // spends the same word very differently, and inheriting "medium" quietly
   // ran gpt-5.6-sol well below what it is capable of.
   const effort = config.codex.effort ?? profile.effort;
-  const systemPrompt = buildRunSystemPrompt(input, config);
+  // No warm workers on this backend: every turn starts a process.
+  const subject = own ? null : prepareSubject(input, config, { warm: false, personaChanged });
+  if (subject?.notesBlock)
+    input = { ...input, envelope: `${subject.notesBlock}\n\n${input.envelope}` };
+  if (subject) {
+    log.info("codex", "prompt", {
+      session: input.sessionKey,
+      hash: subject.hash.slice(0, 8),
+      subject: subject.mode,
+      ...(subject.reason ? { reason: subject.reason } : {}),
+      age_min: subject.ageMin,
+    });
+  }
+  const systemPrompt = buildRunSystemPrompt(
+    subject ? { ...input, subjectText: subject.text } : input,
+    config,
+  );
 
   const imageCache = join(input.sandboxPath, ".inline-images");
   if (input.images?.length) mkdirSync(imageCache, { recursive: true });
-  const images = input.images ? prepareInlineImages(input.images, imageCache) : [];
+  const images = input.images ? await prepareInlineImages(input.images, imageCache) : [];
   if (images.length > 0) {
     log.info("codex", "multimodal input", {
       session: input.sessionKey,
@@ -310,6 +327,7 @@ export async function runCodex(
     result = await attempt(null);
   }
   // A refused thread is forgotten in runModel (dropRefusedThread), for both CLIs.
+  if (own) return result;
   if (result.ok) store.clearError(input.sessionKey);
   else if (!input.signal?.aborted) {
     store.recordError(input.sessionKey, classifyError(result.error), Date.now());

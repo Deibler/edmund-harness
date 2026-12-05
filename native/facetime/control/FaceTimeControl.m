@@ -24,6 +24,8 @@
 #import <sys/un.h>
 #import <unistd.h>
 
+#import "dial.h"
+
 // The TelephonyUtilities shapes this file uses, as protocols so each receiver
 // is typed (an untyped `id` makes -status ambiguous with Foundation's). The
 // encodings were read from the 26.4 runtime before writing these.
@@ -260,18 +262,7 @@ static void handleLine(NSData *line) {
 
 #pragma mark - Connection
 
-static int dialDaemon(NSString *path) {
-  int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-  if (fd < 0) return -1;
-  struct sockaddr_un addr = {0};
-  addr.sun_family = AF_UNIX;
-  strlcpy(addr.sun_path, path.fileSystemRepresentation, sizeof(addr.sun_path));
-  if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
-    close(fd);
-    return -1;
-  }
-  return fd;
-}
+static int dialDaemon(NSString *path) { return edmundDialDaemon(path.fileSystemRepresentation); }
 
 static void readLoop(NSString *path) {
   useconds_t backoff = 500000;

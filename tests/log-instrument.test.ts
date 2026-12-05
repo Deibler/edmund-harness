@@ -178,3 +178,15 @@ describe("which child exits are warnings", () => {
     expect(exitFailed(argv, code, signal)).toBe(warn);
   });
 });
+
+describe("hearing about synchronous spawns", () => {
+  test("both kinds are heard with how long they held the thread, until the listener is removed", () => {
+    const child = Bun.spawnSync(
+      [process.execPath, join(import.meta.dir, "fixtures", "sync-spawn-listener-child.ts")],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    const heard = JSON.parse(child.stdout.toString()) as { command: string; ms: number }[];
+    expect(heard.map((h) => h.command)).toEqual(["/usr/bin/true", "/bin/sleep"]);
+    expect(heard[1]!.ms).toBeGreaterThanOrEqual(40);
+  });
+});

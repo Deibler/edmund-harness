@@ -1,0 +1,237 @@
+/**
+ * The subject text a conversation's prompt carries, held still while the
+ * prompt cache is alive.
+ *
+ * The person or group file sits near the top of the system prompt, ahead of
+ * the whole conversation, and the prompt is rebuilt at every worker start,
+ * resume included. The file changes all day (the maintainer, the archiver,
+ * `remember_about_person`), so a worker started inside the cache's hour
+ * found a changed file and wrote the whole conversation to the cache again.
+ *
+ * So each conversation keeps the text its prompt was built with
+ * (`data/state/subject-snapshots/`), and a start reuses it unless:
+ *   - a line the model was shown is gone from the file and was not moved to
+ *     the archive: a correction, refreshed at once, warm worker or not;
+ *   - no warm worker is left and the cache is cold anyway: the conversation
+ *     was idle 55 minutes, the text is six hours old, or the shared persona
+ *     changed.
+ * What was added to the file since goes into the turn's envelope instead,
+ * each line once, at most 1 KB. A warm worker gets it the same way, so a
+ * note written from another chat reaches it without a restart.
+ *
+ * The kept text's hash is part of the worker's rebind key: a refresh is the
+ * one change that has to replace a warm worker.
+ */
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { renderSubject } from "./subject.ts";
+
+export const FREEZE_IDLE_MS = 55 * 60_000;
+export const FREEZE_MAX_AGE_MS = 6 * 60 * 60_000;
+export const NOTES_BLOCK_BYTES = 1024;
+
+type Snapshot = {
+  v: 1;
+  /** What the prompt carries. */
+  text: string;
+  hash: string;
+  budget: number;
+  /** Hashes of the file's lines when the text was taken. */
+  fileLines: string[];
+  takenAtMs: number;
+  lastTurnMs: number;
+  /** Hashes of lines added since and already shown in an envelope. */
+  shown: string[];
+};
+
+export type SubjectForTurn = {
+  text: string;
+  hash: string;
+  mode: "frozen" | "rendered";
+  /** Why it was rendered; null when frozen. */
+  reason: "first" | "removed" | "idle" | "age" | "persona" | "budget" | null;
+  ageMin: number;
+  /** For the top of the turn's envelope, or null. */
+  notesBlock: string | null;
+};
+
+export function subjectForTurn(opts: {
+  snapshotPath: string;
+  /** The live file, or "" when there is none. */
+  liveBody: string;
+  /** The live file's path, to tell a line moved to its archive from one removed. */
+  livePath: string | null;
+  budgetBytes: number;
+  readHint: string;
+  /** A worker for this conversation is running and keeps its prompt. */
+  warm: boolean;
+  /** The shared persona (SOUL, IDENTITY, …) changed since this conversation last ran. */
+  personaChanged: boolean;
+  now?: number;
+}): SubjectForTurn {
+  const now = opts.now ?? Date.now();
+  const snap = readSnapshot(opts.snapshotPath);
+  const live = contentLines(opts.liveBody);
+  const liveSet = new Set(live.map((l) => l.text));
+
+  let reason: SubjectForTurn["reason"] = null;
+  if (!snap) reason = "first";
+  else if (snap.budget !== opts.budgetBytes) reason = "budget";
+  else if (removedSince(snap.text, liveSet, opts.livePath)) reason = "removed";
+  else if (!opts.warm && now - snap.lastTurnMs >= FREEZE_IDLE_MS) reason = "idle";
+  else if (!opts.warm && now - snap.takenAtMs >= FREEZE_MAX_AGE_MS) reason = "age";
+  else if (!opts.warm && opts.personaChanged) reason = "persona";
+
+  if (reason !== null || !snap) {
+    const text = opts.liveBody ? renderSubject(opts.liveBody, opts.budgetBytes, opts.readHint) : "";
+    const next: Snapshot = {
+      v: 1,
+      text,
+      hash: hashOf(text),
+      budget: opts.budgetBytes,
+      fileLines: [...new Set(live.map((l) => hashOf(l.text)))],
+      takenAtMs: now,
+      lastTurnMs: now,
+      shown: [],
+    };
+    writeSnapshot(opts.snapshotPath, next);
+    return { text, hash: next.hash, mode: "rendered", reason, ageMin: 0, notesBlock: null };
+  }
+
+  const known = new Set([...snap.fileLines, ...snap.shown]);
+  const added = live.filter((l) => !known.has(hashOf(l.text)));
+  const notesBlock = added.length > 0 ? notesBlockFor(added, opts.readHint) : null;
+  writeSnapshot(opts.snapshotPath, {
+    ...snap,
+    lastTurnMs: now,
+    shown: [...snap.shown, ...new Set(added.map((l) => hashOf(l.text)))],
+  });
+  return {
+    text: snap.text,
+    hash: snap.hash,
+    mode: "frozen",
+    reason: null,
+    ageMin: Math.round((now - snap.takenAtMs) / 60_000),
+    notesBlock,
+  };
+}
+
+/** Where a conversation's kept text lives. */
+export function snapshotPathFor(dataDir: string, sessionKey: string): string {
+  const safe = sessionKey.replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 80);
+  return join(
+    dataDir,
+    "state",
+    "subject-snapshots",
+    `${safe}-${hashOf(sessionKey).slice(0, 8)}.json`,
+  );
+}
+
+/**
+ * Where the archiver moves lines out of a live file. The same rule as
+ * `archivePathFor` in `src/persona/archive.ts`, which this layer cannot
+ * import; `tests/subject-freeze.test.ts` holds the two together.
+ */
+export function archivePathOf(livePath: string): string {
+  return join(dirname(livePath), "archive", basename(livePath));
+}
+
+type Line = { text: string; section: string };
+
+/** The lines that say something: no blanks, headings or the renderer's own notes. */
+function contentLines(body: string): Line[] {
+  const out: Line[] = [];
+  let section = "";
+  for (const raw of body.split("\n")) {
+    const text = raw.trim();
+    if (!text) continue;
+    if (/^##\s/.test(text)) {
+      section = text.replace(/^#+\s*/, "");
+      continue;
+    }
+    if (/^#/.test(text) || isRendererNote(text)) continue;
+    out.push({ text, section });
+  }
+  return out;
+}
+
+function isRendererNote(text: string): boolean {
+  return (
+    /^\(\d+ (older entries|older entry|more) not shown\)$/.test(text) ||
+    text.startsWith("_These notes are cut to fit")
+  );
+}
+
+/** A line the model was shown that is gone from the file and not in its archive. */
+function removedSince(shownText: string, live: Set<string>, livePath: string | null): boolean {
+  const gone = contentLines(shownText)
+    .map((l) => l.text)
+    .filter((t) => !live.has(t));
+  if (gone.length === 0) return false;
+  const archived = livePath ? archiveLines(livePath) : new Set<string>();
+  return gone.some((t) => !archived.has(t));
+}
+
+function archiveLines(livePath: string): Set<string> {
+  const path = archivePathOf(livePath);
+  if (!existsSync(path)) return new Set();
+  try {
+    return new Set(
+      readFileSync(path, "utf8")
+        .split("\n")
+        .map((l) => l.trim())
+        .filter(Boolean),
+    );
+  } catch {
+    return new Set();
+  }
+}
+
+function notesBlockFor(added: Line[], readHint: string): string {
+  const head = "New in your notes since this conversation's prompt was written (each shown once):";
+  const parts: string[] = [head];
+  let used = Buffer.byteLength(head, "utf8");
+  let section = "";
+  let shown = 0;
+  // Newest last in the file, so the newest are kept when there is no room.
+  const newestFirst = [...added].reverse();
+  const fits: Line[] = [];
+  for (const line of newestFirst) {
+    const cost = Buffer.byteLength(line.text, "utf8") + Buffer.byteLength(line.section, "utf8") + 4;
+    if (used + cost > NOTES_BLOCK_BYTES - 80) break;
+    used += cost;
+    fits.push(line);
+  }
+  for (const line of fits.reverse()) {
+    if (line.section !== section) {
+      section = line.section;
+      parts.push(`${section || "Notes"}:`);
+    }
+    parts.push(line.text);
+    shown += 1;
+  }
+  const left = added.length - shown;
+  if (left > 0) parts.push(`(${left} more not shown here. ${readHint})`);
+  return parts.join("\n");
+}
+
+function readSnapshot(path: string): Snapshot | null {
+  try {
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as Snapshot;
+    return parsed.v === 1 && typeof parsed.text === "string" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSnapshot(path: string, snap: Snapshot): void {
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.tmp`;
+  writeFileSync(tmp, JSON.stringify(snap), { mode: 0o600 });
+  renameSync(tmp, path);
+}
+
+function hashOf(text: string): string {
+  return createHash("sha256").update(text).digest("hex").slice(0, 16);
+}

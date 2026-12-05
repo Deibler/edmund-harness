@@ -813,6 +813,14 @@ export const ConfigSchema = z.object({
        *  guidance the DM prompt would never use, and vice versa.
        *  When false, falls back to the legacy single-blurb behavior. */
       separate_group_prompts: z.boolean().default(true),
+      /** Most of a person's file the system prompt carries, in KB. The file
+       *  is never cut; past this the prompt keeps the principles, profile,
+       *  dynamic, newest open items and the newest of the rest
+       *  (`src/model/subject.ts`). Every KB here is in every turn of the
+       *  conversation. */
+      subject_budget_dm_kb: z.number().positive().default(12),
+      /** The same for a group's file. */
+      subject_budget_group_kb: z.number().positive().default(8),
       /** Automatic catch_me_up nudge threshold. When the model is invoked
        *  in a group and more than this many messages have accumulated
        *  since its last reply, the envelope inserts a prominent hint
@@ -864,6 +872,8 @@ export const ConfigSchema = z.object({
       history_max_per_segment: 30,
       history_candidate_window: 80,
       separate_group_prompts: true,
+      subject_budget_dm_kb: 12,
+      subject_budget_group_kb: 8,
       auto_catchup_threshold: 25,
       catchup_on_boot: true,
       catchup_concurrency: 3,
@@ -876,6 +886,21 @@ export const ConfigSchema = z.object({
       min_interval_minutes: z.number().int().positive().default(30),
     })
     .default({ operator_handle: "", min_interval_minutes: 30 }),
+  /**
+   * The watch outside this Mac (`scripts/heartbeat-watch/`): a beat every few
+   * minutes to a Cloudflare Worker, which texts the operator when they stop.
+   * `bun scripts/heartbeat-watch/deploy.ts` deploys it and fills this in.
+   */
+  heartbeat: z
+    .object({
+      /** The Worker's address. Empty = no beats. */
+      url: z.string().default(""),
+      /** Shared with the Worker, sent as a bearer token. */
+      secret: z.string().default(""),
+      /** Minutes between beats; well under the Worker's silence limit (15). */
+      every_minutes: z.number().int().positive().max(10).default(5),
+    })
+    .default({ url: "", secret: "", every_minutes: 5 }),
   dashboard: z
     .object({
       /** HTTP port for the local dashboard server. */
@@ -1591,13 +1616,6 @@ export const ConfigSchema = z.object({
       threshold: z.number().min(0).max(1).default(0.9),
       /** At most this many skills are named in one turn. */
       max: z.number().int().min(1).max(3).default(2),
-      /**
-       * Once a turn is otherwise ready, how much longer it waits for an
-       * answer that has not come. The question is asked at the start of the
-       * turn's preparation, which takes longer than the answer on nearly
-       * every message, so this is rarely spent.
-       */
-      wait_ms: z.number().int().min(0).max(5_000).default(400),
     })
     .default({}),
   /**

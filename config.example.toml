@@ -635,6 +635,17 @@ names = ["claude", "edmund-bot"]
 operator_handle = ""          # your own number; blank = log only
 min_interval_minutes = 30     # floor between alerts, so a flap can't spam you
 
+# A watch outside this Mac. The daemon posts a beat every few minutes to a
+# Cloudflare Worker, which texts alerts.operator_handle once when the beats
+# stop for 15 minutes (a hang, a lost network, the console taken by another
+# user) and once when they come back. A deliberate stop that lasts longer
+# texts too. `bun scripts/heartbeat-watch/deploy.ts` deploys the Worker and
+# writes this section. Blank url = off.
+[heartbeat]
+url = ""
+secret = ""
+every_minutes = 5
+
 # Trust decisions, in one place. These defaults are the safe choice for a new
 # install. Loosen them deliberately; each line is a decision other operators
 # may not want to make.
@@ -778,6 +789,12 @@ voice_debounce_ms = 250
 # in one coherent reply (or keeps its draft via KEEP_DRAFT). Off = the new
 # message just becomes the next turn.
 coalesce_pending = true
+# Most of a person's (or group's) file the system prompt carries, in KB. The
+# file itself is never cut: past this the prompt keeps the operating
+# principles, the profile, the dynamic, the newest open items and the newest
+# of the rest, and says where the whole file is. Every KB is in every turn.
+subject_budget_dm_kb = 12
+subject_budget_group_kb = 8
 reply_threading = true
 history_messages = 20
 history_always = false
@@ -939,8 +956,8 @@ consent_db = "skill-consent.json"
 # thread lines before it on a cold start, to the model's provider. It needs
 # [keys].openrouter. One request a message (about 0.2 s and $0.0002 with 37
 # skills, measured 2026-11-30), asked once at the start of a turn's
-# preparation. The answer is nearly always there by the time the turn is
-# ready; when it is not, the turn waits wait_ms more and goes without. Every
+# preparation. A turn never waits for it: an answer that has not come when
+# the turn is ready goes to the turn at its next tool step. Every
 # decision is logged with its top scores and without the message
 # (`[skills] suggestion`), which is where a threshold should be read from.
 # [skill_suggest]
@@ -948,7 +965,6 @@ consent_db = "skill-consent.json"
 # model = "typesafe/jev-1.13"
 # threshold = 0.9     # a skill is named at or over this probability
 # max = 2             # at most this many in one turn
-# wait_ms = 400      # how much longer a turn that is ready waits for the answer
 
 # Announcements — telling regulars about a new capability, inside a
 # conversation they were already having.

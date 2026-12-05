@@ -40,8 +40,11 @@ export function wakeThreadBlock(
   recentThread: RecentThread,
   /** False for a turn that lists the unseen messages itself (recovery). */
   warmGroupLines = true,
+  /** A run in a session of its own (a fresh job) starts cold whatever the
+   *  conversation's state. */
+  ownSession = false,
 ): string {
-  const cold = startsCold(sessionKey, config, state);
+  const cold = ownSession || startsCold(sessionKey, config, state);
   if (!cold && (!warmGroupLines || !isGroupSession(sessionKey))) return "";
   const session = cold ? null : state.getSession(sessionKey);
   const sinceMs = session

@@ -5,7 +5,12 @@ import { join } from "node:path";
 import { ConfigSchema } from "../src/config/config.ts";
 import { type JevQuestion, type JevResult, askJev } from "../src/jev/client.ts";
 import { StateStore } from "../src/sessions/store.ts";
-import { makeSkillSuggester, scoreSkills, takeSuggestion } from "../src/skills/suggest.ts";
+import {
+  lateSuggestion,
+  makeSkillSuggester,
+  scoreSkills,
+  takeSuggestion,
+} from "../src/skills/suggest.ts";
 import { recordSkillRead } from "../src/skills/usage.ts";
 import { skillVersion } from "../src/skills/version.ts";
 
@@ -239,7 +244,7 @@ describe("what a turn is given", () => {
     ]);
   });
 
-  test("a turn is never kept waiting: it takes what has come, waits a moment for what has not, and goes on", async () => {
+  test("a turn is never kept waiting: it takes what has come and goes on without what has not", async () => {
     writeSkill("hike", "someone asks for a hike");
     const answering = (afterMs: number) =>
       makeSkillSuggester({
@@ -252,20 +257,20 @@ describe("what a turn is given", () => {
         },
       });
 
-    // Already answered when the turn is ready: taken, with no wait at all.
+    // Already answered when the turn is ready: taken, nothing left over.
     const quick = answering(1)(KAY, "a hike please");
     await new Promise((r) => setTimeout(r, 30));
-    expect(await takeSuggestion(quick, 0)).toEqual(["hike"]);
+    expect(await takeSuggestion(quick)).toEqual({ names: ["hike"], late: null });
 
-    // Still out when the turn is ready, and back inside the wait: taken.
-    expect(await takeSuggestion(answering(30)(KAY, "a hike please"), 500)).toEqual(["hike"]);
-
-    // Still out when the wait ends: the turn goes on without it.
+    // Still out when the turn is ready: the turn goes on at once, and the
+    // answer is there for the running turn when it comes.
     const t0 = Date.now();
-    expect(await takeSuggestion(answering(400)(KAY, "a hike please"), 40)).toEqual([]);
-    expect(Date.now() - t0).toBeLessThan(300);
+    const out = await takeSuggestion(answering(150)(KAY, "a hike please"));
+    expect(Date.now() - t0).toBeLessThan(50);
+    expect(out.names).toEqual([]);
+    expect(await out.late).toEqual(["hike"]);
 
-    // Never answered at all: the same, and nothing is left waiting on it.
+    // Never answered at all: the same, and nothing waits on it.
     const never = makeSkillSuggester({
       config: config(),
       dataDir: data,
@@ -273,11 +278,11 @@ describe("what a turn is given", () => {
       ask: () => new Promise<JevResult>(() => {}),
     });
     const t1 = Date.now();
-    expect(await takeSuggestion(never(KAY, "a hike please"), 40)).toEqual([]);
-    expect(Date.now() - t1).toBeLessThan(300);
+    expect((await takeSuggestion(never(KAY, "a hike please"))).names).toEqual([]);
+    expect(Date.now() - t1).toBeLessThan(50);
   });
 
-  test("the first real message: the thread was busy for longer than any wait, and the answer had come", async () => {
+  test("the first real message: the thread was busy for longer than the answer took, and the answer had come", async () => {
     writeSkill("hike", "someone asks for a hike");
     const pending = makeSkillSuggester({
       config: config(),
@@ -289,17 +294,17 @@ describe("what a turn is given", () => {
       },
     })(KAY, "a hike please");
     // Recall holds the daemon's one thread for most of a second on most
-    // messages. Here it is held for six times the wait.
+    // messages. Here it is held for twelve times the answer's time.
     const until = Date.now() + 120;
     while (Date.now() < until) {
       // busy
     }
-    expect(await takeSuggestion(pending, 20)).toEqual(["hike"]);
+    expect((await takeSuggestion(pending)).names).toEqual(["hike"]);
   });
 
   test("a failed ask, one that fails late and a broken data folder all give an empty list", async () => {
     writeSkill("hike", "someone asks for a hike");
-    // An answer the turn stopped waiting for, which then fails, harms nothing.
+    // An answer the turn went on without, which then fails, harms nothing.
     const lateFailure = makeSkillSuggester({
       config: config(),
       dataDir: data,
@@ -307,10 +312,14 @@ describe("what a turn is given", () => {
       ask: () =>
         new Promise<JevResult>((_, reject) => setTimeout(() => reject(new Error("529")), 60)),
     });
-    expect(await takeSuggestion(lateFailure(KAY, "a hike please"), 20)).toEqual([]);
-    await new Promise((r) => setTimeout(r, 90));
+    const out = await takeSuggestion(lateFailure(KAY, "a hike please"));
+    expect(out.names).toEqual([]);
+    expect(await out.late).toEqual([]);
     // A promise that rejects outright is an empty list too, never a throw.
-    expect(await takeSuggestion(Promise.reject(new Error("boom")), 20)).toEqual([]);
+    expect(await takeSuggestion(Promise.reject(new Error("boom")))).toEqual({
+      names: [],
+      late: null,
+    });
 
     const failing = makeSkillSuggester({
       config: config(),
@@ -403,13 +412,91 @@ describe("asking the model once", () => {
   });
 });
 
+describe("an answer that comes after the turn began", () => {
+  type Shown = { ok: true; queued?: boolean } | { ok: false; reason: string };
+  function turnStandIn() {
+    let running = false;
+    const written: string[] = [];
+    return {
+      written,
+      start: () => {
+        running = true;
+      },
+      inject: (text: string): Shown => {
+        if (!running) return { ok: false, reason: "no turn running" };
+        written.push(text);
+        return { ok: true, queued: true };
+      },
+    };
+  }
+  const answer = () => {
+    let resolve: (names: string[]) => void = () => {};
+    const late = new Promise<string[]>((r) => {
+      resolve = r;
+    });
+    return { late, resolve };
+  };
+  const note = (names: string[]) => `use ${names.join(",")}`;
+  const settle = () => new Promise((r) => setTimeout(r, 5));
+
+  test("goes to the turn once it has started, once", async () => {
+    const t = turnStandIn();
+    const a = answer();
+    const late = lateSuggestion({ late: a.late, sessionKey: KAY, note, inject: t.inject });
+    // Back before the worker has the turn: nothing can take it yet.
+    a.resolve(["hike"]);
+    await settle();
+    expect(t.written).toEqual([]);
+    t.start();
+    late.poke();
+    expect(t.written).toEqual(["use hike"]);
+    late.poke();
+    late.end();
+    expect(t.written).toEqual(["use hike"]);
+  });
+
+  test("one that comes while the turn runs goes at once", async () => {
+    const t = turnStandIn();
+    const a = answer();
+    t.start();
+    const late = lateSuggestion({ late: a.late, sessionKey: KAY, note, inject: t.inject });
+    a.resolve(["hike", "odds"]);
+    await settle();
+    expect(t.written).toEqual(["use hike,odds"]);
+    late.end();
+  });
+
+  test("never after the turn, and never for an empty answer", async () => {
+    const t = turnStandIn();
+    const a = answer();
+    t.start();
+    const late = lateSuggestion({ late: a.late, sessionKey: KAY, note, inject: t.inject });
+    late.end();
+    a.resolve(["hike"]);
+    await settle();
+    late.poke();
+    expect(t.written).toEqual([]);
+
+    const b = answer();
+    const empty = lateSuggestion({ late: b.late, sessionKey: KAY, note, inject: t.inject });
+    b.resolve([]);
+    await settle();
+    empty.poke();
+    expect(t.written).toEqual([]);
+  });
+});
+
 describe("a turn asks, and names what it is told", () => {
   test("the suggester is asked beside recall and its names reach the envelope", () => {
     const turn = readFileSync(join(import.meta.dir, "..", "src", "channels", "turn.ts"), "utf8");
     const asked = turn.indexOf("deps.suggestSkills &&");
-    const awaited = turn.indexOf(
-      "await takeSuggestion(suggestPromise, config.skill_suggest.wait_ms, key)",
-    );
+    const awaited = turn.indexOf("await takeSuggestion(suggestPromise)");
+    // A late answer is offered at each sign of activity, and its delivery
+    // ends before anything after the model call runs.
+    expect(turn).toContain("lateSkills?.poke();");
+    const ended = turn.indexOf("modelRun.then(endLateSkills, endLateSkills);");
+    expect(ended).toBeGreaterThan(0);
+    expect(ended).toBeLessThan(turn.indexOf("const result = await modelRun;"));
     const envelope = turn.indexOf("skillSuggestions,\n    });");
     expect(asked).toBeGreaterThan(0);
     // Asked before the turn's slow work is awaited, read after it.

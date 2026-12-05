@@ -76,7 +76,9 @@ describe("the turn's wiring", () => {
   });
 
   test("a turn counts what it saw only when it succeeded", () => {
-    const after = turn.slice(turn.indexOf("const result = await runModel("));
+    const at = turn.indexOf("const result = await modelRun;");
+    expect(at).toBeGreaterThan(0);
+    const after = turn.slice(at);
     expect(after).toMatch(
       /const seenNow = takeSeenMidTurn\(key\);\s*if \(result\.ok\) for \(const u of seenNow\) seenMidTurn\.add\(u\);/,
     );

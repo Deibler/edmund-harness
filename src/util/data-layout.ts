@@ -269,6 +269,21 @@ export const DATA_LAYOUT: DataEntry[] = [
     "src/channels/session-queue.ts",
     "Messages that arrived while a turn was running.",
   ),
+  folder(
+    "state/subject-snapshots",
+    "src/model/subject-freeze.ts",
+    "The person or group text each conversation's prompt carries, kept while its cache is alive.",
+  ),
+  state(
+    "state/cost-line.json",
+    "src/spend/day-line.ts",
+    "The last day the daily cost line was written for.",
+  ),
+  state(
+    "state/browser-sticky.json",
+    "src/claude/runner.ts",
+    "When each conversation last needed the browser tools, so a restart keeps its worker's tool list.",
+  ),
 
   // --- a feature's own folder ---
   folder("calls", "src/calls/", "Call voice and pronunciation settings."),

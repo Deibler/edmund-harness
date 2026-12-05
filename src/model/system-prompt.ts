@@ -6,6 +6,7 @@ import {
   readOptional,
   readPersonaFile,
 } from "./persona.ts";
+import { renderSubject } from "./subject.ts";
 
 /** Absolute path to the harness checkout (the parent of `persona/`). Injected
  *  into the prompt's `{{root}}` token so self-reference guidance ("grep your
@@ -32,6 +33,12 @@ export type SystemPromptContext = {
   chatGuid?: string | null;
   /** Per-session scratch directory; model has full read/write access here. */
   sandboxPath: string;
+  /** The person or group text as this conversation's prompt carries it
+   *  (`subjectForTurn`): kept still while the cache is alive. Undefined =
+   *  render the live file to `subjectBudgetBytes`; "" = no subject section. */
+  subjectText?: string;
+  /** Most of the live file to render when `subjectText` is not given. */
+  subjectBudgetBytes?: number;
   /** When true, load venue blurbs from persona/VENUE_GROUP.md and
    *  persona/VENUE_DM.md instead of the in-code defaults. Wired from
    *  config.behavior.separate_group_prompts so the operator can toggle
@@ -86,6 +93,12 @@ function fillTokens(prompt: string, ctx: SystemPromptContext): string {
  * Layered this way so personality concerns stay in Markdown (editable) and
  * plumbing stays in code (versioned, typed).
  */
+/** Where the rest of a cut subject file is, for its last line. */
+export const PERSON_READ_HINT =
+  "The whole file: `read_person_file`. Notes moved out of it: `memory_search`.";
+export const GROUP_READ_HINT =
+  "The whole file: `read_person_file` with no handle. Notes moved out of it: `memory_search`.";
+
 export function buildSystemPrompt(ctx: SystemPromptContext): string {
   // For GROUP sessions, the system prompt deliberately omits per-sender
   // info (sender label, person file) so it stays IDENTICAL across all
@@ -143,11 +156,18 @@ export function buildSystemPrompt(ctx: SystemPromptContext): string {
   // per-turn envelope, not the system prompt). Guest tiers get no person
   // file — their memory is conversation-scoped only, and a vouched
   // handle's file holds the operator's private notes about them.
-  if (!ctx.isGroup && p.person && !isGuest) {
-    sections.push(`# About ${p.person.name}\n\n${p.person.body}`);
+  const subject = (live: string | undefined, hint: string) =>
+    ctx.subjectText !== undefined
+      ? ctx.subjectText
+      : live && ctx.subjectBudgetBytes
+        ? renderSubject(live, ctx.subjectBudgetBytes, hint)
+        : (live ?? "");
+  if (!ctx.isGroup && !isGuest) {
+    const body = subject(p.person?.body, PERSON_READ_HINT);
+    if (body) sections.push(`# About ${p.person?.name ?? ctx.senderLabel}\n\n${body}`);
   } else if (ctx.isGroup && ctx.chatGuid) {
-    const groupBody = readOptional(groupFilePath(ctx.chatGuid));
-    if (groupBody) sections.push(`# About this group\n\n${groupBody}`);
+    const body = subject(readOptional(groupFilePath(ctx.chatGuid)), GROUP_READ_HINT);
+    if (body) sections.push(`# About this group\n\n${body}`);
   }
 
   if (isGuest) {

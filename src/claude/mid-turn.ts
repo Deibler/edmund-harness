@@ -25,7 +25,10 @@ import type { InboundMessage } from "../imessage/types.ts";
 import { envelopeStamp } from "../util/clock.ts";
 import { log, shortSession } from "../util/log.ts";
 
-export type InjectResult = { ok: true; uuid: string } | { ok: false; reason: string };
+/** `queued`: no tool step was out, so it waits for the turn's next one. */
+export type InjectResult =
+  | { ok: true; uuid: string; queued?: boolean }
+  | { ok: false; reason: string };
 
 /** uuids of messages shown mid-turn that the model saw, per session, until
  *  the turn that ran them collects them. */
@@ -102,7 +105,12 @@ export function showToRunningTurn(
     const note = midTurnNote(msg, sender, msg.isGroup);
     if (!note) return null;
     const r = deps.inject(sessionKey, note);
-    log.info("mid-turn", r.ok ? "shown to the running turn" : "left for the end of the turn", {
+    const said = !r.ok
+      ? "left for the end of the turn"
+      : r.queued
+        ? "queued for the running turn's next tool step"
+        : "shown to the running turn";
+    log.info("mid-turn", said, {
       session: shortSession(sessionKey),
       row: msg.rowId,
       ...(r.ok ? {} : { reason: r.reason }),

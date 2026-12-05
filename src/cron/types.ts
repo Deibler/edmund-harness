@@ -31,6 +31,28 @@ export type CronJob = {
    * written is false, as is every row from before the column existed.
    */
   harnessWritten: boolean;
+  /**
+   * What the fire runs in. "conversation" (the default, and every row from
+   * before the column) resumes the chat's own model session: right for a
+   * reminder, which needs what was said. "fresh" runs in a small session of
+   * its own with the chat's sandbox and tools: right for a self-contained
+   * recurring job, which otherwise pays to resume 100k tokens or more to
+   * send one thing. What a fresh fire sent is shown to the conversation at
+   * its next turn (`takeFreshFireNotes`).
+   */
+  context?: JobContext;
+};
+
+export type JobContext = "conversation" | "fresh";
+
+/** A fresh fire, kept until the conversation's next turn is told of it. */
+export type FreshFireNote = {
+  jobId: string;
+  event: string;
+  startedMs: number;
+  endedMs: number;
+  /** What it sent, read from chat.db when it ended. */
+  sends: string[];
 };
 
 export type JobSchedule =
@@ -48,4 +70,6 @@ export type JobInput = {
   attachImages?: string[];
   /** See CronJob.harnessWritten. Omit unless harness code wrote the whole event. */
   harnessWritten?: boolean;
+  /** See CronJob.context. Omit for the conversation's own session. */
+  context?: JobContext;
 };

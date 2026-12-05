@@ -76,6 +76,7 @@ const BY_CHANNEL: Partial<Record<Channel, string[]>> = {
     "cli-canary",
     "turn-workers",
     "spend",
+    "cost",
     "loadout",
     "pipeline",
   ],
@@ -168,7 +169,17 @@ const BY_CHANNEL: Partial<Record<Channel, string[]>> = {
   ],
   security: ["gate", "guest", "addressing", "security", "watch", "lockdown"],
   resource: ["resources", "loop"],
-  system: ["edmund-harness", "boot", "shutdown", "config", "fatal", "alert", "log", "data"],
+  system: [
+    "edmund-harness",
+    "boot",
+    "shutdown",
+    "config",
+    "fatal",
+    "alert",
+    "heartbeat",
+    "log",
+    "data",
+  ],
 };
 
 const TAG_CHANNEL = new Map<string, Channel>();

@@ -28,6 +28,20 @@ type Write = (entry: {
 let installed = false;
 let quiet = 0;
 
+/** Told of every synchronous child process: the command and how long it held the thread. */
+type SyncSpawnListener = (command: string, ms: number) => void;
+const syncSpawnListeners = new Set<SyncSpawnListener>();
+
+/**
+ * Hear about every synchronous spawn in this process (the loop monitor names
+ * what held the thread). Returns the undo. `node:child_process`'s spawnSync
+ * runs on `Bun.spawnSync`, so this sees both.
+ */
+export function onSyncSpawn(listener: SyncSpawnListener): () => void {
+  syncSpawnListeners.add(listener);
+  return () => syncSpawnListeners.delete(listener);
+}
+
 /**
  * The measuring tools themselves, while they run: `ps` is a child of the
  * daemon at the moment it lists the daemon's children, and would be in every
@@ -274,6 +288,12 @@ function instrumentSpawn(write: Write): void {
         Bun,
         args,
       );
+      if (syncSpawnListeners.size > 0) {
+        try {
+          const command = String(argvOf(args)[0] ?? "?");
+          for (const listener of syncSpawnListeners) listener(command, Date.now() - started);
+        } catch {}
+      }
       if (quiet > 0) return result;
       try {
         const signal = (result as { signalCode?: string | null }).signalCode ?? undefined;
