@@ -3,7 +3,13 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { openDb } from "../db/open.ts";
 import { genId } from "../util/ids.ts";
-import type { Agent, AgentInput, AgentLimits, AgentStatus } from "./types.ts";
+import {
+  type Agent,
+  type AgentInput,
+  type AgentLimits,
+  type AgentStatus,
+  MODEL_ENGINE,
+} from "./types.ts";
 
 /**
  * SQLite-backed store for sub-agents. Mirrors the cron/store.ts pattern so
@@ -68,6 +74,9 @@ export class AgentStore {
       "resume_count INTEGER NOT NULL DEFAULT 0",
       "resumed_at INTEGER",
       "interrupted_at INTEGER",
+      // What runs it (types.ts AgentEngine). Null on rows from before the
+      // column, which all ran the agent model.
+      "engine TEXT",
     ]) {
       try {
         this.db.exec(`ALTER TABLE agents ADD COLUMN ${column}`);
@@ -103,16 +112,18 @@ export class AgentStore {
       deliveredAt: null,
       heartbeatAt: null,
       stopReason: null,
-      cliSessionId: null,
+      cliSessionId: input.continueSession ?? null,
       resumeCount: 0,
       resumedAt: null,
       interruptedAt: null,
+      engine: input.engine ?? MODEL_ENGINE,
     };
     this.db
       .query(
         `INSERT INTO agents(id, parent_session_key, task, status, pid, spawned_at, finished_at,
-         sandbox_path, result_path, log_path, exit_code, team_id, role, delivered_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+         sandbox_path, result_path, log_path, exit_code, team_id, role, delivered_at, engine,
+         cli_session_id)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       )
       .run(
         agent.id,
@@ -129,6 +140,8 @@ export class AgentStore {
         agent.teamId,
         agent.role,
         null,
+        agent.engine,
+        agent.cliSessionId,
       );
     return agent;
   }
@@ -373,6 +386,7 @@ type RawRow = {
   heartbeat_at: number | null;
   stop_reason: string | null;
   cli_session_id: string | null;
+  engine: string | null;
   resume_count: number | null;
   resumed_at: number | null;
   interrupted_at: number | null;
@@ -400,6 +414,7 @@ function rowToAgent(row: RawRow): Agent {
     resumeCount: row.resume_count ?? 0,
     resumedAt: row.resumed_at ?? null,
     interruptedAt: row.interrupted_at ?? null,
+    engine: row.engine || MODEL_ENGINE,
   };
 }
 

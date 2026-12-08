@@ -1,0 +1,49 @@
+name: grok-cli
+display_name: Grok CLI
+version: 1.0.0
+description: >-
+  Grok Build (the `grok` CLI, signed in on this Mac) as a second set of hands:
+  Grok agents that work in a conversation's folder with their own image and
+  video generation, web search and file tools, which Edmund can message while
+  they work and direct again after; quick asks for advice and second
+  opinions; and an agent engine that schedules and triggers can run. Runs on
+  the owner's Grok subscription, not the OpenRouter credit.
+
+# Off for any deployment that has not said otherwise: it needs the CLI
+# installed and signed in. Turned on per machine in integrations-config.yaml.
+enabled: false
+config_key: grok_cli
+
+external_deps:
+  - "The Grok CLI (Grok Build): `grok` on PATH or in ~/.local/bin, signed in with `grok login` as the machine's user"
+
+access:
+  # Every iMessage conversation: images for anyone go through Grok. Not the
+  # mirror (it has no folder to work in), and not sub-agents (a Grok agent
+  # cannot start more agents outside the reaper's sight).
+  sessions: [main]
+
+tools:
+  - export_name: grokCliTools
+    description: >-
+      Start a Grok agent on a task with skills and reference images, message
+      a running or finished one, and ask Grok directly.
+    provides:
+      - grok_agent
+      - grok_message
+      - grok_ask
+
+agent_engine:
+  file: engine.ts
+  export_name: agentEngine
+  description: a Grok agent, on the Grok subscription; best for images, video and research
+
+instructions:
+  system_prompt_file: instructions.md
+  skills:
+    - grok
+
+runtime:
+  # Tool-only: nothing runs in the daemon. Agents run in the shared agent
+  # runner, which asks engine.ts how to start the CLI.
+  lazy: false

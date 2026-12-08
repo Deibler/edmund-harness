@@ -3,6 +3,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { openDb } from "../db/open.ts";
+import { type AgentHandoff, AgentHandoffSchema, parseHandoff } from "../util/agent-handoff.ts";
 import { genId } from "../util/ids.ts";
 import { nextFire } from "./next-fire.ts";
 import type { CronJob, FreshFireNote, JobContext, JobInput, JobSchedule } from "./types.ts";
@@ -54,6 +55,7 @@ const FiredJobSchema = z.object({
   attachImages: z.array(z.string()).nullable(),
   harnessWritten: z.boolean(),
   context: z.enum(["conversation", "fresh"]).optional(),
+  agent: AgentHandoffSchema.nullable().optional(),
 });
 
 function parseJobSchedule(raw: string): JobSchedule | null {
@@ -110,6 +112,12 @@ export class CronStore {
     // Migration: which context a fire runs in (CronJob.context).
     try {
       this.db.exec("ALTER TABLE jobs ADD COLUMN context TEXT NOT NULL DEFAULT 'conversation'");
+    } catch {
+      // Column already exists.
+    }
+    // Migration: an agent the job starts when it fires (CronJob.agent).
+    try {
+      this.db.exec("ALTER TABLE jobs ADD COLUMN agent_json TEXT");
     } catch {
       // Column already exists.
     }
@@ -252,10 +260,11 @@ export class CronStore {
       attachImages,
       harnessWritten: input.harnessWritten === true,
       context: input.context ?? "conversation",
+      agent: input.agent ?? null,
     };
     this.db
       .query(
-        "INSERT INTO jobs(id, session_key, system_event, schedule_json, next_fire_ms, created_at, last_fired_ms, status, grace_period_ms, attach_images_json, harness_written, context) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO jobs(id, session_key, system_event, schedule_json, next_fire_ms, created_at, last_fired_ms, status, grace_period_ms, attach_images_json, harness_written, context, agent_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
       )
       .run(
         job.id,
@@ -270,6 +279,7 @@ export class CronStore {
         attachImages ? JSON.stringify(attachImages) : null,
         job.harnessWritten ? 1 : 0,
         job.context ?? "conversation",
+        job.agent ? JSON.stringify(job.agent) : null,
       );
     return job;
   }
@@ -346,6 +356,8 @@ export class CronStore {
       systemEvent?: string;
       gracePeriodMs?: number | null;
       context?: JobContext;
+      /** null takes the agent off: the job fires as a turn again. */
+      agent?: AgentHandoff | null;
     },
   ): CronJob | null {
     const job = this.get(id);
@@ -360,9 +372,10 @@ export class CronStore {
     // caller is a model tool, so rewritten text is never the harness's.
     const harnessWritten = job.harnessWritten && newEvent === job.systemEvent;
     const newContext = changes.context ?? job.context ?? "conversation";
+    const newAgent = changes.agent !== undefined ? changes.agent : (job.agent ?? null);
     this.db
       .query(
-        "UPDATE jobs SET system_event=?, schedule_json=?, next_fire_ms=?, grace_period_ms=?, harness_written=?, context=? WHERE id=? AND status='active'",
+        "UPDATE jobs SET system_event=?, schedule_json=?, next_fire_ms=?, grace_period_ms=?, harness_written=?, context=?, agent_json=? WHERE id=? AND status='active'",
       )
       .run(
         newEvent,
@@ -371,6 +384,7 @@ export class CronStore {
         newGrace,
         harnessWritten ? 1 : 0,
         newContext,
+        newAgent ? JSON.stringify(newAgent) : null,
         id,
       );
     return {
@@ -381,6 +395,7 @@ export class CronStore {
       gracePeriodMs: newGrace,
       harnessWritten,
       context: newContext,
+      agent: newAgent,
     };
   }
 
@@ -686,6 +701,7 @@ type RawRow = {
   attach_images_json: string | null;
   harness_written: number | null;
   context?: string | null;
+  agent_json?: string | null;
 };
 
 /** Hydrate a DB row into a CronJob, or `null` if its schedule blob is
@@ -722,5 +738,6 @@ function rowToJob(r: RawRow): CronJob | null {
     attachImages,
     harnessWritten: r.harness_written === 1,
     context: r.context === "fresh" ? "fresh" : "conversation",
+    agent: parseHandoff(r.agent_json),
   };
 }

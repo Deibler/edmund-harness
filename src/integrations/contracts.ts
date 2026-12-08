@@ -36,3 +36,65 @@ export type ScreenScopeFn = (
   sessionKey: string,
   config: Config,
 ) => { own: string[]; others: string[] } | Promise<{ own: string[]; others: string[] }>;
+
+/**
+ * `agentEngine` from an integration whose manifest declares `agent_engine`:
+ * another CLI that runs sub-agents (the Grok CLI). Core keeps the agent's row,
+ * the runner, the reaper, resume, cancel and the completion wake-up; the
+ * engine says how its CLI is run and what a run left behind. Resolved by
+ * src/integrations/engines.ts. Absent integration ⇒ the engine is not offered,
+ * and a run already recorded on it fails with a note saying so.
+ */
+export type AgentEngineContract = {
+  /** Why a new run cannot start now (not installed, not signed in), or null. */
+  problem(config: Config): string | null;
+  /** How many runs of this engine may be active at once. */
+  maxConcurrent(config: Config): number;
+  /**
+   * The standing rules for a run, written to the agent's brief.md: who it
+   * works for, where it works, and the skill playbooks tied to its task.
+   */
+  brief(input: AgentEngineBriefInput): string;
+  /** One run of the engine's CLI, prepared by the agent runner. */
+  prepareRun(input: AgentEngineRunInput): AgentEngineRun;
+};
+
+type AgentEngineBriefInput = {
+  /** The conversation's folder, where the engine works. */
+  workspace: string;
+  skills: ReadonlyArray<{ name: string; dir: string; body: string }>;
+  referenceImages: readonly string[];
+};
+
+type AgentEngineRunInput = {
+  config: Config;
+  /** The agent's own folder (brief.md, result.md, agent.log). */
+  agentSandbox: string;
+  /** The conversation's folder. */
+  workspace: string;
+  /** brief.md, or the engine's default brief when there is none. */
+  brief: string;
+  /** False when the harness runs model tools without host access. */
+  hostAccess: "full" | "sandboxed";
+};
+
+export type AgentEngineRun = {
+  executable: string;
+  /** Where the CLI runs. */
+  cwd: string;
+  /** The model named for the spend ledger until the CLI reports its own. */
+  model: string;
+  /** Flags for one run; with a session, carrying that conversation on. The
+   *  prompt goes on stdin. */
+  args(resumeSession?: string): string[];
+  /** The CLI's whole environment, built from the runner's. */
+  env(
+    base: Readonly<Record<string, string | undefined>>,
+    extra: Readonly<Record<string, string>>,
+  ): Record<string, string>;
+  /** Every parsed stdout event, for what the run generates. */
+  observe(event: unknown): void;
+  /** What the run left for the conversation, once it is over: absolute paths.
+   *  Called once per run; calling again returns the same list. */
+  collectFiles(): string[];
+};

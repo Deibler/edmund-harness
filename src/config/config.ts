@@ -951,6 +951,8 @@ export const ConfigSchema = z.object({
   printer: z.unknown().optional(),
   /** `[pixelbar]` — owned by integrations/pixelbar/config.ts. */
   pixelbar: z.unknown().optional(),
+  /** `[grok_cli]` — owned by integrations/grok-cli/config.ts. */
+  grok_cli: z.unknown().optional(),
   contacts: z.array(ContactSchema).default([]),
   /**
    * Stuck-session recovery sweep. Periodically checks for sessions where

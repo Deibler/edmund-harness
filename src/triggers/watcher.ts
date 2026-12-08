@@ -1,3 +1,4 @@
+import type { AgentHandoff } from "../util/agent-handoff.ts";
 import { humanMs, log } from "../util/log.ts";
 import { type ProbeRunner, RateLimitedError, evaluateTrigger } from "./evaluate.ts";
 import type { DataTrigger, DataTriggerStore } from "./store.ts";
@@ -16,8 +17,11 @@ export type DataTriggerWatcherOpts = {
   store: DataTriggerStore;
   /** Loop tick. Each trigger also has its own check_interval gate. */
   intervalMs: number;
-  /** Inject a one-shot systemEvent into a session (wired to CronStore). */
-  fire: (sessionKey: string, systemEvent: string) => void;
+  /**
+   * Inject a one-shot systemEvent into a session (wired to CronStore). With
+   * `agent`, the event is that agent's task instead of a turn.
+   */
+  fire: (sessionKey: string, systemEvent: string, agent?: AgentHandoff | null) => void;
   probe: ProbeRunner;
   onError?: (err: unknown) => void;
   /** Called once when a trigger crosses PERSISTENT_FAILURE_ALERT_AT
@@ -202,7 +206,10 @@ export class DataTriggerWatcher {
     this.opts.store.markChecked(t.id, nowMs, result.state, null);
     const newStatus = this.opts.store.recordFire(t.id, nowMs, result.state);
     log.info("trigger", `FIRED id=${t.id} (${t.name}) → ${t.sessionKey}`);
-    this.opts.fire(t.sessionKey, buildFireEvent(t, result.summary, newStatus));
+    const event = t.agent
+      ? buildAgentFireEvent(t, result.summary, newStatus)
+      : buildFireEvent(t, result.summary, newStatus);
+    this.opts.fire(t.sessionKey, event, t.agent);
   }
 }
 
@@ -247,4 +254,26 @@ export function buildFireEvent(t: DataTrigger, summary: string, newStatus: strin
       : `This trigger stays armed (cooldown applies). cancel_trigger("${t.id}") if it's served its purpose.`,
   );
   return lines.join("\n");
+}
+
+/**
+ * The event for a trigger that starts an agent: the agent's task. If the
+ * agent cannot start, the conversation gets this same text (with a note), so
+ * it reads as a brief either way.
+ */
+export function buildAgentFireEvent(t: DataTrigger, summary: string, newStatus: string): string {
+  return [
+    `[Trigger fired: ${t.name}] (id ${t.id})`,
+    ``,
+    `The task set when this watch was armed: ${t.brief}`,
+    ``,
+    `What the check found:`,
+    summary,
+    ``,
+    `Do the task now with what the check found. Your final message is your report to Edmund,`,
+    `who passes it on: lead with what happened and what to do, and name any files you made.`,
+    newStatus === "done"
+      ? `This was a one-shot watch and is now done.`
+      : `This watch stays armed and may fire again (id ${t.id}).`,
+  ].join("\n");
 }

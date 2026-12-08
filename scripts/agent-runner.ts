@@ -19,6 +19,16 @@
  *      wake the parent. SIGTERM (reaper, cancel) writes what the agent had so
  *      far as a partial result instead.
  *
+ * An agent whose row names an engine (types.ts AgentEngine) runs that
+ * engine's CLI instead: the integration that provides it says how
+ * (contracts.ts AgentEngineContract), in the conversation's folder, with the
+ * brief beside the agent (brief.md) as its rules, and hands back what the run
+ * generated before the parent is woken.
+ *
+ * The parent can message a running agent (agents/inbox.ts). What arrives is
+ * delivered when the CLI's current run ends, by carrying its conversation on
+ * with the messages; a message marked interrupt stops the current step first.
+ *
  * A run can be cut off without being ended: the machine shuts down, or
  * `edmund stop` pauses it. Nobody settled the row then, so this runner leaves
  * it active and marked, and the next daemon starts a runner for it again
@@ -31,12 +41,23 @@
  */
 
 import { type ChildProcess, spawn } from "node:child_process";
-import { appendFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { configuredAgentModel, notifyParent } from "../src/agents/spawn.ts";
+import { followUpPrompt, peekInbox, takeInbox } from "../src/agents/inbox.ts";
+import {
+  agentBriefPath,
+  configuredAgentModel,
+  notifyParent,
+  parentSandboxOf,
+} from "../src/agents/spawn.ts";
 import { AgentStore } from "../src/agents/store.ts";
+import { MODEL_ENGINE } from "../src/agents/types.ts";
 import { buildCodexExecArgs, codexExecutable, parseCodexJsonLine } from "../src/codex/runner.ts";
+import { type Config, loadConfig } from "../src/config/config.ts";
 import { CronStore } from "../src/cron/store.ts";
+import type { AgentEngineRun } from "../src/integrations/contracts.ts";
+import { loadEngine } from "../src/integrations/engines.ts";
+import { initRegistryFromConfig } from "../src/integrations/registry.ts";
 import { backendForModel } from "../src/model/backend.ts";
 import { directClaudeEnv, isolatedSettingsArgs, workerSettings } from "../src/model/direct-env.ts";
 import type { ModelEffort } from "../src/model/profile.ts";
@@ -68,6 +89,15 @@ if (!store.claimRunning(id, process.pid)) {
   log.info("agent", "row already settled before start; not running", { id });
   process.exit(0);
 }
+
+const hostAccessFromEnv: HostAccess =
+  process.env.EDMUND_HOST_ACCESS === "full" ? "full" : "sandboxed";
+
+// Which CLI runs this agent, from the row, so a run resumed after a restart
+// runs on the engine it began on.
+const engineName = store.get(id)?.engine ?? MODEL_ENGINE;
+const engineRun: AgentEngineRun | null =
+  engineName === MODEL_ENGINE ? null : await prepareEngineRun(engineName);
 
 const mcpConfig = join(dataDir, "run", "mcp.json");
 const teamShared = process.env.AGENT_TEAM_SHARED;
@@ -115,13 +145,13 @@ const appendLog = (line: string): void => {
 
 appendLog(`[agent-runner] id=${id} pid=${process.pid} starting`);
 
-const model = configuredAgentModel();
+/** For the spend ledger and the log. An engine's CLI reports its own at init. */
+let model = engineRun ? engineRun.model : configuredAgentModel();
 const effort = modelEffort(process.env.EDMUND_AGENT_EFFORT ?? process.env.EDMUND_EFFORT);
-const backend = backendForModel(model);
-const hostAccessFromEnv: HostAccess =
-  process.env.EDMUND_HOST_ACCESS === "full" ? "full" : "sandboxed";
-const args =
-  backend === "codex"
+const backend = engineRun ? "engine" : backendForModel(model);
+const args = engineRun
+  ? engineRun.args()
+  : backend === "codex"
     ? buildCodexExecArgs({
         model,
         effort,
@@ -174,6 +204,13 @@ const args =
 const resumed = process.env.AGENT_RESUMED === "1";
 const resumeSession =
   resumed && backend !== "codex" ? process.env.AGENT_RESUME_SESSION?.trim() || null : null;
+/** A conversation this agent was started to carry on (AgentInput.continueSession),
+ *  on its first start only: a later one resumes its own. */
+const continueSession =
+  !resumed && backend !== "codex" ? process.env.AGENT_CONTINUE_SESSION?.trim() || null : null;
+/** Flags that carry the named conversation on. */
+const resumeArgs = (session: string): string[] =>
+  engineRun ? engineRun.args(session) : ["--resume", session, ...args];
 
 /** What a resumed conversation is told. Its task is still in its system prompt. */
 const RESUME_PROMPT = [
@@ -182,6 +219,14 @@ const RESUME_PROMPT = [
   "Your conversation so far is above and your files are on disk. Check what is already done, then carry on from where you stopped and finish the task.",
   "Your final text is still the deliverable.",
 ].join(" ");
+/** An engine's CLI is given its task as the prompt, not in a system prompt,
+ *  so a resumed one is told it again. */
+const resumePrompt = engineRun ? `${RESUME_PROMPT}\n\nThe task, again:\n${task}` : RESUME_PROMPT;
+/** What a continuation is told when the conversation it was to carry on is gone. */
+const NOT_CONTINUED_NOTE =
+  "(This was meant to carry on an earlier conversation, which could not be opened. Work from this task and the files already in your working directory.)";
+/** At most this many rounds of messages are delivered to one run. */
+const MAX_FOLLOW_UPS = 20;
 /** What a task begun again is told, when its conversation could not be continued. */
 const BEGUN_AGAIN_NOTE =
   "(An earlier run of this task was cut off by a restart before it finished. Your workspace may already hold work from it: look before redoing anything.)";
@@ -194,9 +239,18 @@ let lastAssistantText = "";
 /** Whether the CLI process now running has said anything as the assistant. */
 let sawAssistant = false;
 let reportedCostUsd: number | null = null;
+/** The CLI's last error output, for a run that ends with nothing to say. */
+let lastStderr = "";
+/** The files the engine's run left (finishEngine), once asked. Declared up
+ *  here: the run settles in top-level code before the functions below. */
+let engineFiles: string[] | null = null;
+/** Set when this runner stopped the CLI to deliver a message marked interrupt. */
+let interruptedForInbox = false;
 const runnerStartedAt = Date.now();
 // Liveness for the reaper: any CLI output counts. One write per interval.
 const HEARTBEAT_EVERY_MS = 10_000;
+/** How often a running CLI's inbox is checked for a message marked interrupt. */
+const INBOX_POLL_MS = 2_000;
 let lastHeartbeatMs = 0;
 const heartbeat = (): void => {
   const now = Date.now();
@@ -218,16 +272,35 @@ function runCli(cliArgs: string[], prompt: string): Promise<number | null> {
   return new Promise((done) => {
     sawAssistant = false;
     let stdoutBuf = "";
-    const child = spawn(backend === "codex" ? codexExecutable() : "claude", cliArgs, {
-      stdio: ["pipe", "pipe", "pipe"],
-      env: {
-        ...directClaudeEnv(),
-        EDMUND_SESSION_KEY: `agent:${id}`,
-        EDMUND_SANDBOX_PATH: resolve(sandbox),
+    interruptedForInbox = false;
+    const cwd = engineRun ? engineRun.cwd : resolve(sandbox);
+    const sessionEnv = { EDMUND_SESSION_KEY: `agent:${id}`, EDMUND_SANDBOX_PATH: cwd };
+    // An engine's executable was resolved when its run was prepared.
+    const child = spawn(
+      engineRun ? engineRun.executable : backend === "codex" ? codexExecutable() : "claude",
+      cliArgs,
+      {
+        stdio: ["pipe", "pipe", "pipe"],
+        env: engineRun
+          ? engineRun.env(process.env, sessionEnv)
+          : { ...directClaudeEnv(), ...sessionEnv },
+        cwd,
       },
-      cwd: resolve(sandbox),
-    });
+    );
     proc = child;
+    // A message marked interrupt stops the current step (SIGINT keeps the
+    // conversation up to its last finished step); it is delivered next.
+    const inboxWatch = setInterval(() => {
+      if (interruptedForInbox || stopping) return;
+      if (peekInbox(sandbox).some((m) => m.interrupt)) {
+        interruptedForInbox = true;
+        appendLog("[agent-runner] interrupting the CLI to deliver a message");
+        try {
+          child.kill("SIGINT");
+        } catch {}
+      }
+    }, INBOX_POLL_MS);
+    child.on("exit", () => clearInterval(inboxWatch));
     child.stdin?.write(prompt);
     child.stdin?.end();
     child.stdout?.on("data", (chunk: Buffer) => {
@@ -239,7 +312,9 @@ function runCli(cliArgs: string[], prompt: string): Promise<number | null> {
     });
     child.stderr?.on("data", (c: Buffer) => {
       heartbeat();
-      appendLog(`[stderr] ${c.toString("utf8").trim()}`);
+      const chunk = c.toString("utf8").trim();
+      if (chunk) lastStderr = chunk.slice(-500);
+      appendLog(`[stderr] ${chunk}`);
     });
     child.on("error", (err) => {
       appendLog(`[agent-runner] the CLI could not be started: ${err.message}`);
@@ -254,6 +329,16 @@ function readLine(line: string): void {
   appendLog(`[stream] ${line.slice(0, 500)}`);
   try {
     const evt = JSON.parse(line) as StreamEvent;
+    if (engineRun) {
+      try {
+        engineRun.observe(evt);
+      } catch (err) {
+        appendLog(`[agent-runner] engine could not read an event: ${String(err).slice(0, 200)}`);
+      }
+      if (evt.type === "system" && evt.subtype === "init" && typeof evt.model === "string") {
+        model = evt.model;
+      }
+    }
     if (evt.type === "system" && evt.subtype === "init" && typeof evt.session_id === "string") {
       // What a resume of this run will name.
       try {
@@ -271,7 +356,7 @@ function readLine(line: string): void {
     } else if (evt.type === "result") {
       if (typeof evt.result === "string") lastAssistantText = evt.result;
       if (typeof evt.total_cost_usd === "number") reportedCostUsd = evt.total_cost_usd;
-    } else {
+    } else if (backend === "codex") {
       const codexEvent = parseCodexJsonLine(line);
       if (
         codexEvent?.type === "item.completed" &&
@@ -305,7 +390,7 @@ process.on("SIGTERM", () => {
     appendLog("[agent-runner] SIGTERM with the run still active: cut off, to be resumed");
   } else {
     const why = row?.stopReason ?? "stopped by a signal before it finished";
-    writeFileSync(resultPath, stoppedResult(why));
+    writeFileSync(resultPath, stoppedResult(why) + filesSection(finishEngine()));
     appendLog(`[agent-runner] SIGTERM: ${why}; wrote partial result`);
   }
   try {
@@ -319,17 +404,25 @@ let exitCode: number | null;
 if (resumeSession) {
   appendLog(`[agent-runner] resuming conversation ${resumeSession}`);
   log.info("agent", "resuming a run that was cut off", { id, session: resumeSession });
-  exitCode = await runCli(["--resume", resumeSession, ...freshArgs], RESUME_PROMPT);
+  exitCode = await runCli(resumeArgs(resumeSession), resumePrompt);
   if (exitCode !== 0 && !sawAssistant && !stopping) {
     // The conversation is not there to continue (its transcript was removed,
     // or was never written). The workspace is, so the task is begun again.
     appendLog("[agent-runner] the conversation could not be resumed; beginning the task again");
     exitCode = await runCli(freshArgs, `${task}\n\n${BEGUN_AGAIN_NOTE}`);
   }
+} else if (continueSession) {
+  appendLog(`[agent-runner] carrying on conversation ${continueSession}`);
+  exitCode = await runCli(resumeArgs(continueSession), task);
+  if (exitCode !== 0 && !sawAssistant && !stopping) {
+    appendLog("[agent-runner] the conversation could not be carried on; beginning the task fresh");
+    exitCode = await runCli(freshArgs, `${task}\n\n${NOT_CONTINUED_NOTE}`);
+  }
 } else {
   if (resumed) log.info("agent", "beginning again a run that was cut off", { id });
   exitCode = await runCli(freshArgs, resumed ? `${task}\n\n${BEGUN_AGAIN_NOTE}` : task);
 }
+exitCode = await deliverFollowUps(exitCode);
 // A shutdown signals the CLI and this runner together, and the CLI's exit can
 // be seen before the runner's own signal is. Settling at once would record a
 // run that was cut off as one that failed. The handler above exits when the
@@ -347,8 +440,14 @@ function settle(code: number | null): void {
   const modelUnavailable = MODEL_UNAVAILABLE.test(raw);
   const text = modelUnavailable
     ? `This sub-agent could not start: the configured agent model (${model}) is unavailable to the CLI, which said: "${raw}". Spawning another agent will fail the same way. Do the work yourself, and tell the operator to fix [claude].agent_model in config.toml.`
-    : raw || "(agent produced no final text)";
-  writeFileSync(resultPath, text);
+    : raw ||
+      (lastStderr
+        ? `(agent produced no final text; the CLI's last error output: ${lastStderr})`
+        : "(agent produced no final text)");
+  const files = finishEngine();
+  // A message that arrived as the run ended was never heard; say so.
+  const unheard = takeInbox(sandbox);
+  writeFileSync(resultPath, text + filesSection(files));
   const status = code === 0 ? "done" : "failed";
   const settledHere =
     store.finishIfActive(
@@ -362,7 +461,7 @@ function settle(code: number | null): void {
   // handler above never runs. Without its note the parent hears "stopped"
   // and reads a result that looks complete.
   const stoppedBy = settledHere ? null : (store.get(id)?.stopReason ?? null);
-  if (stoppedBy) writeFileSync(resultPath, stoppedResult(stoppedBy));
+  if (stoppedBy) writeFileSync(resultPath, stoppedResult(stoppedBy) + filesSection(files));
   appendLog(
     `[agent-runner] exit code=${code} status=${status} result_chars=${text.length}${reportedCostUsd !== null ? ` cost_usd=${reportedCostUsd.toFixed(4)}` : ""}${settledHere ? "" : " (already settled elsewhere)"}`,
   );
@@ -398,13 +497,142 @@ function settle(code: number | null): void {
         crons: new CronStore(dataDir),
         dataDir,
         agent,
-        note: modelUnavailable ? `the configured agent model (${model}) is unavailable` : undefined,
+        note: completionNote(modelUnavailable, files, unheard.length),
         log: (line) => appendLog(`[agent-runner] ${line}`),
       });
     }
   }
 
   process.exit(stoppedBy ? 143 : (code ?? 1));
+}
+
+/**
+ * Deliver messages that arrived for this agent, by carrying its conversation
+ * on with them, until none are left. Returns the last run's exit code.
+ */
+async function deliverFollowUps(code: number | null): Promise<number | null> {
+  let last = code;
+  for (let round = 0; round < MAX_FOLLOW_UPS && !stopping; round++) {
+    // A run this runner interrupted ended with SIGINT's code on purpose.
+    if (last !== 0 && !interruptedForInbox) return last;
+    if (peekInbox(sandbox).length === 0) return interruptedForInbox ? 0 : last;
+    const session = store.get(id)?.cliSessionId;
+    if (!session || backend === "codex") {
+      appendLog("[agent-runner] messages arrived but this run cannot be carried on; left unheard");
+      return last;
+    }
+    const messages = takeInbox(sandbox);
+    appendLog(`[agent-runner] delivering ${messages.length} message(s) from the parent`);
+    last = await runCli(resumeArgs(session), followUpPrompt(messages));
+  }
+  return last;
+}
+
+/** What the parent's completion wake-up adds to its standard text. */
+function completionNote(
+  modelUnavailable: boolean,
+  files: readonly string[],
+  unheard: number,
+): string | undefined {
+  const parts: string[] = [];
+  if (modelUnavailable) parts.push(`the configured agent model (${model}) is unavailable`);
+  if (files.length > 0) {
+    parts.push(
+      `it generated ${files.length} file${files.length === 1 ? "" : "s"}, already in this conversation's folder: ${files.join(", ")}. Look at each before you send it; send_attachment delivers the ones the person should see`,
+    );
+  }
+  if (unheard > 0) {
+    parts.push(
+      `${unheard} message${unheard === 1 ? "" : "s"} you sent it arrived as it finished and ${unheard === 1 ? "was" : "were"} not heard`,
+    );
+  }
+  return parts.length > 0 ? parts.join(". ") : undefined;
+}
+
+/**
+ * Resolve the engine named on the row and prepare its run. An engine that is
+ * no longer provided (its integration removed or switched off) cannot run:
+ * the agent is settled failed, with a note, and the parent is woken.
+ */
+async function prepareEngineRun(name: string): Promise<AgentEngineRun> {
+  let config: Config | null = null;
+  try {
+    config = loadConfig(process.env.EDMUND_CONFIG_PATH ?? "");
+    initRegistryFromConfig(config);
+  } catch (err) {
+    appendLog(`[agent-runner] could not read the config: ${String(err).slice(0, 200)}`);
+  }
+  const engine = config ? await loadEngine(name, config) : null;
+  if (!config || !engine) {
+    failBeforeStart(
+      `the ${name} engine is not available here (its integration is not installed, or is switched off)`,
+    );
+  }
+  const problem = engine.problem(config);
+  if (problem) failBeforeStart(`the ${name} engine can't run: ${problem}`);
+  const agentSandbox = resolve(sandbox);
+  const workspace = parentSandboxOf(agentSandbox);
+  let brief: string;
+  try {
+    brief = readFileSync(agentBriefPath(agentSandbox), "utf8");
+  } catch {
+    brief = engine.brief({ workspace, skills: [], referenceImages: [] });
+  }
+  try {
+    return engine.prepareRun({
+      config,
+      agentSandbox,
+      workspace,
+      brief,
+      hostAccess: hostAccessFromEnv,
+    });
+  } catch (err) {
+    failBeforeStart(`the ${name} engine could not prepare the run: ${String(err).slice(0, 300)}`);
+  }
+}
+
+/** Settle a run that cannot start, tell the parent, and exit. */
+function failBeforeStart(why: string): never {
+  writeFileSync(resultPath, `This agent could not start: ${why}.`);
+  appendLog(`[agent-runner] cannot start: ${why}`);
+  if (store.finishIfActive(id, "failed", 1, why) !== null) {
+    const agent = store.get(id);
+    if (agent) {
+      notifyParent({
+        store,
+        crons: new CronStore(dataDir),
+        dataDir,
+        agent,
+        note: why,
+        log: (line) => appendLog(`[agent-runner] ${line}`),
+      });
+    }
+  }
+  process.exit(1);
+}
+
+/** What the engine's run left for the conversation; asked once. */
+function finishEngine(): string[] {
+  if (engineFiles) return engineFiles;
+  let files: string[] = [];
+  if (engineRun) {
+    try {
+      files = engineRun.collectFiles();
+    } catch (err) {
+      appendLog(
+        `[agent-runner] engine could not hand back its files: ${String(err).slice(0, 200)}`,
+      );
+    }
+  }
+  engineFiles = files;
+  return files;
+}
+
+/** The result file's list of generated files. */
+function filesSection(files: readonly string[]): string {
+  return files.length > 0
+    ? `\n\nGenerated files (already in this conversation's folder):\n${files.map((f) => `- ${f}`).join("\n")}`
+    : "";
 }
 
 /** The result file of an agent stopped before it finished. */
@@ -432,6 +660,7 @@ type StreamEvent = {
   type: "assistant" | "user" | "system" | "result" | string;
   subtype?: string;
   session_id?: string;
+  model?: string;
   message?: { content?: Array<{ type: string; text?: string }> };
   result?: string;
   total_cost_usd?: number;

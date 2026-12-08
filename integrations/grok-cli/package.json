@@ -1,0 +1,9 @@
+{
+  "name": "@edmund-harness/integration-grok-cli",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Grok CLI (Grok Build) agents, asks and image generation for edmund-harness",
+  "main": "./tools.ts",
+  "exports": { ".": "./tools.ts", "./engine": "./engine.ts" }
+}

@@ -10,6 +10,18 @@
 
 export type AgentStatus = "pending" | "running" | "done" | "failed" | "canceled";
 
+/**
+ * What runs the agent. "model" is the CLI for the configured agent model
+ * ([claude].agent_model: Claude Code, or Codex for an OpenAI model). Any
+ * other value names the integration that provides the engine (its manifest's
+ * `agent_engine`, e.g. "grok-cli"); see src/integrations/engines.ts. An engine
+ * whose integration has since been removed fails its run with a clear note.
+ */
+type AgentEngine = string;
+
+/** The engine every agent ran on before engines existed. */
+export const MODEL_ENGINE = "model";
+
 export type Agent = {
   id: string;
   parentSessionKey: string;
@@ -38,6 +50,7 @@ export type Agent = {
   /** Set by a runner stopped by a signal nobody settled the row for: a
    *  shutdown, a stop. The next daemon resumes it. */
   interruptedAt: number | null;
+  engine: AgentEngine;
 };
 
 /** When the daemon's reaper stops an agent. */
@@ -55,4 +68,14 @@ export type AgentInput = {
   task: string;
   teamId?: string;
   role?: string;
+  /** Default MODEL_ENGINE. */
+  engine?: AgentEngine;
+  /** Standing instructions beyond the task, kept in the agent's folder as
+   *  brief.md (an engine's rules: who it works for, the skills tied to the
+   *  task). A run started again after a restart reads the same file. */
+  brief?: string;
+  /** A conversation the CLI already has, to carry on with this task rather
+   *  than start a new one: an earlier agent being given its next direction.
+   *  Recorded as the row's cli_session_id. */
+  continueSession?: string;
 };

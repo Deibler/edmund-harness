@@ -76,7 +76,7 @@ jobs:
       - name: Tests
         env:
           SHARD: ${{ matrix.shard }}
-        run: bun test --parallel --shard=$SHARD/2 --timings=../test-timings.json --update-timings ./tests/ ./integrations/kitchen/test ./integrations/printer/test ./integrations/pixelbar/test
+        run: bun test --parallel --shard=$SHARD/2 --timings=../test-timings.json --update-timings ./tests/ ./integrations/
 
   static:
     name: typecheck, lint, unused code

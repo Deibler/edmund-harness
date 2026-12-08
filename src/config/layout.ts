@@ -73,6 +73,10 @@ export const CONFIG_LAYOUT: LayoutTier[] = [
       },
       { name: "pixelbar", note: "The LED bar on the desk: its address and key." },
       {
+        name: "grok_cli",
+        note: "Grok agents and asks through the Grok CLI, on the Grok subscription.",
+      },
+      {
         name: "printer",
         note: "The 3D printer. The access code is a LAN password: it stays in this file only.",
       },

@@ -132,6 +132,20 @@ const RuntimeSchema = z
   })
   .default({});
 
+/**
+ * A sub-agent engine: another CLI the harness can run agents on (the Grok
+ * CLI). The loader imports `file` and reads `export_name`, which must satisfy
+ * `AgentEngineContract` (contracts.ts). The engine's name is the
+ * integration's name: an agent recorded on engine "grok-cli" is run by the
+ * grok-cli package.
+ */
+const AgentEngineSchema = z.object({
+  file: z.string().default("engine.ts"),
+  export_name: z.string().default("agentEngine"),
+  /** One line for the model: what this engine is good for. */
+  description: z.string().default(""),
+});
+
 const ManifestSchema = z.object({
   /** Package id. Must equal the directory name under `integrations/`. */
   name: z
@@ -176,6 +190,8 @@ const ManifestSchema = z.object({
   external_deps: z.array(z.string()).default([]),
   access: AccessSchema,
   tools: z.array(ToolGroupSchema).default([]),
+  /** Present when the package provides a sub-agent engine. */
+  agent_engine: AgentEngineSchema.optional(),
   instructions: InstructionsSchema,
   runtime: RuntimeSchema,
 });

@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { openDb } from "../db/open.ts";
+import { type AgentHandoff, parseHandoff } from "../util/agent-handoff.ts";
 import { genId } from "../util/ids.ts";
 
 /**
@@ -60,6 +61,11 @@ export type DataTrigger = {
   lastError: string | null;
   /** Failed checks since the last clean one — drives the watcher's backoff. */
   consecutiveFailures: number;
+  /**
+   * An agent to start when it fires, in place of waking the conversation:
+   * the brief and what the check found are its task (agents/handoff.ts).
+   */
+  agent: AgentHandoff | null;
 };
 
 type Row = {
@@ -81,6 +87,7 @@ type Row = {
   fire_count: number;
   last_error: string | null;
   consecutive_failures: number;
+  agent_json?: string | null;
 };
 
 export class DataTriggerStore {
@@ -118,6 +125,12 @@ export class DataTriggerStore {
     } catch {
       // Column already exists.
     }
+    // Migration: an agent the trigger starts when it fires (DataTrigger.agent).
+    try {
+      this.db.exec("ALTER TABLE triggers ADD COLUMN agent_json TEXT");
+    } catch {
+      // Column already exists.
+    }
   }
 
   create(args: {
@@ -131,6 +144,7 @@ export class DataTriggerStore {
     checkIntervalMs: number;
     cooldownMs: number;
     expiresMs: number | null;
+    agent?: AgentHandoff | null;
   }): DataTrigger {
     const t: DataTrigger = {
       id: genId("trg"),
@@ -151,14 +165,15 @@ export class DataTriggerStore {
       fireCount: 0,
       lastError: null,
       consecutiveFailures: 0,
+      agent: args.agent ?? null,
     };
     this.db
       .query(
         `INSERT INTO triggers
            (id, session_key, name, brief, source_json, predicate, state_json, status,
             one_shot, check_interval_ms, cooldown_ms, expires_ms, created_at,
-            last_checked_ms, last_fired_ms, fire_count, last_error)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'armed', ?, ?, ?, ?, ?, 0, 0, 0, NULL)`,
+            last_checked_ms, last_fired_ms, fire_count, last_error, agent_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'armed', ?, ?, ?, ?, ?, 0, 0, 0, NULL, ?)`,
       )
       .run(
         t.id,
@@ -173,6 +188,7 @@ export class DataTriggerStore {
         t.cooldownMs,
         t.expiresMs,
         t.createdAt,
+        t.agent ? JSON.stringify(t.agent) : null,
       );
     return t;
   }
@@ -288,6 +304,7 @@ function fromRow(row: Row): DataTrigger {
     fireCount: row.fire_count,
     lastError: row.last_error,
     consecutiveFailures: row.consecutive_failures,
+    agent: parseHandoff(row.agent_json),
   };
 }
 

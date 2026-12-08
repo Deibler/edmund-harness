@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CronStore } from "../cron/store.ts";
@@ -13,7 +13,7 @@ import {
   teamCompletionMessage,
 } from "./messages.ts";
 import type { AgentStore } from "./store.ts";
-import type { Agent, AgentInput } from "./types.ts";
+import { type Agent, type AgentInput, MODEL_ENGINE } from "./types.ts";
 
 /** A member that never claimed `running` after this long had a spawn failure.
  *  60s, not 10: bun + CLI cold start runs long on a loaded machine. */
@@ -60,8 +60,25 @@ export function spawnAgent(
 ): Agent {
   const env = launchEnv(input.parentSessionKey, parentSandbox);
   const agent = reserveAgent(store, parentSandbox, input, env);
-  launchAgent(store, dataDir, agent, env, launchEnv, teamSharedDir);
+  // A continuation carries on the CLI's conversation with the new task as
+  // its next prompt. Its row already holds that conversation's id, so a run
+  // a restart cuts off is resumed in it like any other (relaunchAgent).
+  const launch = input.continueSession
+    ? { ...env, AGENT_CONTINUE_SESSION: input.continueSession }
+    : env;
+  launchAgent(store, dataDir, agent, launch, launchEnv, teamSharedDir);
   return agent;
+}
+
+/** An agent's standing instructions beyond its task (AgentInput.brief). */
+export function agentBriefPath(agentSandbox: string): string {
+  return join(agentSandbox, "brief.md");
+}
+
+/** The conversation's workspace an agent's own folder sits in:
+ *  `<parent sandbox>/agents/<id>` (see reserveAgent). */
+export function parentSandboxOf(agentSandbox: string): string {
+  return dirname(dirname(agentSandbox));
 }
 
 /** Create the pending row (and its sandbox) for an agent about to launch. */
@@ -71,16 +88,20 @@ function reserveAgent(
   input: AgentInput,
   env: Record<string, string>,
 ): Agent {
-  const model = configuredAgentModel(env);
-  const problem = agentModelProblem(model);
-  if (problem) {
-    throw new Error(
-      `sub-agents can't start: [claude].agent_model is "${model}" and ${problem}. Do this work yourself in this turn, and tell the operator to fix agent_model in config.toml.`,
-    );
+  // The agent model is not what runs an engine's agent.
+  if ((input.engine ?? MODEL_ENGINE) === MODEL_ENGINE) {
+    const model = configuredAgentModel(env);
+    const problem = agentModelProblem(model);
+    if (problem) {
+      throw new Error(
+        `sub-agents can't start: [claude].agent_model is "${model}" and ${problem}. Do this work yourself in this turn, and tell the operator to fix agent_model in config.toml.`,
+      );
+    }
   }
   const id = genId("agent");
   const agentDir = join(parentSandbox, "agents", id);
   mkdirSync(agentDir, { recursive: true });
+  if (input.brief) writeFileSync(agentBriefPath(agentDir), input.brief);
   return store.create(input, {
     id,
     sandboxPath: agentDir,
@@ -160,8 +181,7 @@ export function relaunchAgent(
   launchEnv: LaunchEnvFor = ownEnv,
   cliSessionId: string | null = agent.cliSessionId,
 ): void {
-  // <parent sandbox>/agents/<id>: see reserveAgent.
-  const parentSandbox = dirname(dirname(agent.sandboxPath));
+  const parentSandbox = parentSandboxOf(agent.sandboxPath);
   const env: Record<string, string> = {
     ...launchEnv(agent.parentSessionKey, parentSandbox),
     AGENT_RESUMED: "1",

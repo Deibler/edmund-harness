@@ -298,6 +298,7 @@ export const DATA_LAYOUT: DataEntry[] = [
     "Reply-quality probes, recall evaluations, addressing calibration and weekly reviews.",
   ),
   folder("grok", "src/grok/", "Grok exchanges and pending replies."),
+  folder("grok-cli", "integrations/grok-cli/", "Which conversation each Grok CLI ask thread is."),
   folder("ideations", "src/ideation/", "The pages made for people."),
   folder("instant-share", "skills/instant-share/", "Shared artifacts and their tunnels."),
   folder(

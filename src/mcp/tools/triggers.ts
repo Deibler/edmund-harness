@@ -9,6 +9,7 @@ import {
 } from "../../triggers/evaluate.ts";
 import { DataTriggerStore, type TriggerSource } from "../../triggers/store.ts";
 import type { ToolContext } from "../context.ts";
+import { agentOption, describeHandoff, prepareHandoff } from "./agent-handoff.ts";
 import type { ToolDef } from "./types.ts";
 
 /**
@@ -30,7 +31,7 @@ const SetInput = z
       .string()
       .min(1)
       .describe(
-        "Note to future-you: why this trigger exists and EXACTLY what you promised to do when it fires (who to tell, what to show). You'll be woken with this text.",
+        "Note to future-you: why this trigger exists and EXACTLY what you promised to do when it fires (who to tell, what to show). You'll be woken with this text; with `agent`, it is the agent's task instead.",
       ),
     source_url: z
       .string()
@@ -103,6 +104,7 @@ const SetInput = z
   .strict();
 
 export function triggerTools(ctx: ToolContext): ToolDef[] {
+  const setInput = SetInput.extend({ agent: agentOption(ctx.config) });
   const store = () => new DataTriggerStore(ctx.dataDir);
   const probe = (source: TriggerSource) => {
     if (source.kind === "url") {
@@ -119,7 +121,7 @@ export function triggerTools(ctx: ToolContext): ToolDef[] {
       name: "set_trigger",
       description:
         "Arm a DATA TRIGGER — a condition YOU design that the daemon checks on schedule for free, waking you ONLY when it fires (vs a mission, which wakes you every check). You write both the probe (any URL, or a JS expression inside the live RadarOmega app) and the predicate. Anything you can express is watchable: 'tornado warning touches Lancaster County', 'a tropical storm forms in the Atlantic', 'HRRR updraft helicity over the area exceeds X in the new run', 'a mesoscale discussion mentions southeast PA'. The trigger is validated by running one real check on creation (which also primes your state — existing conditions won't refire unless your predicate says so). After arming, tell the user in one line what's now watching and what happens when it fires.",
-      inputSchema: SetInput,
+      inputSchema: setInput,
       handler: async (args) => {
         const sourceCount =
           (args.source_url ? 1 : 0) + (args.app_js ? 1 : 0) + (args.silence_watch ? 1 : 0);
@@ -139,6 +141,9 @@ export function triggerTools(ctx: ToolContext): ToolDef[] {
             "app_js probes need the RadarOmega integration, which is disabled in config ([radaromega] enabled = false) — express the condition as a source_url probe instead",
           );
         }
+        const prepared = args.agent ? await prepareHandoff(ctx, args.agent) : null;
+        if (prepared && !prepared.ok) return err(prepared.reply);
+        const agent = prepared?.ok ? prepared.handoff : null;
         const s = store();
         try {
           if (s.countArmedBySession(ctx.sessionKey) >= MAX_ARMED_PER_SESSION) {
@@ -197,10 +202,12 @@ export function triggerTools(ctx: ToolContext): ToolDef[] {
             checkIntervalMs: Math.round(args.check_interval_minutes * 60_000),
             cooldownMs: Math.round(args.cooldown_minutes * 60_000),
             expiresMs,
+            agent,
           });
           return ok(
             [
               `armed trigger ${trigger.id} (${trigger.name}) — checking every ${args.check_interval_minutes}m${expiresMs ? `, expires ${new Date(expiresMs).toISOString()}` : ""}.`,
+              ...(agent ? [`When it fires it ${describeHandoff(agent)}.`] : []),
               `First check ran clean: ${first.fire ? `WOULD HAVE FIRED — "${first.summary.slice(0, 200)}". Its state is now primed, so this existing condition won't refire; if the user should hear about the CURRENT situation, tell them yourself now.` : first.summary.slice(0, 200)}`,
               `Tell the user in one line what's now watching.`,
             ].join("\n"),
@@ -233,7 +240,8 @@ export function triggerTools(ctx: ToolContext): ToolDef[] {
                 : "";
             const err_ = t.lastError ? ` — LAST ERROR: ${t.lastError}` : "";
             const fired = t.fireCount > 0 ? ` — fired ${t.fireCount}×` : "";
-            return `• ${t.id} [${t.status}] ${t.name} — ${src} every ${Math.round(t.checkIntervalMs / 60_000)}m${fired}${failing}${err_}\n  brief: ${t.brief.slice(0, 140)}`;
+            const agent = t.agent ? ` — agent=${t.agent.engine}` : "";
+            return `• ${t.id} [${t.status}] ${t.name} — ${src} every ${Math.round(t.checkIntervalMs / 60_000)}m${agent}${fired}${failing}${err_}\n  brief: ${t.brief.slice(0, 140)}`;
           });
           return ok(lines.join("\n"));
         } finally {

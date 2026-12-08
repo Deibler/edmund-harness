@@ -1,3 +1,5 @@
+import type { AgentHandoff } from "../util/agent-handoff.ts";
+
 export type CronJob = {
   id: string;
   /** Session key to deliver into (imessage:dm:... or imessage:group:...) */
@@ -41,6 +43,12 @@ export type CronJob = {
    * its next turn (`takeFreshFireNotes`).
    */
   context?: JobContext;
+  /**
+   * An agent to start when it fires, in place of a turn of the conversation:
+   * systemEvent is its task, and its finished result wakes the conversation
+   * (agents/handoff.ts). Null or absent for every other job.
+   */
+  agent?: AgentHandoff | null;
 };
 
 export type JobContext = "conversation" | "fresh";
@@ -72,4 +80,6 @@ export type JobInput = {
   harnessWritten?: boolean;
   /** See CronJob.context. Omit for the conversation's own session. */
   context?: JobContext;
+  /** See CronJob.agent. Omit for a turn of the conversation. */
+  agent?: AgentHandoff | null;
 };

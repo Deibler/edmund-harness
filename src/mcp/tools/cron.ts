@@ -1,8 +1,10 @@
 import { z } from "zod";
 import { parseSchedule } from "../../cron/parse.ts";
 import type { JobContext, JobSchedule } from "../../cron/types.ts";
+import type { AgentHandoff } from "../../util/agent-handoff.ts";
 import { describeCadence, describeEastern, humanDelta } from "../../util/clock.ts";
 import type { ToolContext } from "../context.ts";
+import { agentOption, describeHandoff, prepareHandoff } from "./agent-handoff.ts";
 import type { ToolDef } from "./types.ts";
 
 const DEFAULT_GRACE_MS = 30 * 60 * 1000; // 30 minutes
@@ -35,10 +37,13 @@ function confirmBlock(opts: {
   gracePeriodMs: number | null;
   event?: string;
   context?: JobContext;
+  agent?: AgentHandoff | null;
 }): string {
   const now = Date.now();
   const lines = [opts.header];
   if (opts.context === "fresh") lines.push("  context: fresh (runs in a session of its own)");
+  const agent = describeHandoff(opts.agent);
+  if (agent) lines.push(`  agent: ${agent}`);
   if (opts.schedule.kind === "cron") {
     lines.push(`  type: recurring — ${describeCadence(opts.schedule.expr, opts.nextFireMs)}`);
     lines.push(
@@ -130,21 +135,36 @@ const PokeInput = z.object({
 });
 
 export function cronTools(ctx: ToolContext): ToolDef[] {
+  const scheduleInput = ScheduleInput.extend({ agent: agentOption(ctx.config) });
+  const updateInput = UpdateInput.extend({
+    agent: agentOption(ctx.config)
+      .nullable()
+      .describe(
+        "Make it start an agent when it fires (see schedule_reminder), or null to make it wake you again. Omit to keep it.",
+      ),
+  });
   return [
     {
       name: "schedule_reminder",
       description:
         "Schedule a future action in THIS conversation. When the time comes, you are handed the `event` text as if it just arrived: in this conversation's own session (the default), or with `context: \"fresh\"` in a small session of its own for a self-contained recurring job. Use for reminders, morning briefs, check-ins, recurring prompts. Defaults to a 30-minute grace window — if the daemon is down and restarts late, stale morning briefs are skipped automatically. The tool echoes back the resolved fire time and the current time, both in Eastern (the owner's timezone) — ALWAYS read that echo and confirm the day/date is what the user asked for before moving on.",
-      inputSchema: ScheduleInput,
-      handler: (args) => {
+      inputSchema: scheduleInput,
+      handler: async (args) => {
         const schedule = parseSchedule(args.when);
         const gracePeriodMs = graceFromMinutes(args.grace_minutes) ?? DEFAULT_GRACE_MS;
+        let agent: AgentHandoff | null = null;
+        if (args.agent) {
+          const prepared = await prepareHandoff(ctx, args.agent);
+          if (!prepared.ok) return refused(prepared.reply, prepared.isError);
+          agent = prepared.handoff;
+        }
         const job = ctx.cron.create({
           sessionKey: ctx.sessionKey,
           systemEvent: args.event,
           schedule,
           gracePeriodMs,
           ...(args.context ? { context: args.context } : {}),
+          ...(agent ? { agent } : {}),
         });
         return {
           content: [
@@ -157,6 +177,7 @@ export function cronTools(ctx: ToolContext): ToolDef[] {
                 gracePeriodMs: job.gracePeriodMs,
                 event: args.event,
                 context: job.context,
+                agent: job.agent,
               }),
             },
           ],
@@ -167,14 +188,20 @@ export function cronTools(ctx: ToolContext): ToolDef[] {
       name: "update_reminder",
       description:
         "Update an existing scheduled job — change its time, its event text, or both. Use when the user wants to reschedule ('move the morning brief to 9am'), change what it does ('make it shorter'), adjust the grace window, or move it to or from a fresh context. Provide at least one of when / event / grace_minutes / context.",
-      inputSchema: UpdateInput,
-      handler: (args) => {
-        if (!args.when && !args.event && args.grace_minutes === undefined && !args.context) {
+      inputSchema: updateInput,
+      handler: async (args) => {
+        if (
+          !args.when &&
+          !args.event &&
+          args.grace_minutes === undefined &&
+          !args.context &&
+          args.agent === undefined
+        ) {
           return {
             content: [
               {
                 type: "text",
-                text: "provide at least one of: when, event, grace_minutes, context",
+                text: "provide at least one of: when, event, grace_minutes, context, agent",
               },
             ],
             isError: true,
@@ -182,11 +209,20 @@ export function cronTools(ctx: ToolContext): ToolDef[] {
         }
         const schedule = args.when ? parseSchedule(args.when) : undefined;
         const gracePeriodMs = graceFromMinutes(args.grace_minutes);
+        let agent: AgentHandoff | null | undefined;
+        if (args.agent) {
+          const prepared = await prepareHandoff(ctx, args.agent);
+          if (!prepared.ok) return refused(prepared.reply, prepared.isError);
+          agent = prepared.handoff;
+        } else if (args.agent === null) {
+          agent = null;
+        }
         const updated = ctx.cron.update(args.id, {
           schedule,
           systemEvent: args.event,
           gracePeriodMs,
           ...(args.context ? { context: args.context } : {}),
+          ...(agent !== undefined ? { agent } : {}),
         });
         if (!updated) {
           return {
@@ -205,6 +241,7 @@ export function cronTools(ctx: ToolContext): ToolDef[] {
                 gracePeriodMs: updated.gracePeriodMs,
                 event: args.event ?? updated.systemEvent,
                 context: updated.context,
+                agent: updated.agent,
               }),
             },
           ],
@@ -237,7 +274,8 @@ export function cronTools(ctx: ToolContext): ToolDef[] {
               : "one-time";
           const ev = j.systemEvent.length > 60 ? `${j.systemEvent.slice(0, 60)}…` : j.systemEvent;
           const fresh = j.context === "fresh" ? "  context=fresh" : "";
-          return `${j.id}  ${kind}${fresh}\n    fires ${describeEastern(new Date(j.nextFireMs))} (${humanDelta(now, j.nextFireMs)})${graceMin}\n    event=${ev}`;
+          const agent = j.agent ? `  agent=${j.agent.engine}` : "";
+          return `${j.id}  ${kind}${fresh}${agent}\n    fires ${describeEastern(new Date(j.nextFireMs))} (${humanDelta(now, j.nextFireMs)})${graceMin}\n    event=${ev}`;
         });
         return {
           content: [
@@ -290,4 +328,11 @@ export function cronTools(ctx: ToolContext): ToolDef[] {
       },
     },
   ];
+}
+
+function refused(reply: string, isError: boolean) {
+  return {
+    content: [{ type: "text" as const, text: reply }],
+    ...(isError ? { isError: true } : {}),
+  };
 }
