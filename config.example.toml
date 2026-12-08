@@ -666,12 +666,15 @@ every_minutes = 5
 # What the model may touch on this Mac outside its own tools.
 #   "sandboxed"  Claude Code's built in Bash/Read/Write/Edit/Glob/Grep tools
 #                are disallowed for every session (guests already get this);
-#                Codex and Grok keep their sandboxes (Grok's cannot save the
-#                images it generates); model authored scripts (trigger
-#                predicates, refresh scripts) are not executed. The MCP tools
-#                (send, remember, search, generate, schedule) still work.
+#                Codex keeps its sandbox and Grok loses its shell; model
+#                authored scripts (trigger predicates, refresh scripts) are
+#                not executed. The MCP tools (send, remember, search,
+#                generate, schedule) still work.
 #   "full"       bypassPermissions for Claude, sandbox and approvals off for
-#                Codex and Grok. The model can do anything your user account can.
+#                Codex, the shell back for Grok. The model can do anything
+#                your user account can. Grok work stays sandboxed to the
+#                conversation's folder either way, and its image and video
+#                runs get no tool that writes.
 model_host_access = "sandboxed"
 # What an allowlisted contact who is not an operator gets.
 #   "contact"    this conversation only: no messaging other people, no contact

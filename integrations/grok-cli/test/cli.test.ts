@@ -9,10 +9,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runAsk } from "../src/ask.ts";
 import {
-  GROK_COMPAT_OFF_ENV,
+  GROK_WORKER_ENV,
   NO_SHELL,
-  READ_ONLY,
+  NO_WRITE_TOOLS,
   archiveGrokMedia,
+  briefAccess,
   buildGrokArgs,
   generatedMediaPath,
   grokBrief,
@@ -26,25 +27,37 @@ afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 const flag = (args: string[], name: string) => args[args.indexOf(name) + 1];
 
+const flagValues = (args: string[], name: string) =>
+  args.flatMap((a, i) => (a === name ? [args[i + 1]] : []));
+
 describe("the flags", () => {
-  test("a headless, approved, workspace-sandboxed run without Grok's own sub-agents", () => {
-    const args = buildGrokArgs({
-      rules: "be brief",
-      maxTurns: 12,
-      sandboxed: true,
-      disallowed: [],
-    });
+  test("a headless, approved, folder-sandboxed run without sub-agents, code runner, media or connectors", () => {
+    const args = buildGrokArgs({ rules: "be brief", maxTurns: 12, access: "workspace" });
     expect(args[0]).toBe("-p");
     expect(flag(args, "--output-format")).toBe("stream-json");
     expect(args).toContain("--always-approve");
     expect(flag(args, "--sandbox")).toBe("workspace");
+    expect(args).not.toContain("--tools");
+    expect(flagValues(args, "--deny")).toEqual(["mcp__*"]);
     expect(args).toContain("--no-memory");
     expect(args).toContain("--no-subagents");
     expect(flag(args, "--max-turns")).toBe("12");
-    expect(flag(args, "--disallowed-tools")).toBe("task");
+    expect(flag(args, "--disallowed-tools")).toBe("task,Execute,image_gen,GenerateVideo");
     expect(args).not.toContain("-m");
     expect(args).not.toContain("--resume");
     expect(args.at(-1)).toBe("--rules=be brief");
+  });
+
+  test("a no-write run: unsandboxed, read, web and media tools only, failing closed", () => {
+    const args = buildGrokArgs({ rules: "make it", maxTurns: 5, access: "no-write" });
+    expect(flag(args, "--sandbox")).toBe("off");
+    expect(flag(args, "--tools")).toBe(NO_WRITE_TOOLS.join(","));
+    expect(NO_WRITE_TOOLS).toContain("image_gen");
+    expect(NO_WRITE_TOOLS).not.toContain("write");
+    expect(flagValues(args, "--deny")).toEqual(["Bash", "mcp__*"]);
+    expect(flag(args, "--disallowed-tools")).toBe(
+      "task,Execute,run_terminal_cmd,search_replace,write",
+    );
   });
 
   test("model, resume and taken-away tools, without duplicates", () => {
@@ -53,13 +66,14 @@ describe("the flags", () => {
       maxTurns: 3,
       model: "grok-4.7",
       resumeSession: "sess-1",
-      sandboxed: false,
-      disallowed: [...READ_ONLY, "task"],
+      access: "workspace",
+      disallowed: [...NO_SHELL, "task"],
     });
-    expect(flag(args, "--sandbox")).toBe("off");
     expect(flag(args, "-m")).toBe("grok-4.7");
     expect(flag(args, "--resume")).toBe("sess-1");
-    expect(flag(args, "--disallowed-tools")).toBe("task,run_terminal_cmd,write,search_replace");
+    expect(flag(args, "--disallowed-tools")).toBe(
+      "task,Execute,image_gen,GenerateVideo,run_terminal_cmd",
+    );
     expect(args.at(-1)).toBe("--rules=-starts with a dash");
     expect(NO_SHELL).toEqual(["run_terminal_cmd"]);
   });
@@ -89,11 +103,13 @@ describe("the environment", () => {
     expect("UNSET" in env).toBe(false);
   });
 
-  test("switches off Claude and Cursor config, even if exported otherwise", () => {
-    const env = grokEnv({ GROK_CLAUDE_HOOKS_ENABLED: "true" });
+  test("switches off Claude and Cursor config and workflows, even if exported otherwise", () => {
+    const env = grokEnv({ GROK_CLAUDE_HOOKS_ENABLED: "true", GROK_WORKFLOWS: "1" });
     expect(env.GROK_CLAUDE_HOOKS_ENABLED).toBe("false");
-    expect(Object.keys(GROK_COMPAT_OFF_ENV)).toHaveLength(10);
-    for (const key of Object.keys(GROK_COMPAT_OFF_ENV)) expect(env[key]).toBe("false");
+    expect(env.GROK_WORKFLOWS).toBe("0");
+    const compat = Object.keys(GROK_WORKER_ENV).filter((k) => k !== "GROK_WORKFLOWS");
+    expect(compat).toHaveLength(10);
+    for (const key of compat) expect(env[key]).toBe("false");
   });
 
   test("a configured executable that is missing is a problem, said plainly", () => {
@@ -163,6 +179,25 @@ describe("the brief", () => {
     expect(brief).not.toContain("Reference images");
     expect(brief).not.toContain("=== Skill");
   });
+
+  test("a media skill makes a no-write run; anything else is sandboxed to the folder", () => {
+    const skill = (name: string) => ({ name, dir: `/skills/${name}`, body: "" });
+    const media = grokBrief({
+      workspace: "/s",
+      referenceImages: [],
+      skills: [skill("generation")],
+    });
+    const work = grokBrief({ workspace: "/s", referenceImages: [], skills: [skill("teams")] });
+    expect(briefAccess(media)).toBe("no-write");
+    expect(media).toStartWith("# Your role");
+    expect(media).toContain("no shell");
+    expect(briefAccess(work)).toBe("workspace");
+    expect(work).toContain("cannot write outside the folder");
+    expect(work).toContain("cannot generate images or video");
+    expect(briefAccess(grokBrief({ workspace: "/s", referenceImages: [], skills: [] }))).toBe(
+      "workspace",
+    );
+  });
 });
 
 /** A stand-in `grok`: a shell script that answers as the CLI does. */
@@ -177,7 +212,6 @@ const askBase = {
   prompt: "is this a good plan?",
   rules: "advise",
   maxTurns: 3,
-  sandboxed: true,
   env: grokEnv(process.env),
 };
 

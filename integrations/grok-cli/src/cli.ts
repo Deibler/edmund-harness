@@ -22,9 +22,11 @@ import { generatedPath } from "../../../src/persona/media-paths.ts";
  * agents from the machine by default. On this Mac those are Edmund's own
  * (~/.claude holds the harness's hooks and settings), and a worker must not
  * inherit them: its skills are the ones in its brief, and it has no hooks.
+ * Grok's workflows are off too: they run code (`Execute`, with its own file
+ * writes) and start agents outside the harness's lifecycle.
  */
-export const GROK_COMPAT_OFF_ENV: Readonly<Record<string, string>> = Object.freeze(
-  Object.fromEntries(
+export const GROK_WORKER_ENV: Readonly<Record<string, string>> = Object.freeze({
+  ...Object.fromEntries(
     ["CLAUDE", "CURSOR"].flatMap((tool) =>
       ["SKILLS", "HOOKS", "MCPS", "RULES", "AGENTS"].map((kind) => [
         `GROK_${tool}_${kind}_ENABLED`,
@@ -32,7 +34,8 @@ export const GROK_COMPAT_OFF_ENV: Readonly<Record<string, string>> = Object.free
       ]),
     ),
   ),
-);
+  GROK_WORKFLOWS: "0",
+});
 
 /** What the CLI needs from the harness's environment, and nothing else: no
  *  harness credentials or settings reach a third-party CLI. */
@@ -40,7 +43,8 @@ const PASSED_THROUGH = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_
 
 /**
  * The environment for a Grok run: the basics of `from`, any GROK_* settings
- * the operator exported, and the switches that keep Claude/Cursor config out.
+ * the operator exported, and the switches that keep Claude/Cursor config and
+ * Grok's workflows out.
  */
 export function grokEnv(
   from: Readonly<Record<string, string | undefined>>,
@@ -51,7 +55,7 @@ export function grokEnv(
     if (value === undefined) continue;
     if (PASSED_THROUGH.includes(key) || key.startsWith("GROK_")) env[key] = value;
   }
-  return { ...env, ...GROK_COMPAT_OFF_ENV, ...extra };
+  return { ...env, ...GROK_WORKER_ENV, ...extra };
 }
 
 /** The `grok` executable: the configured path, else the first one installed. */
@@ -79,51 +83,94 @@ export function grokCliProblem(bin?: string): string | null {
   }
 }
 
+/**
+ * The two ways a run may touch the disk.
+ *
+ * - `workspace`: every tool but image and video generation (they could not
+ *   save), under Grok's `workspace` sandbox, which macOS enforces: it writes
+ *   only the conversation's folder and the temp folders. For research,
+ *   drafting, a build.
+ * - `no-write`: only the tools that read, search the web and generate images
+ *   and video. Grok saves what it generates in ~/.grok, which its own sandbox
+ *   rule keeps every tool from writing (there is no setting to move it), so a
+ *   run that generates media runs unsandboxed with nothing that could write,
+ *   edit or delete a file. Asks run this way too.
+ */
+export type GrokAccess = "workspace" | "no-write";
+
 export type GrokArgsInput = {
   rules: string;
   maxTurns: number;
   model?: string;
   /** A Grok conversation to carry on rather than begin. */
   resumeSession?: string;
-  /** [security].model_host_access is not "full": run under Grok's own
-   *  `workspace` sandbox instead of none. */
-  sandboxed: boolean;
-  /** Grok's own tool ids to take away (its shell is `run_terminal_cmd`,
-   *  sub-agents `task`, file writes `write` and edits `search_replace`). */
-  disallowed: readonly string[];
+  access: GrokAccess;
+  /** More of Grok's own tool ids to take away (its shell is
+   *  `run_terminal_cmd`). */
+  disallowed?: readonly string[];
 };
 
-/** The tool ids no Grok run here may use: its own sub-agents would run
- *  outside the harness's agent lifecycle, the reaper and the cancel. */
-const ALWAYS_DISALLOWED = ["task"];
+/**
+ * Taken from every run: its own sub-agents (`task`) and code runner
+ * (`Execute`) would work outside the harness's agent lifecycle, the reaper
+ * and the cancel, and `Execute` writes files no tool rule sees.
+ */
+const ALWAYS_DISALLOWED = ["task", "Execute"];
 
-/** What a worker without host access loses besides: the shell. */
+/**
+ * Every MCP tool, refused at call time. A worker sees the connectors on the
+ * owner's Grok account (a Google Drive, the sky cameras, ...), which reach
+ * far outside the conversation; it works with its own tools only.
+ */
+const NO_MCP = "mcp__*";
+
+/** What a `workspace` worker without host access loses besides: the shell. */
 export const NO_SHELL = ["run_terminal_cmd"];
 
-/** What an ask loses: it advises, it does not change anything. */
-export const READ_ONLY = ["run_terminal_cmd", "write", "search_replace"];
+/**
+ * A `no-write` run's whole toolset, by the ids `--tools` takes. An id Grok no
+ * longer knows makes it ignore the list (it warns and keeps every tool), so
+ * the run also takes away the shell, edits, writes and deletes by name and
+ * denies the shell by rule: a stale list fails closed.
+ */
+export const NO_WRITE_TOOLS = [
+  "read_file",
+  "grep",
+  "web_search",
+  "web_fetch",
+  "image_gen",
+  "GenerateVideo",
+];
+const NO_WRITE_DISALLOWED = ["run_terminal_cmd", "search_replace", "write"];
+
+/** Taken from a `workspace` run: under its sandbox they cannot save. */
+const MEDIA_TOOLS = ["image_gen", "GenerateVideo"];
 
 /**
  * Flags for one headless run. The prompt goes on stdin (`-p` with no words).
  *
  * `--always-approve` is required: headless, every tool call is otherwise
- * refused for want of someone to approve it. The sandbox follows the
- * harness's host access, as Codex's does (src/codex/runner.ts): with full
- * access Grok runs with none, the same trust a Claude worker has; otherwise
- * under `workspace`, which confines writes to the working directory and temp.
- * Grok saves generated images and clips under ~/.grok, which every profile
- * but `devbox` (all of the disk) keeps its tools from writing, so image and
- * video generation only work with full access.
+ * refused for want of someone to approve it. Deny rules still hold under it.
  */
 export function buildGrokArgs(input: GrokArgsInput): string[] {
-  const disallowed = [...new Set([...ALWAYS_DISALLOWED, ...input.disallowed])];
+  const noWrite = input.access === "no-write";
+  const disallowed = [
+    ...new Set([
+      ...ALWAYS_DISALLOWED,
+      ...(noWrite ? NO_WRITE_DISALLOWED : MEDIA_TOOLS),
+      ...(input.disallowed ?? []),
+    ]),
+  ];
   return [
     "-p",
     "--output-format",
     "stream-json",
     "--always-approve",
     "--sandbox",
-    input.sandboxed ? "workspace" : "off",
+    noWrite ? "off" : "workspace",
+    ...(noWrite ? ["--tools", NO_WRITE_TOOLS.join(","), "--deny", "Bash"] : []),
+    "--deny",
+    NO_MCP,
     "--no-memory",
     "--no-auto-update",
     "--max-turns",
@@ -208,23 +255,58 @@ export type GrokBriefInput = {
   referenceImages: readonly string[];
 };
 
+/** Skills whose task is to generate images or video: a run tied to one is
+ *  a `no-write` run (see GrokAccess). */
+const MEDIA_SKILLS = new Set(["generation", "image-gen"]);
+
+/** The line that marks a brief as a `no-write` run. The brief is what a run
+ *  and every later resume of it is prepared from, so the mark goes there. */
+const NO_WRITE_MARK = "This run makes images or video.";
+
+/** How a run prepared from this brief may touch the disk. */
+export function briefAccess(brief: string): GrokAccess {
+  return brief.includes(NO_WRITE_MARK) ? "no-write" : "workspace";
+}
+
 /**
- * The rules appended to Grok's system prompt. Grok's own task is the prompt;
- * this says who it works for, where it may write, and how to report, then
- * carries the skill playbooks Edmund chose for the job.
+ * Who a worker is and how it works, appended to Grok's own system prompt
+ * (`--rules`): Grok's prompt keeps the know-how for its tools, this adds the
+ * job. The task itself is the prompt; the skill playbooks Edmund tied to it
+ * follow.
  */
 export function grokBrief(input: GrokBriefInput): string {
+  const media = input.skills.some((s) => MEDIA_SKILLS.has(s.name));
   const lines = [
-    "You are a worker for Edmund, an iMessage assistant. Edmund gave you this task and will relay your result; you are not talking to the person Edmund is helping, and you cannot message anyone.",
+    "# Your role",
+    "",
+    "You are one of Edmund's workers. Edmund is an assistant that lives in iMessage and helps a family and their friends; it gave you this task and will deliver your result. You never talk to the person Edmund is helping, and you cannot message anyone. Edmund may send you more context or a correction while you work, and may come back later with a next round in this same conversation.",
+    "",
+    "How to work:",
+    "- Do the task as it is written, once and well. When the result meets the task, stop. Do not keep polishing, add extras nobody asked for, or try a second approach to something that already worked: Edmund can ask for another round.",
+    "- If the task is unclear or cannot be done, say so in your report rather than guessing at something else.",
+    "- Look at what you make before you report it. Never claim a file exists unless a tool returned its path.",
     "",
     `Your working directory is the conversation's folder: ${input.workspace}`,
-    "- Save anything you make there, in a subfolder named for the task (create it). Edmund delivers files from there.",
     "- Never write, rename or delete anything in images/, videos/, voice-memos/ or any received-*/ folder: they are the conversation's archive. You may read from them.",
-    "- Images and videos you generate are copied into images/ and videos/ automatically when you finish; you do not need to move them.",
-    "- Do not start long-running servers or background processes; this run ends when you give your final answer.",
-    "",
-    "Your final message is your report to Edmund. Keep it short: what you made or found, and the absolute path of every file you wrote. If something failed or was refused, say exactly what and why. Never claim an image or file exists unless a tool returned its path.",
   ];
+  if (media) {
+    lines.push(
+      "- Images and videos you generate are copied into images/ and videos/ automatically when you finish; do not move them.",
+      "",
+      NO_WRITE_MARK,
+      "You have the image and video tools, file reading and web search; nothing that writes, edits or deletes files, and no shell. Generate with the image or video tool directly. An edit of a photo is one call to the image tool with the photo as its reference, not a compositing job.",
+    );
+  } else {
+    lines.push(
+      "- Save anything you make there, in a subfolder named for the task (create it). You cannot write outside the folder.",
+      "- Do not start long-running servers or background processes; this run ends when you give your final answer.",
+      "- This run cannot generate images or video. If the task needs them, say so in your report and Edmund will run that part separately.",
+    );
+  }
+  lines.push(
+    "",
+    "Your final message is your report to Edmund. Keep it short: what you made or found, and the absolute path of every file you wrote or generated. If something failed or was refused, say exactly what and why.",
+  );
   if (input.referenceImages.length > 0) {
     lines.push(
       "",

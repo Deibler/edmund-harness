@@ -3,9 +3,9 @@
  * a time limit. Used by grok_ask for advice and second opinions, and to talk
  * over a finished agent's work in that agent's own conversation.
  *
- * An ask cannot change anything: no shell, no file writes or edits, no
- * sub-agents (cli.ts READ_ONLY). It can read files, search the web and
- * generate an image (with full host access), collected like an agent's.
+ * An ask cannot change anything: it runs `no-write` (cli.ts GrokAccess),
+ * with only the tools that read files, search the web and generate an
+ * image, which is collected like an agent's.
  *
  * Every ask is a Grok conversation; its id is the thread that a later ask
  * carries on. Which conversation a thread belongs to is kept in a small file
@@ -13,7 +13,7 @@
  */
 
 import { spawn } from "node:child_process";
-import { READ_ONLY, archiveGrokMedia, buildGrokArgs, generatedMediaPath } from "./cli.ts";
+import { archiveGrokMedia, buildGrokArgs, generatedMediaPath } from "./cli.ts";
 
 export type AskRun = {
   executable: string;
@@ -24,8 +24,6 @@ export type AskRun = {
   maxTurns: number;
   model?: string;
   resumeSession?: string;
-  /** Run under Grok's own sandbox (no full host access); see buildGrokArgs. */
-  sandboxed: boolean;
   timeoutMs: number;
   env: Record<string, string>;
 };
@@ -59,8 +57,7 @@ export async function runAsk(run: AskRun): Promise<AskOutcome> {
     maxTurns: run.maxTurns,
     model: run.model,
     resumeSession: run.resumeSession,
-    sandboxed: run.sandboxed,
-    disallowed: READ_ONLY,
+    access: "no-write",
   });
 
   return new Promise<AskOutcome>((resolve) => {

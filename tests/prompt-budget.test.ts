@@ -13,6 +13,11 @@
  *   - the part built by code (everything not read from persona/), checked
  *     everywhere, CI included: 61,657 and 56,927 here, 54,740 and 55,947 with
  *     the example config.
+ *
+ * Raised 2026-12-08 for the Grok integration's section
+ * (integrations/grok-cli/instructions.md), trimmed to about 440 bytes:
+ * DM whole 95,000 to 95,500 and code 62,000 to 62,250, group whole 100,500
+ * to 101,000. Without the integration the prompt is back under the old ones.
  */
 import { describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
@@ -23,8 +28,8 @@ import { readPersonaFile } from "../src/model/persona.ts";
 import { skillIndexFor } from "../src/skills/index-text.ts";
 
 const CEILING = {
-  dm: { whole: 95_000, code: 62_000 },
-  group: { whole: 100_500, code: 57_500 },
+  dm: { whole: 95_500, code: 62_250 },
+  group: { whole: 101_000, code: 57_500 },
 };
 const PERSONA_FILES = ["IDENTITY.md", "SOUL.md", "HOME.md", "VENUE_DM.md", "VENUE_GROUP.md"];
 const hasPersona = existsSync(join(import.meta.dir, "..", "persona", "IDENTITY.md"));

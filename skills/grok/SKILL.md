@@ -1,7 +1,7 @@
 ---
 name: grok
 description: Hand work to Grok (Grok Build on the owner's subscription) as an agent you can direct, talk to it while it works, ask it for advice, and have schedules and triggers run it. The first choice for images and video, and for long research or drafting.
-when: making or editing an image or video, any long or many-step job, a second opinion, or a schedule or trigger whose work needs no conversation
+when: an image or video to make or edit, a long or many-step job, a second opinion, or work on a schedule
 ---
 
 # Working with Grok
@@ -14,9 +14,15 @@ Write the task the way you would brief a capable colleague who has not read the 
 
 Tie skills to it: `generation` for images and video, `iterative-design` for a round of a design, `deep-research` or `lookup` for research, `frontend-design` for a page. Their playbooks go in its brief; it adapts the parts that name your tools.
 
+What it may touch follows the skills. A job tied to `generation` (or `image-gen`) is a media run: image and video tools, reading and web search, and nothing that writes, edits or deletes a file. Any other job is locked by macOS to the conversation's folder and cannot generate images or video, so split a job that needs both: the media run first, then a work run that uses the files. Neither can reach the connectors on the owner's Grok account.
+
 Pass `reference_images` for any edit or likeness: the person's photo from received-images/, the earlier render from images/. Look at the reference first, so the task describes it correctly.
 
-Then end your turn. You are woken with its report, and every image or clip it generated is already copied into images/ or videos/. Open each one before you send it: Grok's report says what it meant to make, not what came out. send_attachment delivers the ones worth showing.
+Tell the person in one line that Grok is on it and roughly how long (an image takes a minute or two, a research job longer), then end your turn. Never start a job and say nothing: from their side that looks like you ignored them. You are woken with its report, and every image or clip it generated is already copied into images/ or videos/. Open each one before you send it: Grok's report says what it meant to make, not what came out. send_attachment delivers the ones worth showing.
+
+## See how it is going: grok_progress
+
+When the person asks ("?", "how's it going"), or a job runs past a couple of minutes, `grok_progress` gives its latest steps in plain words (reading the photo, editing the image, running a command) and the paths of images it has already made. Tell them in a line what it is doing. An image it made is yours to Read and send before the run ends, if the rest of the run is polish nobody asked for; then tell Grok to stop with grok_message. For photo edits, say in the brief to make the edit once and stop, or it may spend minutes compositing.
 
 ## Talk to it: grok_message
 

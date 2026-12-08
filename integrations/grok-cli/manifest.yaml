@@ -26,12 +26,14 @@ access:
 tools:
   - export_name: grokCliTools
     description: >-
-      Start a Grok agent on a task with skills and reference images, message
-      a running or finished one, and ask Grok directly.
+      Start a Grok agent on a task with skills and reference images, see how
+      it is getting on, message a running or finished one, and ask Grok
+      directly.
     provides:
       - grok_agent
       - grok_message
       - grok_ask
+      - grok_progress
 
 agent_engine:
   file: engine.ts

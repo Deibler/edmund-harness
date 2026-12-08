@@ -12,7 +12,7 @@ import type { Config } from "../../../src/config/config.ts";
 import type { ToolContext } from "../../../src/mcp/context.ts";
 import type { ToolResult } from "../../../src/mcp/tools/types.ts";
 import { agentEngine } from "../engine.ts";
-import { NO_SHELL } from "../src/cli.ts";
+import { NO_SHELL, grokBrief } from "../src/cli.ts";
 import { THREAD_TTL_MS, ownsThread, rememberThread } from "../src/threads.ts";
 import { ENGINE, grokCliTools } from "../tools.ts";
 
@@ -45,7 +45,7 @@ describe("the tool surface", () => {
   test("every tool the manifest promises exists, and nothing else", () => {
     const manifest = readFileSync(join(import.meta.dir, "..", "manifest.yaml"), "utf8");
     const promised = [...manifest.matchAll(/^\s+- (grok_[a-z_]+)$/gm)].map((m) => m[1]).sort();
-    expect(promised).toEqual(["grok_agent", "grok_ask", "grok_message"]);
+    expect(promised).toEqual(["grok_agent", "grok_ask", "grok_message", "grok_progress"]);
     expect(Object.keys(tools({})).sort()).toEqual(promised as string[]);
   });
 
@@ -69,7 +69,7 @@ describe("the agent engine", () => {
     expect(agentEngine.maxConcurrent(config({ max_concurrent: 5 }))).toBe(5);
   });
 
-  test("a run works in the conversation's folder, with the shell and no sandbox only on full host access", () => {
+  test("a run works sandboxed in the conversation's folder, with the shell only on full host access", () => {
     const input = {
       config: config({ bin: process.execPath, max_turns: 9 }),
       agentSandbox: join(sandboxPath, "agents", "a1"),
@@ -80,23 +80,45 @@ describe("the agent engine", () => {
     expect(sandboxed.executable).toBe(process.execPath);
     expect(sandboxed.cwd).toBe(sandboxPath);
     const args = sandboxed.args();
+    const arg = (a: string[], name: string) => a[a.indexOf(name) + 1];
     expect(args).toContain("--rules=the brief");
-    expect(args[args.indexOf("--max-turns") + 1]).toBe("9");
-    expect(args[args.indexOf("--disallowed-tools") + 1]).toContain(NO_SHELL[0] as string);
+    expect(arg(args, "--max-turns")).toBe("9");
+    expect(arg(args, "--sandbox")).toBe("workspace");
+    expect(arg(args, "--disallowed-tools")).toContain(NO_SHELL[0] as string);
     expect(sandboxed.args("sess-9")).toContain("sess-9");
 
-    const full = agentEngine.prepareRun({ ...input, hostAccess: "full" });
-    expect(full.args()[full.args().indexOf("--disallowed-tools") + 1]).toBe("task");
-    // Grok's own sandbox follows host access: off with full access, so its
-    // image tool can save under ~/.grok.
-    expect(args[args.indexOf("--sandbox") + 1]).toBe("workspace");
-    expect(full.args()[full.args().indexOf("--sandbox") + 1]).toBe("off");
+    // Full host access gives the shell back; the folder sandbox stays.
+    const full = agentEngine.prepareRun({ ...input, hostAccess: "full" }).args();
+    expect(arg(full, "--sandbox")).toBe("workspace");
+    expect(arg(full, "--disallowed-tools")).not.toContain(NO_SHELL[0] as string);
     expect(sandboxed.env({ PATH: "/bin", SECRET_KEY: "x" }, { A: "1" })).toMatchObject({
       PATH: "/bin",
       A: "1",
     });
     expect(sandboxed.env({ SECRET_KEY: "x" }, {}).SECRET_KEY).toBeUndefined();
     expect(sandboxed.collectFiles()).toEqual([]);
+  });
+
+  test("a media brief runs with no write tools and no sandbox, on any host access", () => {
+    const brief = grokBrief({
+      workspace: sandboxPath,
+      referenceImages: [],
+      skills: [{ name: "generation", dir: "/skills/generation", body: "" }],
+    });
+    for (const hostAccess of ["sandboxed", "full"] as const) {
+      const args = agentEngine
+        .prepareRun({
+          config: config({ bin: process.execPath }),
+          agentSandbox: join(sandboxPath, "agents", "a2"),
+          workspace: sandboxPath,
+          brief,
+          hostAccess,
+        })
+        .args();
+      expect(args[args.indexOf("--sandbox") + 1]).toBe("off");
+      expect(args).toContain("--tools");
+      expect(args[args.indexOf("--disallowed-tools") + 1]).toContain("write");
+    }
   });
 
   test("a missing executable fails the run's preparation, which the runner reports", () => {
@@ -159,6 +181,33 @@ describe("one chat's Grok work stays its own", () => {
     const r = await t.grok_message?.handler({ agent_id: ended.id, message: "again" });
     expect(r?.isError).toBe(true);
     expect(textOf(r as ToolResult)).toContain("nothing to carry on");
+  });
+
+  test("progress is this chat's own, and reads the steps the engine noted", async () => {
+    const t = tools({ bin: process.execPath }, dataDir);
+    const theirs = agent(OTHER, ENGINE);
+    const r1 = await t.grok_progress?.handler({ agent_id: theirs.id });
+    expect(r1?.isError).toBe(true);
+    expect(textOf(r1 as ToolResult)).toContain("no agent");
+
+    const mine = agent(ME, ENGINE);
+    const run = agentEngine.prepareRun({
+      config: config({ bin: process.execPath }),
+      agentSandbox: mine.sandboxPath,
+      workspace: sandboxPath,
+      brief: "b",
+      hostAccess: "full",
+    });
+    run.observe({
+      type: "tool_call",
+      subtype: "started",
+      tool_call: { readToolCall: { args: { path: "/p/photo.jpg" } } },
+    });
+    run.observe({ type: "thinking", subtype: "delta" });
+    const r2 = await t.grok_progress?.handler({ agent_id: mine.id });
+    expect(r2?.isError).toBeUndefined();
+    expect(textOf(r2 as ToolResult)).toContain("reading photo.jpg");
+    expect(textOf(r2 as ToolResult)).toContain("1 steps so far");
   });
 
   test("an ask cannot carry on another chat's thread", async () => {

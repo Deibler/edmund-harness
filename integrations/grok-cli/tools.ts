@@ -10,6 +10,8 @@
  *                direction in the same conversation.
  *   grok_ask     a question and its answer, inside this turn: advice, a
  *                second opinion, or a talk about a finished agent's work.
+ *   grok_progress what a Grok agent has done so far, in plain words, and
+ *                the images it has made, so the person can be told.
  *
  * A Grok agent is an ordinary agent row (engine "grok-cli"), so list_agents,
  * check_agent, read_agent_result and cancel_agent work on it unchanged.
@@ -26,10 +28,10 @@ import type { Agent } from "../../src/agents/types.ts";
 import type { ToolContext } from "../../src/mcp/context.ts";
 import { loadSkill } from "../../src/mcp/tools/skills.ts";
 import type { ToolDef, ToolResult } from "../../src/mcp/tools/types.ts";
-import { hostAccess } from "../../src/security/policy.ts";
 import { grokCliConfig } from "./config.ts";
 import { askRules, runAsk } from "./src/ask.ts";
 import { grokBrief, grokEnv, grokExecutable } from "./src/cli.ts";
+import { progressReport, readSteps } from "./src/progress.ts";
 import { ownsThread, rememberThread } from "./src/threads.ts";
 
 /** The engine's name: this integration's name (manifest.yaml). */
@@ -65,6 +67,12 @@ const AgentInput = z
       .describe(
         "Images Grok should work from or edit: paths in this chat's folder (received-images/... or absolute). Look before you pass them.",
       ),
+  })
+  .strict();
+
+const ProgressInput = z
+  .object({
+    agent_id: z.string().min(1).describe("The Grok agent, from grok_agent or list_agents."),
   })
   .strict();
 
@@ -141,7 +149,7 @@ export function grokCliTools(ctx: ToolContext): ToolDef[] {
     if (agent.engine !== ENGINE) {
       return {
         ok: false,
-        why: `${id} is a ${agent.engine} agent, not a Grok one: it cannot be messaged. Start a new one, or ask Grok directly.`,
+        why: `${id} is a ${agent.engine} agent, not a Grok one: check_agent and read_agent_result work on it, the grok_ tools do not.`,
       };
     }
     return { ok: true, agent };
@@ -153,7 +161,7 @@ export function grokCliTools(ctx: ToolContext): ToolDef[] {
         `${what} ${agent.id}`,
         `result file: ${agent.resultPath}`,
         "",
-        `It works in this chat's folder. Do NOT poll: you are woken with its report and any files it made when it finishes. To add context or correct it meanwhile: grok_message("${agent.id}", ...). End your turn now unless something else needs doing.`,
+        `It works in this chat's folder. Tell the person now, in a line, that Grok is on it (an image takes a minute or two): never leave them waiting in silence. Then end your turn. Do NOT poll: you are woken with its report and any files it made when it finishes. When they ask how it is going: grok_progress("${agent.id}"). To add context or correct it meanwhile: grok_message("${agent.id}", ...).`,
       ].join("\n"),
     );
 
@@ -161,7 +169,7 @@ export function grokCliTools(ctx: ToolContext): ToolDef[] {
     {
       name: "grok_agent",
       description:
-        "Hand a task to a Grok agent (Grok Build, on the owner's Grok subscription): it works in this chat's folder with its own tools (image and video generation, web search, reading and writing files), and you are woken with its report and the files it made, already in this chat's folder. Your first choice for generating or editing images and video (it costs no OpenRouter credit), and good for research, drafting, code and any long job. Tie skills to it for the playbook. Talk to it while it works or after with grok_message.",
+        "Hand a task to a Grok agent (Grok Build, on the owner's Grok subscription): it works in this chat's folder with its own tools, and you are woken with its report and the files it made, already in this chat's folder. Your first choice for generating or editing images and video (it costs no OpenRouter credit), and good for research, drafting, code and any long job. Tie skills to it for the playbook: tied to generation it is a media run (image and video tools, reading and web search, nothing that writes files); otherwise it reads, writes and runs code locked to this chat's folder and cannot generate media. Talk to it while it works or after with grok_message.",
       inputSchema: AgentInput,
       handler: async (args) => {
         const refusal = await engineRefusal(ctx.config, agents(), ENGINE);
@@ -184,6 +192,27 @@ export function grokCliTools(ctx: ToolContext): ToolDef[] {
           brief: grokBrief({ workspace: ctx.sandboxPath, skills, referenceImages: refs.files }),
         });
         return started(agent, "started Grok agent");
+      },
+    },
+    {
+      name: "grok_progress",
+      description:
+        "How a Grok agent is getting on, in plain words: how long it has been working, its latest steps (reading the photo, editing the image, running a command) and any images it has already made, which you can look at and send before it finishes. Use it whenever the person asks how it is going, or before you tell them anything about a running Grok job.",
+      inputSchema: ProgressInput,
+      handler: async (args) => {
+        const own = ownAgent(args.agent_id);
+        if (!own.ok) return text(own.why, true);
+        const agent = own.agent;
+        return text(
+          progressReport({
+            id: agent.id,
+            status: agent.status,
+            startedAt: agent.resumedAt ?? agent.spawnedAt,
+            finishedAt: agent.finishedAt ?? null,
+            steps: readSteps(agent.sandboxPath),
+            now: Date.now(),
+          }),
+        );
       },
     },
     {
@@ -290,7 +319,6 @@ export function grokCliTools(ctx: ToolContext): ToolDef[] {
           maxTurns: cfg.ask_max_turns,
           model: cfg.model,
           resumeSession,
-          sandboxed: hostAccess(ctx.config) !== "full",
           timeoutMs: cfg.ask_timeout_s * 1000,
           env: grokEnv(process.env),
         });
