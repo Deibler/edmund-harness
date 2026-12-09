@@ -49,7 +49,7 @@ const walk = (shape: unknown): void => {
     toolWords.add(k);
     walk(v);
   }
-  for (const inner of ["innerType", "type", "schema", "element"]) {
+  for (const inner of ["innerType", "element", "in", "out", "left", "right"]) {
     const v = s?._def?.[inner];
     if (v && typeof v === "object") walk(v);
   }

@@ -142,7 +142,7 @@ const SliceInput = z.object({
       "Slice for a nozzle other than the one on the printer, to see what a swap would buy and cost before asking a person for it (the 0.2 mm nozzle resolves text down to 1.5 mm tall and takes 3.7 to 5.3 times as long). Default: the nozzle fitted now. A file sliced for another nozzle will not start until that nozzle is fitted.",
     ),
   settings: z
-    .record(z.union([z.string(), z.number(), z.boolean()]))
+    .record(z.string(), z.union([z.string(), z.number(), z.boolean()]))
     .optional()
     .describe(
       'Any Bambu Studio process or filament setting by its key, e.g. {"enable_support": true, "support_type": "tree(auto)", "sparse_infill_density": "25%", "wall_loops": 3, "seam_position": "back", "brim_type": "outer_only"}. Find keys with print_settings.',
@@ -224,7 +224,7 @@ const JobInput = z.object({
       "update: the requester's own words approving the design (quote them). Required before asking to print.",
     ),
   prefer: z
-    .record(z.number().int())
+    .record(z.string(), z.number().int())
     .optional()
     .describe(
       'update: substitutes the person accepted, filament number -> tray (1-based slot), e.g. {"2": 3} to print filament 2 from AMS 1 slot 3.',

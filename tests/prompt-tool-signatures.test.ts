@@ -51,11 +51,11 @@ function toolArguments(): Map<string, string[] | null> {
   } as never);
   const out = new Map<string, string[] | null>();
   for (const tool of tools) {
-    // biome-ignore lint/suspicious/noExplicitAny: zod's runtime shape isn't typed in public API
-    let def: any = (tool.inputSchema as z.ZodTypeAny)._def;
-    while (def?.typeName === "ZodEffects") def = def.schema?._def;
-    const shape = typeof def?.shape === "function" ? def.shape() : def?.shape;
-    out.set(tool.name, def?.typeName === "ZodObject" && shape ? Object.keys(shape) : null);
+    // biome-ignore lint/suspicious/noExplicitAny: a zod definition's fields depend on its type
+    let def: any = (tool.inputSchema as z.ZodTypeAny)._zod.def;
+    // .transform() wraps the object in a pipe; .refine() leaves it as it is.
+    while (def?.type === "pipe") def = def.in?._zod.def;
+    out.set(tool.name, def?.type === "object" && def.shape ? Object.keys(def.shape) : null);
   }
   return out;
 }

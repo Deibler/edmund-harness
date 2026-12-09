@@ -1,3 +1,4 @@
+import { type DispatchResult, dispatchHandoff } from "../agents/handoff.ts";
 import {
   type OperatorAlert,
   isAuthFailure,
@@ -117,6 +118,8 @@ export async function fireJob(
     stopping?: () => boolean;
     /** The model run. A test's stand-in; the real one otherwise. */
     run?: typeof runModel;
+    /** Starts a job's agent (CronJob.agent). A test's stand-in; the real one otherwise. */
+    dispatchAgent?: (args: Parameters<typeof dispatchHandoff>[0]) => Promise<DispatchResult>;
   } = {},
 ): Promise<void> {
   const showToRunningTurn = opts.showToRunningTurn ?? injectIntoRunningTurnAndConfirm;
@@ -214,7 +217,43 @@ export async function fireJob(
     }
   }
 
+  // A job that names an agent starts it in place of a turn; the agent's
+  // finished result is what wakes the conversation. One that cannot start
+  // (its engine removed, switched off or busy) comes to the conversation.
+  let turnJob = job;
+  if (job.agent) {
+    const dispatch = opts.dispatchAgent ?? dispatchHandoff;
+    const started = await dispatch({
+      config,
+      sessionKey: job.sessionKey,
+      handoff: job.agent,
+      task: scheduledAgentTask(job),
+      role: "scheduled",
+    });
+    if (started.ok) {
+      log.info("cron", "started the job's agent", {
+        job: job.id,
+        session: job.sessionKey,
+        agent: started.agent.id,
+        engine: job.agent.engine,
+      });
+      return;
+    }
+    log.warn("cron", "the job's agent could not start; firing it as a turn", {
+      job: job.id,
+      engine: job.agent.engine,
+      why: started.why,
+    });
+    turnJob = {
+      ...job,
+      agent: null,
+      systemEvent: `${job.systemEvent}\n\n${agentNotStartedNote(job.agent.engine, started.why)}`,
+    };
+  }
+
+  // The fallback changes only the event, so the lock is the job's own.
   await locks.withLock(job.sessionKey, async () => {
+    const job = turnJob;
     // A fire is a turn of its conversation; its records are found under the job's id.
     beginTurn(job.sessionKey, job.id);
     const firedMs = Date.now();
@@ -239,6 +278,20 @@ export async function fireJob(
         noteFreshFire(job, crons, session.chatGuid, firedMs, opts.chatDb);
     }
   });
+}
+
+/** What a scheduled agent is told besides the job's own words. */
+export function scheduledAgentTask(job: CronJob): string {
+  const when =
+    job.schedule.kind === "cron"
+      ? `This runs on a schedule (${job.schedule.expr}${job.schedule.tz ? `, ${job.schedule.tz}` : ""}); this is one run of it, and earlier runs' files may be in your working directory.`
+      : "It was scheduled to run now.";
+  return `${job.systemEvent}\n\n(${when} Job ${job.id}.)`;
+}
+
+/** What the conversation is told when a job's agent could not start. */
+export function agentNotStartedNote(engine: string, why: string): string {
+  return `(This was set to run as a ${engine} agent, which could not start: ${why}. Do it yourself now, or tell the person it could not run.)`;
 }
 
 /**

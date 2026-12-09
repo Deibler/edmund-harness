@@ -143,7 +143,10 @@ export function cloudflareBrowserTools(ctx: ToolContext): ToolDef[] {
         url: z.string().optional().describe("URL to extract data from."),
         html: z.string().optional().describe("Raw HTML to extract data from."),
         prompt: z.string().optional().describe("What to extract in natural language."),
-        schema: z.record(z.unknown()).optional().describe("JSON Schema for typed output."),
+        schema: z
+          .record(z.string(), z.unknown())
+          .optional()
+          .describe("JSON Schema for typed output."),
         wait_until: waitUntilField,
         async: asyncField,
       }),

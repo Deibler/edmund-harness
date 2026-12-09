@@ -365,15 +365,18 @@ const TOOL_ALIASES: Record<string, string> = {
 function objectShape(
   schema: z.ZodTypeAny,
 ): { shape: Record<string, z.ZodTypeAny>; keepsUnknown: boolean } | null {
-  // biome-ignore lint/suspicious/noExplicitAny: zod's runtime shape isn't typed in public API
-  let def: any = (schema as any)?._def;
-  while (def?.typeName === "ZodEffects") def = def.schema?._def;
-  if (def?.typeName !== "ZodObject") return null;
-  const shape = typeof def.shape === "function" ? def.shape() : def.shape;
+  // biome-ignore lint/suspicious/noExplicitAny: a zod definition's fields depend on its type
+  let def: any = schema?._zod?.def;
+  // .refine() and .superRefine() stay on the object; .transform() and
+  // z.preprocess() wrap it in a pipe whose object side is the one called with.
+  while (def?.type === "pipe") {
+    def = (def.in?._zod?.def?.type === "transform" ? def.out : def.in)?._zod?.def;
+  }
+  if (def?.type !== "object") return null;
+  const shape = def.shape;
   if (!shape) return null;
-  const keepsUnknown =
-    def.unknownKeys === "passthrough" ||
-    (def.catchall && def.catchall._def?.typeName !== "ZodNever");
+  // .passthrough() and .catchall() set a catchall; .strict() sets one of never.
+  const keepsUnknown = def.catchall && def.catchall._zod?.def?.type !== "never";
   return { shape, keepsUnknown: Boolean(keepsUnknown) };
 }
 
@@ -458,8 +461,7 @@ function describeSchemaFields(schema: z.ZodTypeAny): string {
   if (!shape) return "";
   const names: string[] = [];
   for (const [k, v] of Object.entries(shape)) {
-    // biome-ignore lint/suspicious/noExplicitAny: see above
-    const isOptional = (v as any).isOptional?.() === true;
+    const isOptional = v.safeParse(undefined).success;
     names.push(isOptional ? `${k}?` : k);
   }
   return names.join(", ");

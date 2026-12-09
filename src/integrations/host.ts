@@ -103,6 +103,14 @@ function disabledByConfig(entry: LoadedIntegration, config: Config): boolean {
   return false;
 }
 
+/** An installed integration that is enabled here and not switched off in its
+ *  config section; null otherwise. */
+export function activeIntegration(name: string, config: Config): LoadedIntegration | null {
+  const entry = getRegistry().get(name);
+  if (!entry || !entry.manifest.enabled || disabledByConfig(entry, config)) return null;
+  return entry;
+}
+
 /**
  * Collect MCP tools from every enabled integration the caller's session may
  * reach. `toolCtx` is the harness `ToolContext`, passed through untouched —

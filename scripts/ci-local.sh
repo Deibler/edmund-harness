@@ -61,7 +61,6 @@ step "ideation page template" frontend ideation-template
 # took 35 s, with the daemon running beside them.
 step "tests" bun test --parallel=6 --only-failures \
   --timings="$root/node_modules/.cache/test-timings.json" --update-timings \
-  ./tests/ ./integrations/kitchen/test ./integrations/printer/test \
-  ./integrations/pixelbar/test
+  ./tests/ ./integrations/
 
 exit "$failed"

@@ -68,7 +68,7 @@ export const Schema = z
     /** Where Bambu Connect is installed. */
     bambu_connect_app: z.string().default("/Applications/Bambu Connect.app"),
   })
-  .default({});
+  .prefault({});
 
 export type PrinterConfig = z.infer<typeof Schema>;
 

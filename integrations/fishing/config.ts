@@ -20,7 +20,7 @@ export const Schema = z
     /** Base URL of the local fishing API (no trailing slash needed). */
     api_url: z.string().default("http://127.0.0.1:8087/api/v1"),
   })
-  .default({});
+  .prefault({});
 
 export type FishingConfig = z.infer<typeof Schema>;
 

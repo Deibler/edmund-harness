@@ -2,14 +2,21 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { MAX_OUTBOX_ROWS, MirrorStore } from "../integrations/mirror/src/store.ts";
+import { MirrorStore } from "../integrations/mirror/src/store.ts";
 
 const dirs: string[] = [];
 
-function makeStore(): MirrorStore {
+/**
+ * The outbox cap the full-outbox tests run with. The real cap is 2,000 and
+ * every write is its own commit, so filling it took 3 to 5 seconds on the CI
+ * runner and timed out; the rule under test is the same at any size.
+ */
+const OUTBOX_CAP = 40;
+
+function makeStore(maxOutboxRows?: number): MirrorStore {
   const dir = mkdtempSync(join(tmpdir(), "edmund-mirror-store-"));
   dirs.push(dir);
-  return new MirrorStore(dir);
+  return new MirrorStore(dir, maxOutboxRows);
 }
 
 afterEach(() => {
@@ -275,18 +282,18 @@ describe("MirrorStore v2", () => {
   // they filled the outbox, and from then on every write threw: the tools, the
   // refresh scripts, and the expiry sweep on its timer.
   test("a Pi that stays away cannot fill the outbox with state deltas", () => {
-    const store = makeStore();
+    const store = makeStore(OUTBOX_CAP);
     try {
-      const writes = MAX_OUTBOX_ROWS + 5;
+      const writes = OUTBOX_CAP + 5;
       for (let i = 0; i < writes; i++) store.upsertContent(note(`${i}`));
 
       const queued = drainOutbox(store);
-      expect(queued).toHaveLength(MAX_OUTBOX_ROWS);
+      expect(queued).toHaveLength(OUTBOX_CAP);
       // The newest state survives; what gave way was the oldest, which the
       // snapshot a reconnect begins with replaces anyway.
       const revisions = queued.map((frame) => frame.revision as number).sort((a, b) => a - b);
       expect(revisions.at(-1)).toBe(writes);
-      expect(revisions[0]).toBe(writes - MAX_OUTBOX_ROWS + 1);
+      expect(revisions[0]).toBe(writes - OUTBOX_CAP + 1);
       expect(store.getContent("note")?.props).toMatchObject({ text: `${writes - 1}` });
     } finally {
       store.close();
@@ -294,15 +301,15 @@ describe("MirrorStore v2", () => {
   });
 
   test("expired content is still removed while the outbox is full", () => {
-    const store = makeStore();
+    const store = makeStore(OUTBOX_CAP);
     try {
       store.upsertContent({ ...note("stale"), id: "note:expiring", expiresAtMs: 10 });
-      for (let i = 0; i < MAX_OUTBOX_ROWS; i++) store.upsertContent(note(`${i}`));
+      for (let i = 0; i < OUTBOX_CAP; i++) store.upsertContent(note(`${i}`));
 
       expect(store.pruneExpired(11)).toEqual(["note:expiring"]);
       expect(store.getContent("note:expiring")).toBeNull();
       const queued = drainOutbox(store);
-      expect(queued).toHaveLength(MAX_OUTBOX_ROWS);
+      expect(queued).toHaveLength(OUTBOX_CAP);
       expect(
         queued.filter(
           (frame) => frame.type === "content_remove" && frame.contentId === "note:expiring",
@@ -314,16 +321,16 @@ describe("MirrorStore v2", () => {
   });
 
   test("a full outbox gives up state deltas, never a pending command", () => {
-    const store = makeStore();
+    const store = makeStore(OUTBOX_CAP);
     try {
       store.enqueueCommand(
         { v: 2, id: "overlay:pending", type: "overlay_set", overlay: { phase: "thinking" } },
         60_000,
       );
-      for (let i = 0; i < MAX_OUTBOX_ROWS + 5; i++) store.upsertContent(note(`${i}`));
+      for (let i = 0; i < OUTBOX_CAP + 5; i++) store.upsertContent(note(`${i}`));
 
       const queued = drainOutbox(store);
-      expect(queued).toHaveLength(MAX_OUTBOX_ROWS);
+      expect(queued).toHaveLength(OUTBOX_CAP);
       expect(queued.filter((frame) => frame.id === "overlay:pending")).toHaveLength(1);
     } finally {
       store.close();
@@ -331,7 +338,7 @@ describe("MirrorStore v2", () => {
   });
 
   test("an outbox full of commands still refuses another", () => {
-    const store = makeStore();
+    const store = makeStore(OUTBOX_CAP);
     try {
       const command = (i: number) =>
         ({
@@ -340,9 +347,9 @@ describe("MirrorStore v2", () => {
           type: "overlay_set",
           overlay: { phase: "thinking" },
         }) as const;
-      for (let i = 0; i < MAX_OUTBOX_ROWS; i++) store.enqueueCommand(command(i), 60_000);
+      for (let i = 0; i < OUTBOX_CAP; i++) store.enqueueCommand(command(i), 60_000);
 
-      expect(() => store.enqueueCommand(command(MAX_OUTBOX_ROWS), 60_000)).toThrow(/full/);
+      expect(() => store.enqueueCommand(command(OUTBOX_CAP), 60_000)).toThrow(/full/);
       expect(() => store.upsertContent(note("blocked"))).toThrow(/full/);
       expect(store.getContent("note")).toBeNull();
     } finally {

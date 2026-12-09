@@ -253,16 +253,29 @@ config_file = "./integrations/integrations-config.yaml"
 # configure them.
 # ─────────────────────────────────────────────────────────────────────────────
 
-# A Bambu Lab 3D printer on the LAN (integrations/printer). See
-# integrations/printer/README.md. The access code is a LAN password: put the
-# real one only in your own config.toml. Prints start only after an approver's
-# yes in Messages; approvers default to [security] operator_handles.
 [pixelbar]
 # enabled = false
 # url = "http://pixelbar.local"
 # key = "KEY_FROM_THE_BAR"        # hold the bar's left key; it is on the small screen
 # timeout_ms = 4000
 
+# Grok CLI (integrations/grok-cli): Grok Build agents, asks and image
+# generation on the owner's Grok subscription. Needs `grok` installed and
+# signed in (`grok login`); turned on in integrations/integrations-config.yaml.
+# No key here: the CLI keeps its own login in ~/.grok.
+[grok_cli]
+# enabled = true
+# bin = "/Users/you/.local/bin/grok"   # default: found on PATH or in ~/.local/bin
+# model = "grok-4.7"                   # default: the CLI's own
+# max_concurrent = 3
+# max_turns = 80
+# ask_timeout_s = 150
+# ask_max_turns = 15
+
+# A Bambu Lab 3D printer on the LAN (integrations/printer). See
+# integrations/printer/README.md. The access code is a LAN password: put the
+# real one only in your own config.toml. Prints start only after an approver's
+# yes in Messages; approvers default to [security] operator_handles.
 [printer]
 # enabled = false
 # host = "192.168.1.50"
@@ -653,11 +666,15 @@ every_minutes = 5
 # What the model may touch on this Mac outside its own tools.
 #   "sandboxed"  Claude Code's built in Bash/Read/Write/Edit/Glob/Grep tools
 #                are disallowed for every session (guests already get this);
-#                Codex keeps its sandbox; model authored scripts (trigger
-#                predicates, refresh scripts) are not executed. The MCP tools
-#                (send, remember, search, generate, schedule) still work.
+#                Codex keeps its sandbox and Grok loses its shell; model
+#                authored scripts (trigger predicates, refresh scripts) are
+#                not executed. The MCP tools (send, remember, search,
+#                generate, schedule) still work.
 #   "full"       bypassPermissions for Claude, sandbox and approvals off for
-#                Codex. The model can do anything your user account can.
+#                Codex, the shell back for Grok. The model can do anything
+#                your user account can. Grok work stays sandboxed to the
+#                conversation's folder either way, and its image and video
+#                runs get no tool that writes.
 model_host_access = "sandboxed"
 # What an allowlisted contact who is not an operator gets.
 #   "contact"    this conversation only: no messaging other people, no contact

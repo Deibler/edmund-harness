@@ -80,3 +80,13 @@ integrations:
   # ─────────────────────────────────────────────────────────────────────────
   pixelbar:
     enabled: true
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # grok-cli — Grok Build (`grok`, signed in on this Mac) as agents Edmund
+  # directs and messages, quick asks, and an agent engine for schedules and
+  # triggers. Images and video on the Grok subscription. To remove it: delete
+  # integrations/grok-cli and skills/grok; schedules that named it fall back
+  # to waking the conversation.
+  # ─────────────────────────────────────────────────────────────────────────
+  grok-cli:
+    enabled: true

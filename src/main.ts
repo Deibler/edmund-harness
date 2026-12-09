@@ -1024,11 +1024,12 @@ async function main() {
       store: dataTriggerStore,
       intervalMs: config.triggers.tick_seconds * 1000,
       probe: defaultProbe(intSettings.radaromega(config).cdp_port, chatDb),
-      fire: (sessionKey, systemEvent) => {
+      fire: (sessionKey, systemEvent, agent) => {
         crons.create({
           sessionKey,
           systemEvent,
           schedule: { kind: "once", atMs: Date.now() + 1000 },
+          ...(agent ? { agent } : {}),
         });
         scheduler.poke();
       },

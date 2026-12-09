@@ -30,8 +30,8 @@ export const MirrorLifespanSchema = z.enum(["ephemeral", "session", "persistent"
  * Booleans and objects are deliberately NOT coerced — those signal the model
  * misunderstood the field, and an error is the right answer.
  *
- * The published JSON Schema still advertises `string` (the converter unwraps
- * ZodEffects to its inner type), so the model is steered toward strings and
+ * The published JSON Schema still advertises `string` (the converter publishes
+ * the schema behind the preprocess step), so the model is steered toward strings and
  * merely forgiven for numbers.
  */
 const numberAsText = (value: unknown): unknown =>
@@ -39,10 +39,7 @@ const numberAsText = (value: unknown): unknown =>
 
 const shortText = z.preprocess(numberAsText, z.string().trim().min(1).max(240));
 const bodyText = z.preprocess(numberAsText, z.string().trim().min(1).max(4_000));
-const optionalShortText = z.preprocess(
-  numberAsText,
-  z.string().trim().max(240).optional(),
-) as z.ZodType<string | undefined>;
+const optionalShortText = z.preprocess(numberAsText, z.string().trim().max(240).optional());
 const PageSchema = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,39}$/);
 const ContentPageSchema = z.union([z.literal("*"), PageSchema]);
 const ContentIdSchema = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9:_-]{0,79}$/);
