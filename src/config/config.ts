@@ -83,7 +83,7 @@ export const ConfigSchema = z.object({
     .object({
       enabled: z.boolean().default(false),
     })
-    .default({}),
+    .prefault({}),
   /**
    * One campaign per audience: an access key, a context markdown file
    * appended to keyed guests' system prompts, and per-campaign limits.
@@ -137,7 +137,7 @@ export const ConfigSchema = z.object({
     .object({
       name: z.string().default(""),
     })
-    .default({}),
+    .prefault({}),
   claude: z
     .object({
       model: z.string().default("claude-opus-4-8[1m]"),
@@ -197,7 +197,7 @@ export const ConfigSchema = z.object({
           /** Evict a worker after this many ms of no activity. 10 min default. */
           idle_evict_ms: z.number().int().positive().default(600_000),
         })
-        .default({}),
+        .prefault({}),
       /**
        * Claude-only auto-compact: when a session's context window exceeds N tokens,
        * inject Claude Code's built-in `/compact` into the warm worker
@@ -216,7 +216,7 @@ export const ConfigSchema = z.object({
            *  (cache_read + cache_creation + input). Default 800k. */
           threshold_tokens: z.number().int().positive().default(800_000),
         })
-        .default({}),
+        .prefault({}),
     })
     .default({
       model: "claude-opus-4-8[1m]",
@@ -287,7 +287,7 @@ export const ConfigSchema = z.object({
     .refine((v) => v.memory_soft_mb < v.memory_hard_mb, {
       message: "resources.memory_soft_mb must be below memory_hard_mb",
     })
-    .default({}),
+    .prefault({}),
   /**
    * The security watch (src/watch/): every tool call a worker makes is put
    * through a set of tripwires, and one that trips is reviewed by a small
@@ -310,7 +310,7 @@ export const ConfigSchema = z.object({
       /** Shares and tunnels expire within this unless the operator approved longer. */
       max_share_days: z.number().int().min(1).default(30),
     })
-    .default({}),
+    .prefault({}),
   /** How long logs are kept and how large they may grow (src/util/log-files.ts). */
   logs: z
     .object({
@@ -325,7 +325,7 @@ export const ConfigSchema = z.object({
       /** How often memory, CPU, GPU, disk and the process tree are sampled. 0 turns it off. */
       resource_sample_seconds: z.number().int().min(0).default(60),
     })
-    .default({}),
+    .prefault({}),
   keys: z
     .object({
       openai: z.string().default(""),
@@ -443,7 +443,7 @@ export const ConfigSchema = z.object({
        *  the operator told (src/sms/held.ts); it is never dropped. */
       allow_unknown_senders: z.boolean().default(false),
     })
-    .default({}),
+    .prefault({}),
   /**
    * `[grok]` — talk to Edmund from Grok (the Tesla's voice assistant) through
    * a custom MCP connector. Off by default and inert when off: no listener,
@@ -519,7 +519,7 @@ export const ConfigSchema = z.object({
         )
         .default({}),
     })
-    .default({}),
+    .prefault({}),
   /**
    * FaceTime calls (src/calls/). A call is a voice mode of an existing
    * conversation, not a conversation of its own: a contact's call runs in
@@ -577,7 +577,7 @@ export const ConfigSchema = z.object({
        *  they are still there or end the call. Zero never tells him. */
       quiet_check_seconds: z.number().int().nonnegative().default(12),
     })
-    .default({}),
+    .prefault({}),
   /**
    * The voice lab (src/calls/providers/web/): a page on the local network for
    * talking to Edmund the way a call does (same conversation, model, voice and
@@ -592,7 +592,7 @@ export const ConfigSchema = z.object({
       /** "0.0.0.0" to reach it from other computers; "127.0.0.1" for this Mac only. */
       host: z.string().default("0.0.0.0"),
     })
-    .default({}),
+    .prefault({}),
   triggers: z
     .object({
       /** Model-authored data triggers (URL/app_js probes + predicates),
@@ -601,7 +601,7 @@ export const ConfigSchema = z.object({
       /** Watcher loop tick; each trigger also has its own check interval. */
       tick_seconds: z.number().int().positive().default(60),
     })
-    .default({}),
+    .prefault({}),
   /** `[radaromega]` — owned by integrations/radaromega/config.ts. Kept opaque
    *  here so the integration can be deleted without editing this schema. */
   radaromega: z.unknown().optional(),
@@ -851,7 +851,7 @@ export const ConfigSchema = z.object({
       }
       return b;
     })
-    .default({
+    .prefault({
       chunk_chars: 1800,
       debounce_ms: 1500,
       debounce_max_ms: 10_000,
@@ -992,7 +992,7 @@ export const ConfigSchema = z.object({
       /** The notice text. Kept short and persona-neutral; sent verbatim. */
       fallback_notice_text: z.string().default("hit a snag getting back to you — still on it"),
     })
-    .default({}),
+    .prefault({}),
   /**
    * Inbound watcher.
    *
@@ -1012,7 +1012,7 @@ export const ConfigSchema = z.object({
     .object({
       source: z.enum(["auto", "imsg", "fs"]).default("auto"),
     })
-    .default({}),
+    .prefault({}),
   /**
    * How the bridge into Messages is kept alive.
    *
@@ -1040,7 +1040,7 @@ export const ConfigSchema = z.object({
        */
       block_self_sends: z.boolean().default(true),
     })
-    .default({}),
+    .prefault({}),
   /**
    * Cross-session message relay (`send_message` MCP tool). Lets a bot in
    * one session text a contact who has their own session, by routing the
@@ -1087,7 +1087,7 @@ export const ConfigSchema = z.object({
       /** Let the model start a brand-new DM or group chat with arbitrary handles. Off by default. */
       create_chat: z.boolean().default(false),
     })
-    .default({}),
+    .prefault({}),
   /**
    * Extra MCP servers for the assistant's workers, beyond the ones the
    * harness builds itself. Workers run with --strict-mcp-config, so a server
@@ -1183,7 +1183,7 @@ export const ConfigSchema = z.object({
         )
         .default({}),
     })
-    .default({}),
+    .prefault({}),
   /**
    * Experimental: answer group messages that are for the assistant but don't
    * say his name. Code nominates a candidate (a swipe-reply to him, a word
@@ -1215,7 +1215,7 @@ export const ConfigSchema = z.object({
       /** Each wake is a full turn; this bounds a misbehaving day. */
       max_wakes_per_group_per_day: z.number().int().positive().default(20),
     })
-    .default({}),
+    .prefault({}),
   /**
    * Brown-nose mode — proactive, ghost-driven outreach. A "ghost"
    * observer (model set by `ghost_model` below) decides if/when to wake
@@ -1279,7 +1279,7 @@ export const ConfigSchema = z.object({
        *  Forces a global stagger. */
       min_seconds_between_fires: z.number().int().positive().default(90),
     })
-    .default({}),
+    .prefault({}),
   /**
    * Persona-file maintainer — background pass that keeps
    * `persona/people/<handle>.md` (DMs) and `persona/groups/<slug>.md`
@@ -1309,7 +1309,7 @@ export const ConfigSchema = z.object({
        *  Useful for the first few days while tuning the prompt. */
       dry_run: z.boolean().default(false),
     })
-    .default({}),
+    .prefault({}),
   /**
    * Ideations (src/ideation/): when one person keeps coming back to the same
    * interest, Edmund builds them an interactive page about it in the
@@ -1329,7 +1329,7 @@ export const ConfigSchema = z.object({
       /** All ideation spend in a rolling 7 days, every person together. */
       weekly_budget_usd: z.number().positive().default(25),
     })
-    .default({}),
+    .prefault({}),
   /**
    * Eval loop v1 (Phase 5): weekly judged sample of real outbound
    * transcripts + a fixed probe set replayed whenever the persona /
@@ -1352,7 +1352,7 @@ export const ConfigSchema = z.object({
       /** Alert when an axis average drops by at least this much. */
       regression_threshold: z.number().positive().default(2),
     })
-    .default({}),
+    .prefault({}),
   /**
    * Skill marketplace — self-extending skills installed from a curated
    * registry. Shipped, marketplace and self-authored skills live in
@@ -1513,7 +1513,7 @@ export const ConfigSchema = z.object({
        */
       suggest_skills: z.boolean().default(false),
     })
-    .default({}),
+    .prefault({}),
   /**
    * Smart mirror — a Raspberry Pi behind a one-way mirror running the
    * constellation "mirror" variant. The daemon connects OUT to the Pi's
@@ -1575,7 +1575,7 @@ export const ConfigSchema = z.object({
        *  not going to, and continuing is nagging. */
       max_offers: z.number().int().positive().default(3),
     })
-    .default({}),
+    .prefault({}),
   skill_curator: z
     .object({
       enabled: z.boolean().default(true),
@@ -1602,7 +1602,7 @@ export const ConfigSchema = z.object({
       /** Minimum gap between reviews of the same skill. */
       review_interval_days: z.number().int().positive().default(14),
     })
-    .default({}),
+    .prefault({}),
   /**
    * Skill suggestions: a decision model reads each incoming message against
    * the skills the conversation has, and a skill it gives a high enough
@@ -1619,7 +1619,7 @@ export const ConfigSchema = z.object({
       /** At most this many skills are named in one turn. */
       max: z.number().int().min(1).max(3).default(2),
     })
-    .default({}),
+    .prefault({}),
   /**
    * Published skills — a person offering their own authored skill to
    * everyone else who talks to Edmund.
@@ -1632,7 +1632,7 @@ export const ConfigSchema = z.object({
        *  install db is about skills, and one is rewritten far more often. */
       consent_db: z.string().default("skill-consent.json"),
     })
-    .default({}),
+    .prefault({}),
   skills_marketplace: z
     .object({
       enabled: z.boolean().default(true),
@@ -1648,7 +1648,7 @@ export const ConfigSchema = z.object({
       /** HTTP timeout for registry + skill fetches. */
       fetch_timeout_seconds: z.number().int().positive().default(20),
     })
-    .default({}),
+    .prefault({}),
   /**
    * Integrations (plugins). The harness core is complete without any of them;
    * each lives in its own package under `integrations/<name>/` with a
@@ -1668,7 +1668,7 @@ export const ConfigSchema = z.object({
       /** Operator store of which integrations run here + access overrides. */
       config_file: z.string().default("./integrations/integrations-config.yaml"),
     })
-    .default({}),
+    .prefault({}),
   /**
    * Screen control (src/mcp/computer-use), for the operator and every
    * allowlisted contact; guests never get it. Off by default. The app lists
@@ -1705,7 +1705,7 @@ export const ConfigSchema = z.object({
       /** Refuse when any harm's probability reaches this. */
       classifier_threshold: z.number().min(0).max(1).default(0.5),
     })
-    .default({}),
+    .prefault({}),
   instant_share: z
     .object({
       /** Admin password for the share server's /admin panel. Injected into the
@@ -1715,7 +1715,7 @@ export const ConfigSchema = z.object({
       /** Default tunnel lifetime (minutes) for share.sh. */
       expire_minutes: z.number().int().positive().default(120),
     })
-    .default({}),
+    .prefault({}),
 });
 
 export type Config = z.infer<typeof ConfigSchema>;

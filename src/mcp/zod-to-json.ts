@@ -94,66 +94,86 @@ function metaSchemaErrors(): string {
     .slice(0, 500);
 }
 
+/** A zod 4 schema's definition: `type` names the node, the rest depends on it. */
+type Def = Record<string, unknown> & { type: string };
+
+function defOf(field: z.ZodTypeAny): Def {
+  return field._zod.def as unknown as Def;
+}
+
 /** Wrappers that carry no shape of their own — peel and keep going. */
 const TRANSPARENT = new Set([
-  "ZodOptional",
-  "ZodNullable",
-  "ZodDefault",
-  "ZodReadonly",
-  "ZodBranded",
-  "ZodCatch",
-  "ZodPromise",
+  "optional",
+  "nullable",
+  "nonoptional",
+  "default",
+  "prefault",
+  "readonly",
+  "catch",
+  "promise",
 ]);
 
 function toSchema(field: z.ZodTypeAny): JsonSchema {
-  const def = field._def as Record<string, unknown>;
-  const typeName = def.typeName as string;
+  const def = defOf(field);
+  const kind = def.type;
   const description = (field as { description?: string }).description;
   const base: JsonSchema = description ? { description } : {};
 
-  if (TRANSPARENT.has(typeName)) {
+  if (TRANSPARENT.has(kind)) {
     const inner = toSchema(def.innerType as z.ZodTypeAny);
     // A default is worth publishing: it tells the model what it gets for free.
-    const withDefault = typeName === "ZodDefault" ? { default: safeDefault(def.defaultValue) } : {};
+    // (`prefault` is the same promise, made before validation instead of after.)
+    const withDefault =
+      kind === "default" || kind === "prefault" ? { default: safeDefault(def) } : {};
     return { ...inner, ...withDefault, ...base };
   }
-  // .refine()/.superRefine()/.transform() wrap the real schema in ZodEffects.
-  // Two of the mirror's component schemas use superRefine, so skipping this
-  // would silently blank them out.
-  if (typeName === "ZodEffects") return { ...toSchema(def.schema as z.ZodTypeAny), ...base };
-  if (typeName === "ZodPipeline") return { ...toSchema(def.in as z.ZodTypeAny), ...base };
+  // .refine()/.superRefine() are checks on the schema itself and need no
+  // unwrapping. .transform() and z.preprocess() make a pipe: publish the side
+  // that describes what the caller sends, which is the input unless the input
+  // is the bare preprocess function. Two of the mirror's text fields are
+  // preprocessed, so skipping this would silently blank them out.
+  if (kind === "pipe") {
+    const input = def.in as z.ZodTypeAny;
+    const side = defOf(input).type === "transform" ? (def.out as z.ZodTypeAny) : input;
+    return { ...toSchema(side), ...base };
+  }
 
-  if (typeName === "ZodObject") return { ...objectSchema(field), ...base };
-  if (typeName === "ZodIntersection") {
+  if (kind === "object") return { ...objectSchema(field), ...base };
+  if (kind === "intersection") {
     return {
       ...mergeObjects(toSchema(def.left as z.ZodTypeAny), toSchema(def.right as z.ZodTypeAny)),
       ...base,
     };
   }
-  if (typeName === "ZodDiscriminatedUnion") {
-    return { ...discriminatedUnionSchema(def), ...base };
-  }
-  if (typeName === "ZodUnion") {
+  if (kind === "union") {
+    // A discriminated union is a union that names its discriminator.
+    if (typeof def.discriminator === "string") {
+      return { ...discriminatedUnionSchema(def), ...base };
+    }
     return { anyOf: (def.options as z.ZodTypeAny[]).map(toSchema), ...base };
   }
 
-  if (typeName === "ZodString") return { type: "string", ...stringChecks(def), ...base };
-  if (typeName === "ZodNumber") return { ...numberSchema(def), ...base };
-  if (typeName === "ZodBoolean") return { type: "boolean", ...base };
-  if (typeName === "ZodLiteral") return { const: def.value, ...base };
-  if (typeName === "ZodEnum") return { type: "string", enum: def.values, ...base };
-  if (typeName === "ZodNativeEnum") {
-    return { enum: Object.values(def.values as Record<string, unknown>), ...base };
+  if (kind === "string") return { type: "string", ...stringChecks(def), ...base };
+  if (kind === "number") return { ...numberSchema(def), ...base };
+  if (kind === "boolean") return { type: "boolean", ...base };
+  if (kind === "literal") {
+    const values = def.values as unknown[];
+    return values.length === 1 ? { const: values[0], ...base } : { enum: values, ...base };
   }
-  if (typeName === "ZodArray") {
+  if (kind === "enum") {
+    const values = enumValues(def.entries as Record<string, unknown>);
+    const allText = values.every((v) => typeof v === "string");
+    return { ...(allText ? { type: "string" } : {}), enum: values, ...base };
+  }
+  if (kind === "array") {
     return {
       type: "array",
-      items: toSchema(def.type as z.ZodTypeAny),
+      items: toSchema(def.element as z.ZodTypeAny),
       ...arrayChecks(def),
       ...base,
     };
   }
-  if (typeName === "ZodTuple") {
+  if (kind === "tuple") {
     // Draft 2020-12 spells tuples as `prefixItems`; the array form of `items`
     // is draft-4 syntax the Anthropic API rejects with a 400 on the WHOLE
     // request — one such tool bricked every turn of a session for real
@@ -171,26 +191,42 @@ function toSchema(field: z.ZodTypeAny): JsonSchema {
       ...base,
     };
   }
-  if (typeName === "ZodRecord") {
+  if (kind === "record") {
     return {
       type: "object",
       additionalProperties: toSchema(def.valueType as z.ZodTypeAny),
       ...base,
     };
   }
-  // ZodAny / ZodUnknown / anything new: no constraint rather than a wrong one.
+  // any / unknown / anything new: no constraint rather than a wrong one.
   return base;
 }
 
 function objectSchema(field: z.ZodTypeAny): ObjectSchema {
-  const shape = (field._def as { shape: () => Record<string, z.ZodTypeAny> }).shape();
+  const shape = defOf(field).shape as Record<string, z.ZodTypeAny>;
   const properties: Record<string, unknown> = {};
   const required: string[] = [];
   for (const [key, value] of Object.entries(shape)) {
     properties[key] = toSchema(value);
-    if (!value.isOptional()) required.push(key);
+    if (!acceptsMissing(value)) required.push(key);
   }
   return { type: "object", properties, required, additionalProperties: false };
+}
+
+/** True when the field may be left out of a call. */
+function acceptsMissing(field: z.ZodTypeAny): boolean {
+  return field.safeParse(undefined).success;
+}
+
+/**
+ * The values of an enum. A TypeScript numeric enum also maps each number back
+ * to its name; those reverse entries are not values.
+ */
+function enumValues(entries: Record<string, unknown>): unknown[] {
+  const numbers = Object.values(entries).filter((v) => typeof v === "number");
+  return Object.entries(entries)
+    .filter(([key]) => !numbers.includes(Number(key)))
+    .map(([, value]) => value);
 }
 
 /** intersection(A, B) — the call must satisfy both, so publish the union of
@@ -224,7 +260,7 @@ function mergeObjects(left: JsonSchema, right: JsonSchema): JsonSchema {
  * clients with no properties at all — the very failure this converter exists
  * to prevent.
  */
-function discriminatedUnionSchema(def: Record<string, unknown>): ObjectSchema {
+function discriminatedUnionSchema(def: Def): ObjectSchema {
   const discriminator = def.discriminator as string;
   const options = def.options as z.ZodTypeAny[];
   const branches: JsonSchema[] = [];
@@ -266,41 +302,49 @@ function stripDescription(schema: JsonSchema): JsonSchema {
   return rest;
 }
 
-function stringChecks(def: Record<string, unknown>): JsonSchema {
+/** The checks on a schema, each as its own definition. */
+function checksOf(def: Def): Def[] {
+  const own = (def.checks as Array<{ _zod: { def: Def } }> | undefined) ?? [];
+  // `z.int()`, `z.email()` and friends are the check and the schema in one.
+  return [def, ...own.map((c) => c._zod.def)];
+}
+
+function stringChecks(def: Def): JsonSchema {
   const out: JsonSchema = {};
-  for (const check of (def.checks as Array<Record<string, unknown>>) ?? []) {
-    if (check.kind === "min") out.minLength = check.value;
-    if (check.kind === "max") out.maxLength = check.value;
-    if (check.kind === "regex") out.pattern = String(check.regex).replace(/^\/|\/[a-z]*$/g, "");
-    if (check.kind === "url") out.format = "uri";
-    if (check.kind === "email") out.format = "email";
+  for (const check of checksOf(def)) {
+    if (check.check === "min_length") out.minLength = check.minimum;
+    if (check.check === "max_length") out.maxLength = check.maximum;
+    if (check.check !== "string_format") continue;
+    if (check.format === "regex") out.pattern = (check.pattern as RegExp).source;
+    if (check.format === "url") out.format = "uri";
+    if (check.format === "email") out.format = "email";
   }
   return out;
 }
 
-function numberSchema(def: Record<string, unknown>): JsonSchema {
+function numberSchema(def: Def): JsonSchema {
   const out: JsonSchema = { type: "number" };
-  for (const check of (def.checks as Array<Record<string, unknown>>) ?? []) {
-    if (check.kind === "int") out.type = "integer";
-    if (check.kind === "min") out.minimum = check.value;
-    if (check.kind === "max") out.maximum = check.value;
+  for (const check of checksOf(def)) {
+    if (check.check === "number_format" && /int/.test(String(check.format))) out.type = "integer";
+    if (check.check === "greater_than") out.minimum = check.value;
+    if (check.check === "less_than") out.maximum = check.value;
   }
   return out;
 }
 
-function arrayChecks(def: Record<string, unknown>): JsonSchema {
+function arrayChecks(def: Def): JsonSchema {
   const out: JsonSchema = {};
-  const min = def.minLength as { value: number } | null;
-  const max = def.maxLength as { value: number } | null;
-  if (min) out.minItems = min.value;
-  if (max) out.maxItems = max.value;
+  for (const check of checksOf(def)) {
+    if (check.check === "min_length") out.minItems = check.minimum;
+    if (check.check === "max_length") out.maxItems = check.maximum;
+  }
   return out;
 }
 
-/** Defaults are declared as thunks; a throwing one must not break the schema. */
-function safeDefault(thunk: unknown): unknown {
+/** Reading a default runs its factory; a throwing one must not break the schema. */
+function safeDefault(def: Def): unknown {
   try {
-    return typeof thunk === "function" ? (thunk as () => unknown)() : thunk;
+    return def.defaultValue;
   } catch {
     return undefined;
   }

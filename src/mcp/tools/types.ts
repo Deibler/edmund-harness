@@ -7,7 +7,14 @@ export type ToolResult = {
   isError?: boolean;
 };
 
-export type ToolDef<T extends z.ZodTypeAny = z.ZodTypeAny> = {
+/**
+ * The default is `ZodType<any, any>`, not `ZodTypeAny`: in zod 4 the latter
+ * infers `unknown`, and no handler in a `ToolDef[]` could read its arguments.
+ */
+// biome-ignore lint/suspicious/noExplicitAny: a list of tools holds handlers of every argument shape
+type AnySchema = z.ZodType<any, any>;
+
+export type ToolDef<T extends AnySchema = AnySchema> = {
   name: string;
   description: string;
   inputSchema: T;

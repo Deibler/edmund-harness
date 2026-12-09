@@ -32,7 +32,7 @@ export const Schema = z
      *  0 disables the watchdog (the MCP tools still self-heal on use). */
     refresh_hours: z.number().min(0).default(6),
   })
-  .default({});
+  .prefault({});
 
 export type RadarOmegaConfig = z.infer<typeof Schema>;
 

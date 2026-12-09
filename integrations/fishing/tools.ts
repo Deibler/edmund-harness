@@ -26,7 +26,7 @@ const QueryInput = z.object({
         "'/analytics/best-waters', '/gages/{id}/observations', or '/viz/schema'.",
     ),
   params: z
-    .record(z.any())
+    .record(z.string(), z.any())
     .optional()
     .describe(
       "Query params, e.g. {q:'Blue Marsh'}, {species:'largemouth',state:'PA'}, " +
@@ -37,7 +37,7 @@ const QueryInput = z.object({
 const VizInput = z.object({
   path: z.string().describe("'/viz/chart' or '/viz/map'."),
   params: z
-    .record(z.any())
+    .record(z.string(), z.any())
     .optional()
     .describe("Viz params (see /viz/schema). fmt defaults to png."),
   filename: z.string().optional().describe("Optional base filename for the saved PNG."),

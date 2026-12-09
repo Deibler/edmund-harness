@@ -85,11 +85,8 @@ export function mirrorContract(): MirrorContract {
   // schema that merely exists.
   const overlay = frameArm("overlay_set").shape.overlay as {
     shape: Record<string, unknown>;
-    _def?: unknown;
   };
-  const phases = (
-    overlay.shape.phase as { options?: readonly string[]; _def?: { values?: readonly string[] } }
-  ).options;
+  const phases = (overlay.shape.phase as { options?: readonly string[] }).options;
   if (!phases) throw new Error("overlay.phase is not an enum");
 
   return {
@@ -131,15 +128,18 @@ function enumOptions(schema: unknown, label: string): readonly string[] {
 }
 
 function arrayMax(schema: unknown, label: string): number {
-  const value = (schema as { _def?: { maxLength?: { value?: number } } })._def?.maxLength?.value;
-  if (typeof value !== "number") throw new Error(`${label} has no max length`);
-  return value;
+  return maxLength(schema, label);
 }
 
 function stringMax(schema: unknown, label: string): number {
-  const checks = (schema as { _def?: { checks?: Array<{ kind: string; value: number }> } })._def
-    ?.checks;
-  const max = checks?.find((check) => check.kind === "max")?.value;
+  return maxLength(schema, label);
+}
+
+/** The `.max()` of a string or an array, read from the checks zod keeps on it. */
+function maxLength(schema: unknown, label: string): number {
+  type Check = { _zod: { def: { check: string; maximum?: number } } };
+  const checks = (schema as { _zod?: { def?: { checks?: Check[] } } })._zod?.def?.checks;
+  const max = checks?.find((check) => check._zod.def.check === "max_length")?._zod.def.maximum;
   if (typeof max !== "number") throw new Error(`${label} has no max length`);
   return max;
 }

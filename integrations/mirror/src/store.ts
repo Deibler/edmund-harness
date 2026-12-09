@@ -23,7 +23,7 @@ import {
  * snapshot, so old queued deltas become harmless duplicates.
  */
 
-export const MAX_OUTBOX_ROWS = 2_000;
+const MAX_OUTBOX_ROWS = 2_000;
 const MAX_AUDIT_ROWS = 5_000;
 
 export type MirrorContentInput = MirrorComponentSpec & {
@@ -82,7 +82,15 @@ type ContentRow = {
 export class MirrorStore {
   private db: Database;
 
-  constructor(dataDir: string) {
+  /**
+   * `maxOutboxRows` is a parameter so the tests can fill an outbox in a few
+   * writes: each write is its own commit, and two thousand of them took longer
+   * than a test is allowed on a slow CI disk.
+   */
+  constructor(
+    dataDir: string,
+    private readonly maxOutboxRows = MAX_OUTBOX_ROWS,
+  ) {
     mkdirSync(dataDir, { recursive: true });
     this.db = openDb(join(dataDir, "db", "mirror.db"));
     this.db.exec(`
@@ -659,13 +667,13 @@ export class MirrorStore {
     const count =
       this.db.query<{ count: number }, []>("SELECT COUNT(*) AS count FROM mirror_outbox_v2").get()
         ?.count ?? 0;
-    if (count >= MAX_OUTBOX_ROWS) {
+    if (count >= this.maxOutboxRows) {
       // A frame that carries a revision is a state delta, and a reconnect
       // begins with a snapshot at the current revision, which supersedes every
       // one of them. They never expire, so with the Pi away they are the rows
       // that fill the outbox; the oldest give way. Commands carry no revision
       // and nothing replaces them, so they are left to their own expiry.
-      const overflow = count - MAX_OUTBOX_ROWS + 1;
+      const overflow = count - this.maxOutboxRows + 1;
       const evicted = this.db
         .query(
           `DELETE FROM mirror_outbox_v2 WHERE message_id IN (
@@ -676,7 +684,7 @@ export class MirrorStore {
         )
         .run(overflow).changes;
       if (evicted < overflow) {
-        throw new Error(`mirror outbox is full (${MAX_OUTBOX_ROWS}) of undelivered commands`);
+        throw new Error(`mirror outbox is full (${this.maxOutboxRows}) of undelivered commands`);
       }
     }
     this.db

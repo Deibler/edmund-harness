@@ -87,7 +87,7 @@ export const Schema = z
       });
     }
   })
-  .default({});
+  .prefault({});
 
 export type MirrorConfig = z.infer<typeof Schema>;
 

@@ -20,7 +20,7 @@ export const Schema = z
     /** How long to wait for the bar. It answers in tens of milliseconds when it is awake. */
     timeout_ms: z.number().int().positive().default(4000),
   })
-  .default({});
+  .prefault({});
 
 export type PixelbarConfig = z.infer<typeof Schema>;
 

@@ -61,7 +61,7 @@ export const AccessSchema = z
      */
     dedicated_session_only: z.boolean().default(false),
   })
-  .default({});
+  .prefault({});
 export type Access = z.infer<typeof AccessSchema>;
 
 /**
@@ -108,7 +108,7 @@ const InstructionsSchema = z
      */
     skills: z.array(z.string()).default([]),
   })
-  .default({});
+  .prefault({});
 
 /**
  * Runtime surface: the long-lived work an integration performs inside the
@@ -130,7 +130,7 @@ const RuntimeSchema = z
      */
     lazy: z.boolean().default(false),
   })
-  .default({});
+  .prefault({});
 
 /**
  * A sub-agent engine: another CLI the harness can run agents on (the Grok

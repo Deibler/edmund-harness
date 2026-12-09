@@ -29,7 +29,7 @@ export const Schema = z
     /** Local port of the host's router, which that tunnel points at. */
     host_port: z.number().int().default(4795),
   })
-  .default({});
+  .prefault({});
 
 export type KitchenConfig = z.infer<typeof Schema>;
 

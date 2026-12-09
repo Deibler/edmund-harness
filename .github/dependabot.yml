@@ -15,10 +15,6 @@ updates:
       minor-and-patch:
         update-types: [minor, patch]
     ignore:
-      # zod 4 is a rewrite of the schema API: the config schema and every MCP
-      # tool schema would need porting (701 type errors on a trial bump).
-      - dependency-name: zod
-        update-types: [version-update:semver-major]
       # Biome 2 turns on new rules by default: 250 findings, and the automated
       # fixes are not all safe (one introduced a type error in the credits
       # code on a trial run). Worth doing as its own reviewed change.

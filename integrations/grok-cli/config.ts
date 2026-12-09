@@ -26,7 +26,7 @@ export const Schema = z
     /** Turns one ask may take (reading files, searching). */
     ask_max_turns: z.number().int().min(1).max(100).default(15),
   })
-  .default({});
+  .prefault({});
 
 export type GrokCliConfig = z.infer<typeof Schema>;
 
