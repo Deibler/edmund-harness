@@ -244,3 +244,23 @@ next proactive message, or the next `get_portal_link`, carries the new link.
 
 There is deliberately no `config set`. Validated writes go through the
 dashboard's Settings pages, which back up the file before every change.
+
+## From another Mac
+
+`bin/edmund-remote` runs each command on the harness Mac over ssh, so
+`edmund logs -f`, `edmund restart` and the rest work from a laptop as they do
+there. It needs `ssh <host>` to log in without a password, and `edmund
+install` run on the harness Mac. On the other Mac, once:
+
+```
+scp <host>:edmund-harness/bin/edmund-remote ~/.local/bin/edmund
+mkdir -p ~/.config/edmund && echo <host> > ~/.config/edmund/host
+```
+
+`<host>` is whatever `ssh` takes: a `Host` alias, or `user@name.local`.
+`EDMUND_HOST` overrides the file, and any directory on your PATH will do in
+place of `~/.local/bin`. Typed at a terminal, a command gets a terminal on the
+harness Mac too, so Ctrl-C and closing the window stop it there. Into a pipe
+or a file, its output keeps plain newlines and drops colour unless
+`FORCE_COLOR` is set. Paths and URLs in the output are the harness Mac's. To
+update the copy, run the `scp` line again.
