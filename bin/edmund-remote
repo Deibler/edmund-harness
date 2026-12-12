@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Run edmund from another Mac. Each command goes over ssh to the Mac that runs
+# the harness, where its logs, launchd jobs and config are, so every command
+# and flag works as it does there. Set up once, on the other Mac:
+#
+#   scp <host>:edmund-harness/bin/edmund-remote ~/.local/bin/edmund
+#   mkdir -p ~/.config/edmund && echo <host> > ~/.config/edmund/host
+#
+# <host> is whatever `ssh` takes: a Host alias, or user@name.local.
+# EDMUND_HOST overrides the file. See docs/cli.md, "From another Mac".
+set -euo pipefail
+
+host=${EDMUND_HOST:-$(cat "$HOME/.config/edmund/host" 2>/dev/null || true)}
+if [[ -z $host ]]; then
+  echo "edmund: which Mac runs the harness? Put its ssh name in ~/.config/edmund/host" >&2
+  exit 2
+fi
+
+# Typed at a terminal, the command gets one on the far side too, so Ctrl-C and
+# a closed window stop it there; without one a follow keeps running on the
+# harness Mac. Output into a pipe or file keeps plain newlines.
+tty=-T
+newlines=""
+if [[ -t 0 ]]; then
+  tty=-t
+  [[ -t 1 ]] || newlines="stty -onlcr; "
+fi
+# Colour as it would be here: on a terminal, or through a pipe with FORCE_COLOR.
+colour=NO_COLOR
+[[ -z ${NO_COLOR:-} && (-t 1 || -n ${FORCE_COLOR:-}) ]] && colour=FORCE_COLOR
+
+args=""
+(($#)) && args=$(printf '%q ' "$@")
+# A non-interactive ssh shell's PATH stops at /usr/bin; `edmund install` puts
+# the CLI in one of these.
+exec ssh $tty -o LogLevel=ERROR "$host" \
+  "export PATH=\$PATH:/opt/homebrew/bin:/usr/local/bin $colour=1; ${newlines}exec edmund $args"

@@ -136,12 +136,15 @@ export async function logsCommand(p: Parsed): Promise<void> {
     if (carry) writeLine(carry, filters, state);
     process.exit(code ?? 0);
   });
-  process.on("SIGINT", () => {
-    try {
-      child.kill("SIGINT");
-    } catch {}
-    process.exit(0);
-  });
+  // An orphaned `tail -F` never exits: it writes to a socket nobody reads and
+  // keeps going. So it is stopped on every way out, not only Ctrl-C: a kill,
+  // a closed terminal or ssh session, and a reader that went away (`| head`),
+  // noticed at the next line written. A SIGKILL still orphans it.
+  process.on("exit", () => child.kill());
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+    process.on(signal, () => process.exit(0));
+  }
+  process.stdout.on("error", () => process.exit(0));
 }
 
 type Filters = {
