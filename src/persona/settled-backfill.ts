@@ -226,11 +226,42 @@ export type Placed = {
   archive: BackfillEntry[];
   /** Dropped: no note of that date names it. */
   ungrounded: BackfillEntry[];
-  /** Dropped: the name is settled already, or came twice (the newest is kept). */
+  /** Dropped: the name is settled already, came twice (the newest is kept),
+   *  or is another name for a thing settled the same day (`sameThing`). */
   duplicate: BackfillEntry[];
   /** Dropped: the name is a topic, not one thing (`isTopic`). */
   topics: BackfillEntry[];
 };
+
+/**
+ * Two names for one thing: settled the same day, and one name's words are
+ * all in the other's, or three fifths of the words between them are shared.
+ * Batches are answered apart, and a file read twice is named twice: of 30
+ * entries placed in one live file, five pairs were one thing under two names
+ * ("PR 109" and "PR 109 engine merge").
+ */
+function sameThing(a: BackfillEntry, b: BackfillEntry): boolean {
+  if (a.date !== b.date) return false;
+  const x = new Set(keyTerms(a.about));
+  const y = new Set(keyTerms(b.about));
+  if (x.size === 0 || y.size === 0) return false;
+  let both = 0;
+  for (const t of x) if (y.has(t)) both++;
+  if (both === Math.min(x.size, y.size)) return true;
+  // "lead 4 video" and "lead 7 video" share most of their words and are two
+  // things: a number on each side that the other lacks tells them apart.
+  const numbered = (own: Set<string>, other: Set<string>) =>
+    [...own].some((t) => !other.has(t) && /\d/.test(t));
+  if (numbered(x, y) && numbered(y, x)) return false;
+  return both / (x.size + y.size - both) >= 0.6;
+}
+
+/** Which of two names for one thing to keep: two or three words first (what
+ *  the matcher is built for), then a longer name, then a single word. */
+function nameRank(about: string): number {
+  const n = keyTerms(about).length;
+  return n === 2 || n === 3 ? 0 : n >= 4 ? 1 : 2;
+}
 
 /** Sort an answer's entries into where each belongs. */
 export function placeBackfill(
@@ -247,9 +278,14 @@ export function placeBackfill(
     .toISOString()
     .slice(0, 10);
   const room = Math.max(0, liveCount - existing.filter((e) => !e.archived).length);
+  const kept: BackfillEntry[] = [];
   // Newest first, so that of two entries under one name the later verdict
-  // stays, and so that the live file's room goes to the newest.
-  for (const e of [...entries].sort((a, b) => (a.date < b.date ? 1 : -1))) {
+  // stays, and so that the live file's room goes to the newest. Within a
+  // day, the better name first, so that it is the one kept of a pair.
+  const ordered = [...entries].sort((a, b) =>
+    a.date !== b.date ? (a.date < b.date ? 1 : -1) : nameRank(a.about) - nameRank(b.about),
+  );
+  for (const e of ordered) {
     if (!groundedIn(e, notes)) {
       out.ungrounded.push(e);
       continue;
@@ -263,6 +299,11 @@ export function placeBackfill(
       out.topics.push(e);
       continue;
     }
+    if (kept.some((k) => sameThing(k, e))) {
+      out.duplicate.push(e);
+      continue;
+    }
+    kept.push(e);
     taken.add(key);
     (e.date >= cutoff && out.live.length < room ? out.live : out.archive).push(e);
   }

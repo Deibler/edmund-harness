@@ -98,7 +98,13 @@ Notes written before this have no names. `scripts/settled-backfill.ts` reads
 a file's dated notes, live and archived, and asks the consolidation model
 which show something closed. An entry is kept only if one note of the date
 it cites, or the day either side, has every word of the entry's name, and it
-never replaces one already there. The newest thirty of the last 45 days go
+never replaces one already there. Batches are answered apart, so one thing
+can come back under two names: of two entries for the same day where one
+name's words are all in the other's, or most are shared, one is kept, the
+one of two or three words. Names that differ by a number are two things. On
+one long file (1,652 dated notes, 717 entries proposed over two runs) 91
+had no note to stand on, 214 were a name already taken or a second name for
+the same thing, and 13 were topics; 399 were written. The newest thirty of the last 45 days go
 to the live file and the rest straight to the archive, where they cost the
 prompt nothing. Without `--write` it changes nothing, and `--save` with
 `--from` writes exactly the entries a dry run showed.
@@ -135,8 +141,8 @@ instructions ask for every verdict with its reason. After any compaction two
 
 ## What was checked before it went in
 
-- **Each guard fails when its line is broken.** 26 breaks, one at a time in
-  a copy of the tree; six slipped past the first tests and have tests now.
+- **Each guard fails when its line is broken.** 37 breaks, one at a time in
+  a copy of the tree; seven slipped past the first tests and have tests now.
 - **The hooks, on the real CLI (2.1.346) with a worker's real settings.** A
   result that names a settled thing carried the entry, the next one did not
   repeat it, and after an automatic compaction both entries written since

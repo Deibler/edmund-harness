@@ -141,10 +141,10 @@ describe("what a model answered", () => {
     const placed = placeBackfill(entries, notes, existing, "2026-03-10");
     expect(placed.live.map((e) => e.about)).toEqual(["harbour crane", "thai place on 5th"]);
     expect(placed.archive.map((e) => e.about)).toEqual(["oven supplier"]);
-    expect(placed.ungrounded.map((e) => e.note)).toEqual([
-      "Settled already.",
-      "Right name, wrong day.",
+    expect(placed.ungrounded.map((e) => e.note).sort()).toEqual([
       "Invented: no note says so.",
+      "Right name, wrong day.",
+      "Settled already.",
     ]);
     expect(placed.duplicate).toEqual([]);
     expect(groundedIn(entries[0]!, notes)).toBe(true);
@@ -182,6 +182,50 @@ describe("what a model answered", () => {
     );
     expect(placed.live.map((e) => e.note)).toEqual(["Decided against."]);
     expect(placed.duplicate.map((e) => e.note)).toEqual(["Raised."]);
+  });
+
+  test("two names for one thing settled the same day are one entry, under the better name", () => {
+    const notes = [
+      {
+        date: "2026-02-01",
+        section: "Shared History",
+        text: "Merged PR 12, the oven timer engine. Kitchen router panic was the cable; the kitchen router kernel panic is closed. Harbour lead 4 video and harbour lead 7 video were both the same prank.",
+      },
+      { date: "2026-02-02", section: "Shared History", text: "PR 12 again: follow-up merged." },
+    ];
+    const on = (about: string, date = "2026-02-01") => ({
+      status: "done" as const,
+      about,
+      note: about,
+      date,
+    });
+    const placed = placeBackfill(
+      [
+        on("PR 12 oven timer engine"),
+        on("PR 12"),
+        on("kitchen router cable panic"),
+        on("kitchen router kernel panic"),
+        on("harbour lead 4 video"),
+        on("harbour lead 7 video"),
+        on("PR 12 follow-up", "2026-02-02"),
+      ],
+      notes,
+      [],
+      "2026-02-10",
+    );
+    // The two-word name is kept of the first pair, one of the second pair,
+    // both numbered leads, and the next day's entry though it shares a name.
+    expect(placed.live.map((e) => e.about).sort()).toEqual([
+      "PR 12",
+      "PR 12 follow-up",
+      "harbour lead 4 video",
+      "harbour lead 7 video",
+      "kitchen router cable panic",
+    ]);
+    expect(placed.duplicate.map((e) => e.about).sort()).toEqual([
+      "PR 12 oven timer engine",
+      "kitchen router kernel panic",
+    ]);
   });
 
   test("the live file gets only what its section would keep: the newest, up to its count", () => {
