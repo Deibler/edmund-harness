@@ -453,19 +453,26 @@ describe("putting a worker under watch", () => {
     ) as {
       hooks: Record<string, unknown[]>;
     };
-    expect(Object.keys(merged.hooks).sort()).toEqual(["PostToolUse", "PreToolUse", "SessionStart"]);
+    expect(Object.keys(merged.hooks).sort()).toEqual([
+      "PostToolUse",
+      "PreCompact",
+      "PreToolUse",
+      "SessionStart",
+    ]);
     expect(mergeSettings({ a: 1 }, {})).toEqual({ a: 1 });
   });
 
   test("a worker started while a watch is running gets its hooks; with none running, only the compaction hook", () => {
     expect(readWatchAddress(dataDir)).toBeNull();
-    expect(Object.keys((workerSettings(dataDir, "s") as { hooks: object }).hooks)).toEqual([
+    expect(Object.keys((workerSettings(dataDir, "s") as { hooks: object }).hooks).sort()).toEqual([
+      "PreCompact",
       "SessionStart",
     ]);
     mkdirSync(join(dataDir, "run"), { recursive: true });
     writeFileSync(join(dataDir, "run", "watch.json"), '{"port":4455,"key":"k3y"}');
     expect(Object.keys((workerSettings(dataDir, "s") as { hooks: object }).hooks).sort()).toEqual([
       "PostToolUse",
+      "PreCompact",
       "PreToolUse",
       "SessionStart",
     ]);
@@ -487,7 +494,8 @@ describe("putting a worker under watch", () => {
     withdrawWatch(dataDir);
     expect(readWatchAddress(dataDir)).toBeNull();
     expect(lastWatchAddress(dataDir)).toEqual(first);
-    expect(Object.keys((workerSettings(dataDir, "s") as { hooks: object }).hooks)).toEqual([
+    expect(Object.keys((workerSettings(dataDir, "s") as { hooks: object }).hooks).sort()).toEqual([
+      "PreCompact",
       "SessionStart",
     ]);
 

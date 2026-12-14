@@ -32,9 +32,12 @@ of sections and the maintainer appends dated bullets to them, one line each,
 in the form `- **2026-09-03** — what was learned`. Duplicates within a
 section are dropped.
 
-The whole file is injected into every DM turn with that person as an
-`About <name>` block. Guests never get a person file, and group turns get the
-group file instead.
+The file is injected into every DM turn with that person as an `About
+<name>` block: whole when it fits the budget (12 KB, 8 KB for a group), and
+otherwise a copy cut to what matters most, which ends with where the rest
+is. Guests never get a person file, and group turns get the group file
+instead. What the copy keeps, and what is done so that a note is in front of
+the model when it is needed, is in [memory-in-view.md](memory-in-view.md).
 
 A correction replaces the line it corrects. The maintainer names existing
 lines a conversation shows are wrong, outdated or finished (`supersede`);
@@ -66,8 +69,11 @@ person file reached 105 observations, three of which circled the same rule
 without ever stating it. The consolidator (`src/persona/consolidate.ts`) runs
 when twelve or more new bullets have accumulated since it last ran, and asks a
 different question: what are the rules for this person, and which of them did
-recent evidence contradict. It rewrites the `Operating Principles` section
-wholesale, at most ten principles, each with the dates that support it.
+recent evidence contradict. The list holds at most ten principles, each with
+the dates that support it. Every rule in it has to be accounted for by the
+pass: kept word for word, revised, dropped as contradicted, or moved to
+`Standing Rules` when a rule that matters more takes its slot. A rule the
+pass does not mention is moved there too, so none is lost by omission.
 
 For groups the prompt separates how the room behaves from how the assistant
 should behave in it. A group's register is contagious, and the pass is written
@@ -154,7 +160,8 @@ person's messages to answer another person's question.
 
 | Tool | Effect |
 |---|---|
-| `remember_about_person` | Append a dated note to the current person file |
+| `remember_about_person` | Append a dated note to the current person file; the answer says whether the prompt shows it |
+| `settle` | Record what is closed in this conversation (decided, ruled out, told, done), kept in view and found by name |
 | `read_person_file`, `write_person_file` | Read or rewrite the current person file |
 | `remember_about_subject` | Write or extend a domain note |
 | `remember_about_self` | Append a dated bullet to `SOUL.md` |

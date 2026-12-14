@@ -79,13 +79,23 @@ export function contextTokens(usage: CompactUsage | undefined): number {
  * file, not the post the operator had actually published, so the next reply
  * rebuilt the post from the draft until the operator said "stop altering". Tune a
  * compaction prompt for recall first (Anthropic, "Effective context
- * engineering for AI agents"). The CLI's own auto-compactions take no
- * instructions, which is why the verbatim thread is also re-injected after
- * every compaction (SessionStart hook, see post-compact-thread.ts).
+ * engineering for AI agents").
+ *
+ * The CLI's own compactions get the same text through a `PreCompact` hook
+ * (scripts/pre-compact-instructions.ts). Until 2026-12-14 they got none, on
+ * the belief that they could take none. Whatever the summary keeps, the
+ * thread and the conversation's notes are added back after every compaction
+ * from their own records (post-compact-thread.ts, post-compact-notes.ts).
+ *
+ * The sentence about verdicts was added the same day: a summary that kept
+ * "looked into X" without "and it was a dead end, because" is how a lead
+ * ruled out at 01:56 was found again at 10:35 as new.
  */
 export const COMPACT_INSTRUCTIONS =
   "Keep, in the person's own words, every instruction, decision, correction, preference and " +
-  "constraint they gave, and the exact final text of anything sent, posted or approved. For each " +
+  "constraint they gave, and the exact final text of anything sent, posted or approved. Keep " +
+  "every verdict reached, each with its reason: what was ruled out, found wrong, turned down, " +
+  "already known or already told, so that none of it is found again as new. For each " +
   "open task keep its exact state, what is left to do, and the file paths and links it uses. " +
   "Drop raw tool output.";
 

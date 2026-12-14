@@ -28,6 +28,12 @@ import {
 } from "./consolidate.ts";
 import { readPersonFile, writePersonFile } from "./crud.ts";
 import { type GroupSection, appendGroupNote, readGroupFile, writeGroupFile } from "./groups.ts";
+import {
+  type SettledInput,
+  type SettledSubject,
+  parseSettledInputs,
+  settle,
+} from "./settled.ts";
 import { type PersonSection, appendPersonNote } from "./write-note.ts";
 
 /**
@@ -78,7 +84,7 @@ const DM_SECTION_RUBRIC = [
   "  • our-dynamic      — how this person talks to you, your posture with them. Add when a tone pattern is clear.",
   "  • what-ive-learned — recurring preferences, quirks, repeated topics. The most common bucket.",
   "  • shared-history   — dated events worth remembering (a milestone, a launch, a trip they went on). One bullet per event.",
-  "  • open-items       — promises, follow-ups, anything in flight. Add when made; remove via full_rewrite when resolved.",
+  "  • open-items       — promises, follow-ups, anything in flight. Add when made; when one is closed, supersede it and add a settled entry.",
 ].join("\n");
 
 const GROUP_SECTION_RUBRIC = [
@@ -101,6 +107,7 @@ Schema:
 {
   "notes": [{ "section": "<slug>", "note": "<short prose>" }, ...],
   "supersede": [{ "old": "<existing line, quoted exactly>", "section": "<slug>", "new": "<corrected note>" | null }, ...],
+  "settled": [{ "status": "decided" | "ruled-out" | "told" | "done", "about": "<short name>", "note": "<what was settled, and why>" }, ...],
   "deadlines": [{ "what": "<the commitment, short>", "due": "YYYY-MM-DD", "deliverable": "<what to have ready>" }, ...],
   "full_rewrite": null | "<full new markdown body>",
   "reason": "<one-line explanation, for the maintainer log>"
@@ -112,6 +119,32 @@ adding a note that contradicts it:
 - "old": the existing line's text, quoted exactly as it appears in the file
   (enough of it to match that one line; the date prefix may be left off).
 - "new": the corrected note for "section", or null to retire the line.
+Settled: what the exchange CLOSED goes in "settled", never in "notes". These
+are kept in front of the assistant so that it does not bring a closed thing
+back as if it were new.
+- decided: a choice made (what was chosen, and over what).
+- ruled-out: something looked into and found wrong, dead, already known or
+  not wanted, and why.
+- told: something the assistant pitched, suggested, sent or advised, and how
+  it was taken (accepted, turned down, corrected).
+- done: a task or promise finished, and where the result is.
+"about" is the short name the thing will be called by when it comes up again:
+two or three words where they will do, the thing itself as a message, a file
+or a search result would write it ("harbour crane", "thai place on 5th",
+"instant payout fee"). Never the task ("the research") and not the kind of
+thing it is ("harbour crane", not "harbour crane lead"). The entry is found
+by these words, so a word nobody will say again loses it. One thing per
+entry: three leads ruled out are three entries, each under its own name.
+"note" is one or two sentences, at most 280 characters, specific enough that
+the assistant will not redo it or offer it again.
+The test: would the assistant embarrass itself by raising this again as new?
+A correction of something it said, a suggestion turned down, a lead that went
+nowhere, a question already answered: yes. Small talk: no.
+Read the file's "Settled" section first. Do not repeat an entry that is there
+under the same name; give one again only when the verdict changed, and it
+replaces the old one. When the exchange closes an open-items line, retire
+that line in "supersede" ("new": null) and add the settled entry.
+
 Deadlines: list a dated commitment only when the exchange states the date
 outright, either the person's own deadline ("grant application due Nov 13",
 "rent renewal by the 1st") or something the assistant promised by a day ("I'll
@@ -128,7 +161,7 @@ fact on every later turn; one that contradicts its own correction lower down
 has already produced a résumé with the wrong dates.
 
 Conservatism is the default:
-- If the exchange added nothing durable, return {"notes": [], "supersede": [], "full_rewrite": null, "reason": "nothing new worth noting"}. That is the correct output most of the time.
+- If the exchange added nothing durable, return {"notes": [], "supersede": [], "settled": [], "full_rewrite": null, "reason": "nothing new worth noting"}. That is the correct output most of the time.
 - A note must be DURABLE — true after this conversation ends. "They love sourdough" is durable; "they're hungry right now" is not.
 - A note must be GROUNDED — visible in the recent exchange. Do not invent or infer from absence.
 - A note must be NEW — read the current file carefully. If the same fact (or a near-paraphrase) is already there, do not re-add. The append path is de-duped by exact text but you should also catch semantic dupes.
@@ -271,6 +304,11 @@ async function runDmMaintenance(args: {
       log.warn("maintainer", "append failed", { handle, err: (err as Error).message });
     }
   }
+  applied += applySettled(
+    { kind: "person", handle, displayName },
+    parsed.settled,
+    `dm:${shortHandle(handle)}`,
+  );
   // CONSOLIDATE BEFORE ARCHIVING. The order matters and was wrong: archiving
   // moves the oldest observations out, so running it first hands the
   // consolidator a view the archiver has already thinned — it would derive the
@@ -410,6 +448,11 @@ async function runGroupMaintenance(args: {
       log.warn("maintainer", "append failed", { chatGuid, err: (err as Error).message });
     }
   }
+  applied += applySettled(
+    { kind: "group", chatGuid, displayName },
+    parsed.settled,
+    `group:${shortGuid(chatGuid)}`,
+  );
   // Consolidate before archiving, same ordering and same reason as the DM
   // path: the archiver thins the file, so running it first would derive this
   // room's rules from a view with the room's history removed.
@@ -500,6 +543,7 @@ export function parseOutput(
 ): {
   notes: Array<{ section: string; note: string }>;
   supersede: Supersession[];
+  settled: SettledInput[];
   deadlines: Deadline[];
   fullRewrite: string | null;
   reason: string;
@@ -557,7 +601,38 @@ export function parseOutput(
     if (what.length < 4 || !/^\d{4}-\d{2}-\d{2}$/.test(due)) continue;
     deadlines.push({ what, due, deliverable });
   }
-  return { notes, supersede, deadlines, fullRewrite, reason };
+  const settled = parseSettledInputs(o.settled);
+  if (settled.dropped.length > 0) {
+    log.warn("maintainer", "dropped settled entries that would not read back", {
+      why: settled.dropped.slice(0, 5),
+    });
+  }
+  return { notes, supersede, settled: settled.entries, deadlines, fullRewrite, reason };
+}
+
+/**
+ * Write what the pass found closed. An entry the assistant already made
+ * under the same name and status stands as written; a changed verdict
+ * replaces it. Returns how many were written.
+ */
+export function applySettled(
+  subject: SettledSubject,
+  entries: SettledInput[],
+  label: string,
+  write: typeof settle = settle,
+): number {
+  let written = 0;
+  for (const entry of entries) {
+    try {
+      if (write(subject, entry, { keepSameStatus: true }).written) written++;
+    } catch (err) {
+      log.warn("maintainer", "settled entry not written", {
+        subject: label,
+        err: (err as Error).message,
+      });
+    }
+  }
+  return written;
 }
 
 /**

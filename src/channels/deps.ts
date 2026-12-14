@@ -109,6 +109,12 @@ export type Deps = {
     shownSinceMs?: number,
   ) => Promise<AutoRecallResult>;
   /**
+   * What this conversation has settled that an incoming message names, as
+   * the block for the turn's envelope, or null
+   * (`src/persona/settled-beside.ts`).
+   */
+  settledNamed?: (sessionKey: SessionKey, text: string) => string | null;
+  /**
    * Which skills an incoming message is a job for, if any
    * (`makeSkillSuggester`). Always resolves, within its own deadline, and to
    * an empty list when it is off, late or has nothing to say.

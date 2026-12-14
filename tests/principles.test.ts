@@ -102,7 +102,11 @@ describe("consolidation output", () => {
     expect(parseConsolidation("not json")).toBeNull();
     // The prompt allows "none". It is recorded (consolidatePerson keeps the
     // standing rules and stamps), or the pass reruns on every maintainer run.
-    expect(parseConsolidation('{"principles":[]}')).toEqual({ principles: [], revised: "" });
+    expect(parseConsolidation('{"principles":[]}')).toEqual({
+      principles: [],
+      retired: [],
+      revised: "",
+    });
     // A list whose every entry is malformed is still garbage.
     expect(parseConsolidation('{"principles":[{"rule":"x"}]}')).toBeNull();
   });
@@ -114,6 +118,9 @@ describe("consolidation output", () => {
     expect(CONSOLIDATION_PROMPT).toMatch(/not followed/i);
     // And it must demand revision, or it becomes a second append-only log.
     expect(CONSOLIDATION_PROMPT).toMatch(/CONTRADICTS/);
-    expect(CONSOLIDATION_PROMPT).toMatch(/Do not simply re-emit/i);
+    expect(CONSOLIDATION_PROMPT).toMatch(/Do not wave through a rule the record contradicts/i);
+    // Without rewording what did not change: a list rewritten whole each pass
+    // lost three rules in two weeks that nothing had contradicted.
+    expect(CONSOLIDATION_PROMPT).toMatch(/do not reword one it\s+does not/i);
   });
 });

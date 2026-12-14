@@ -1229,6 +1229,18 @@ async function handleBatchInner(
       autoRecallSenderLines = recallResult.senderInChatLines;
     if (recallResult.recentLines.length > 0) autoRecallLines = recallResult.recentLines;
     if (recallResult.deepLines.length > 0) autoRecallDeepLines = recallResult.deepLines;
+    // By name, where recall is by likeness. Only on a message that just came
+    // in (the same condition as recall), and never for a guest.
+    const settledNote = autoRecallFn
+      ? settledNamedIn(
+          deps,
+          key,
+          cleaned
+            .map((m) => m.text)
+            .filter(Boolean)
+            .join(" "),
+        )
+      : undefined;
     // Only on the first model iteration: a tool-using turn loops through here
     // several times, and re-suggesting the same skill on each pass would read
     // as nagging to a model that has already decided against it.
@@ -1297,6 +1309,7 @@ async function handleBatchInner(
       autoRecallDeepLines,
       autoRecallTimeLines,
       autoRecallTimeLabel: recallResult.timeScopeLabel ?? undefined,
+      settledNote,
       skillSuggestions,
     });
     // Offer at most one capability per turn, and only on the first model
@@ -1756,5 +1769,22 @@ function scheduleInboundRetry(
     );
   } catch (err) {
     console.error(`[claude] failed to schedule inbound retry: ${String(err).slice(0, 200)}`);
+  }
+}
+
+/** `deps.settledNamed`, which must never cost a turn. */
+export function settledNamedIn(
+  deps: Pick<Deps, "settledNamed">,
+  key: SessionKey,
+  text: string,
+): string | undefined {
+  if (!deps.settledNamed || !text.trim()) return undefined;
+  try {
+    return deps.settledNamed(key, text) ?? undefined;
+  } catch (err) {
+    log.warn("settled", "the settled check of an incoming message failed", {
+      err: (err as Error).message.slice(0, 200),
+    });
+    return undefined;
   }
 }

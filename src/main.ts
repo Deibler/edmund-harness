@@ -86,9 +86,11 @@ import type { InboundMessage } from "./imessage/types.ts";
 import { startWatcher } from "./imessage/watcher.ts";
 import * as intSettings from "./integrations/settings.ts";
 import { backendForModel } from "./model/backend.ts";
+import { subjectPathForSession } from "./persona/after-compaction.ts";
 import { sweepAllArchives } from "./persona/archive.ts";
 import { PersonMaintainer } from "./persona/maintainer-observer.ts";
 import { reapSandboxCaches } from "./persona/sandbox-reaper.ts";
+import { SettledBeside } from "./persona/settled-beside.ts";
 import { fireJob } from "./scheduler/fire.ts";
 import { replayCutOffFires } from "./scheduler/replay.ts";
 import { Scheduler } from "./scheduler/scheduler.ts";
@@ -537,6 +539,11 @@ async function main() {
   const activeSessions = new Set<SessionKey>();
   const turnControllers = new Map<SessionKey, AbortController>();
 
+  const settledBeside = new SettledBeside({
+    pathFor: subjectPathForSession,
+    lastCompactAtMs: (sessionKey) => state.getLastCompactAtMs(sessionKey as SessionKey),
+  });
+
   // The security watch (src/watch/): started before any worker can be, so
   // that the first one already reports its tool calls to it.
   const watchRuntime = startWatch({
@@ -555,6 +562,18 @@ async function main() {
     chatGuidsOf: (sessionKey) => chatGuidsForSession(sessionKey, chatDb, contacts),
     configPath: resolve("./config.toml"),
     logsDir: resolve(config.paths.logs_dir),
+    // What this conversation has settled, beside the result that names it.
+    annotate: (sessionKey, call, response) => {
+      const shown = settledBeside.note(sessionKey, call.tool, call.input, response);
+      if (!shown) return null;
+      log.info("settled", "settled shown", {
+        session: sessionKey,
+        tool: call.tool,
+        entries: shown.entries.map((e) => `${e.date} [${e.status}] ${e.about}`),
+        archived: shown.entries.filter((e) => e.archived).length,
+      });
+      return shown.note;
+    },
   });
 
   const recall = wireRecall({ config, state, chatDb, contacts });
@@ -745,6 +764,17 @@ async function main() {
     personMaintainer,
     ideationObserver,
     autoRecall: recall.autoRecallClosure,
+    settledNamed: (sessionKey, text) => {
+      const shown = settledBeside.forMessage(sessionKey, text);
+      if (!shown) return null;
+      log.info("settled", "settled shown", {
+        session: sessionKey,
+        tool: "(incoming message)",
+        entries: shown.entries.map((e) => `${e.date} [${e.status}] ${e.about}`),
+        archived: shown.entries.filter((e) => e.archived).length,
+      });
+      return shown.note;
+    },
     suggestSkills: makeSkillSuggester({
       config,
       dataDir: config.paths.data_dir,

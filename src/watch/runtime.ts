@@ -41,7 +41,7 @@ import {
 } from "./incidents.ts";
 import { askJudge } from "./judge.ts";
 import { type LockdownDeps, lockdownOff, lockdownOn, runShell } from "./lockdown.ts";
-import { type WatchServer, serveWatch } from "./server.ts";
+import { type Annotate, type WatchServer, serveWatch } from "./server.ts";
 import { Watch } from "./service.ts";
 
 export type WatchRuntimeDeps = {
@@ -59,6 +59,8 @@ export type WatchRuntimeDeps = {
   configPath: string;
   /** Where the servers' request logs are. */
   logsDir: string;
+  /** A line to put beside a tool's result (see `Annotate` in server.ts). */
+  annotate?: Annotate;
 };
 
 export type WatchRuntime = {
@@ -338,97 +340,105 @@ export function startWatch(deps: WatchRuntimeDeps): WatchRuntime {
     record: (incident) => watch.record(incident),
   });
   inbound.start();
-  const server = serveWatch(watch, dataDir, async (action, body) => {
-    switch (action) {
-      case "status": {
-        const state = readWatchState(dataDir);
-        return {
-          ok: true,
-          mode,
-          counts: watch.counts,
-          inbound: {
-            ...inbound.counts,
-            tracked: inbound.inbound.size(),
-            blocked_now: Object.keys(currentBlocks()).length,
-          },
-          slowest_ms: Math.round(server.slowest()),
-          lockdown: state.lockdown,
-          paused: state.paused,
-          allowed: Object.keys(state.allowed).length,
-          open: watch.incidents
-            .open()
-            .map((i) => ({ id: i.id, at: i.at, kind: i.kind, what: i.what })),
-        };
+  const server = serveWatch(
+    watch,
+    dataDir,
+    async (action, body) => {
+      switch (action) {
+        case "status": {
+          const state = readWatchState(dataDir);
+          return {
+            ok: true,
+            mode,
+            counts: watch.counts,
+            inbound: {
+              ...inbound.counts,
+              tracked: inbound.inbound.size(),
+              blocked_now: Object.keys(currentBlocks()).length,
+            },
+            slowest_ms: Math.round(server.slowest()),
+            lockdown: state.lockdown,
+            paused: state.paused,
+            allowed: Object.keys(state.allowed).length,
+            open: watch.incidents
+              .open()
+              .map((i) => ({ id: i.id, at: i.at, kind: i.kind, what: i.what })),
+          };
+        }
+        case "lockdown":
+          return {
+            ok: true,
+            ...(await lockdownOn(lockdown, String(body.by ?? "the command line"))),
+          };
+        case "lockdown-off":
+          return {
+            ok: true,
+            ...(await lockdownOff(lockdown, String(body.by ?? "the command line"))),
+          };
+        case "resume": {
+          const session = String(body.session ?? "");
+          const state = readWatchState(dataDir);
+          const targets = session ? [session] : Object.keys(state.paused);
+          updateWatchState(dataDir, (s) => {
+            for (const t of targets) delete s.paused[t];
+          });
+          return { ok: true, resumed: targets };
+        }
+        case "answer": {
+          const incident = watch.incidents
+            .all()
+            .find((i) => i.id === String(body.id ?? "").toUpperCase());
+          if (!incident) return { ok: false, error: "no such incident" };
+          return { ok: true, did: await watch.resolve(incident, body.word !== "undo", reverse) };
+        }
+        case "reload":
+          watch.reloadSecrets();
+          return { ok: true };
+        case "long-share": {
+          // The publish gate refused a share that asked to stay up past the
+          // limit. Only the operator can allow that, so they are asked once.
+          const folder = String(body.folder ?? "");
+          const minutes = Number(body.minutes ?? 0);
+          const pattern = longSharePattern(folder);
+          const open = watch.incidents.open().find((i) => i.pattern === pattern);
+          if (open) return { ok: true, id: open.id };
+          const asked: Incident = {
+            id: newIncidentId(),
+            at: Date.now(),
+            where: `the publish gate, for ${folder.split("/").slice(-2).join("/")}`,
+            kind: "long-share",
+            tier: "serious",
+            what:
+              minutes > 0
+                ? `a share asks to stay up ${Math.round(minutes / 1440)} days, and shares expire within ${config.watch.max_share_days}`
+                : `a share asks never to expire, and shares expire within ${config.watch.max_share_days} days`,
+            verdict: "rule",
+            judged: "",
+            pattern,
+            // The gate refuses the share only when the watch enforces.
+            did: mode === "enforce" ? ["did not start it"] : [],
+            undo: [],
+            status: "open",
+          };
+          await watch.record(asked);
+          return { ok: true, id: asked.id };
+        }
+        case "let-through": {
+          // The publish gate found something and, with the watch only
+          // observing, published anyway (scripts/publish-gate.ts).
+          const where = String(body.where ?? "");
+          const what = String(body.what ?? "");
+          if (!where || !what) return { ok: false, error: "let-through needs where and what" };
+          return { ok: true, id: (await watch.letThrough(where, what)).id };
+        }
+        case "drill":
+          return { ok: true, mode, results: await drill(String(body.by ?? "the command line")) };
+        default:
+          return { ok: false, error: `unknown action ${action}` };
       }
-      case "lockdown":
-        return { ok: true, ...(await lockdownOn(lockdown, String(body.by ?? "the command line"))) };
-      case "lockdown-off":
-        return {
-          ok: true,
-          ...(await lockdownOff(lockdown, String(body.by ?? "the command line"))),
-        };
-      case "resume": {
-        const session = String(body.session ?? "");
-        const state = readWatchState(dataDir);
-        const targets = session ? [session] : Object.keys(state.paused);
-        updateWatchState(dataDir, (s) => {
-          for (const t of targets) delete s.paused[t];
-        });
-        return { ok: true, resumed: targets };
-      }
-      case "answer": {
-        const incident = watch.incidents
-          .all()
-          .find((i) => i.id === String(body.id ?? "").toUpperCase());
-        if (!incident) return { ok: false, error: "no such incident" };
-        return { ok: true, did: await watch.resolve(incident, body.word !== "undo", reverse) };
-      }
-      case "reload":
-        watch.reloadSecrets();
-        return { ok: true };
-      case "long-share": {
-        // The publish gate refused a share that asked to stay up past the
-        // limit. Only the operator can allow that, so they are asked once.
-        const folder = String(body.folder ?? "");
-        const minutes = Number(body.minutes ?? 0);
-        const pattern = longSharePattern(folder);
-        const open = watch.incidents.open().find((i) => i.pattern === pattern);
-        if (open) return { ok: true, id: open.id };
-        const asked: Incident = {
-          id: newIncidentId(),
-          at: Date.now(),
-          where: `the publish gate, for ${folder.split("/").slice(-2).join("/")}`,
-          kind: "long-share",
-          tier: "serious",
-          what:
-            minutes > 0
-              ? `a share asks to stay up ${Math.round(minutes / 1440)} days, and shares expire within ${config.watch.max_share_days}`
-              : `a share asks never to expire, and shares expire within ${config.watch.max_share_days} days`,
-          verdict: "rule",
-          judged: "",
-          pattern,
-          // The gate refuses the share only when the watch enforces.
-          did: mode === "enforce" ? ["did not start it"] : [],
-          undo: [],
-          status: "open",
-        };
-        await watch.record(asked);
-        return { ok: true, id: asked.id };
-      }
-      case "let-through": {
-        // The publish gate found something and, with the watch only
-        // observing, published anyway (scripts/publish-gate.ts).
-        const where = String(body.where ?? "");
-        const what = String(body.what ?? "");
-        if (!where || !what) return { ok: false, error: "let-through needs where and what" };
-        return { ok: true, id: (await watch.letThrough(where, what)).id };
-      }
-      case "drill":
-        return { ok: true, mode, results: await drill(String(body.by ?? "the command line")) };
-      default:
-        return { ok: false, error: `unknown action ${action}` };
-    }
-  });
+    },
+    deps.annotate,
+  );
   log.info("watch", "listening for worker tool calls", { port: server.address.port });
 
   let sampleExposure: () => Promise<void> = async () => {};

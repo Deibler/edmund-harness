@@ -117,6 +117,24 @@ export function subjectForTurn(opts: {
   };
 }
 
+/**
+ * The lines added to the file since the conversation's prompt was written,
+ * whether or not an envelope has shown them, oldest first. Each was shown
+ * once, in a turn's envelope, and a compaction takes that turn away: until
+ * 2026-12-14 a note written during a long working session was in view for
+ * one turn and then only in whatever the summary kept of it. Null when the
+ * conversation has no kept text yet.
+ */
+export function addedSincePrompt(
+  snapshotPath: string,
+  liveBody: string,
+): { text: string; section: string }[] | null {
+  const snap = readSnapshot(snapshotPath);
+  if (!snap) return null;
+  const known = new Set(snap.fileLines);
+  return contentLines(liveBody).filter((l) => !known.has(hashOf(l.text)));
+}
+
 /** Where a conversation's kept text lives. */
 export function snapshotPathFor(dataDir: string, sessionKey: string): string {
   const safe = sessionKey.replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 80);

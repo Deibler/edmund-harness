@@ -49,8 +49,20 @@ export const NOTE_BYTES = 140;
  * than growing it, and expiry is what keeps the tail bounded.
  */
 export const OPEN_ITEM_DAYS = 14;
+/**
+ * Settled entries (settled.ts) are verdicts, and a verdict outlives the task
+ * it closed: the lead ruled out this week is the one found again next month.
+ * So they stay live three times as long as an open item. One that ages out
+ * is still matched by name from the archive; it only leaves the prompt.
+ */
+export const SETTLED_DAYS = 45;
+/** And no more than this many are held live against the size gate. */
+export const SETTLED_KEEP_RECENT = 30;
 /** Sections protected by age instead of by bytes. */
-const AGE_PROTECTED_SECTIONS = new Map([["Open Items", OPEN_ITEM_DAYS]]);
+const AGE_PROTECTED_SECTIONS = new Map([
+  ["Open Items", OPEN_ITEM_DAYS],
+  ["Settled", SETTLED_DAYS],
+]);
 /** However long they are, a section's newest few bullets stay live. */
 export const MIN_RECENT_BULLETS = 3;
 /** Per-section overrides of the recency floor. Open Items reads as history
@@ -60,6 +72,7 @@ export const SECTION_KEEP_RECENT = new Map<string, number>([
   // Open Items reads as history but each bullet may still be a live
   // commitment, and nothing ever closes one — it keeps a much deeper tail.
   ["Open Items", 40],
+  ["Settled", SETTLED_KEEP_RECENT],
   // Our Dynamic keeps a short tail: the durable half is already a principle
   // by the time this section becomes archivable, and what is left is the
   // recent texture that has not been distilled yet.
@@ -75,6 +88,7 @@ const PERSON_ARCHIVABLE_SECTIONS = new Set([
   "What I've Learned",
   "Shared History",
   "Open Items",
+  "Settled",
 ]);
 
 /**
@@ -107,7 +121,12 @@ export function personArchivableSections(body: string): Set<string> {
  *  nothing closes an item, and it was the largest section of the biggest
  *  group files (87 bullets, 46% of one; 55% of another) while exempt from
  *  the gate. Who's In It and Recurring Topics stay live. */
-const GROUP_ARCHIVABLE_SECTIONS = new Set(["Group Dynamic", "Shared History", "Open Items"]);
+const GROUP_ARCHIVABLE_SECTIONS = new Set([
+  "Group Dynamic",
+  "Shared History",
+  "Open Items",
+  "Settled",
+]);
 
 /** SOUL.md's evolving-character subsections: Edmund's notes about HIMSELF,
  *  appended by `appendSelfNote` and pruned by nothing. The same unbounded
@@ -423,6 +442,20 @@ export function archiveSupersededLines(livePath: string, oldBody: string, lines:
     bySection.set(section, list);
   }
   return appendToArchive(livePath, oldBody, bySection, "superseded by a later conversation");
+}
+
+/**
+ * Move lines the caller has taken out of a section into the file's archive,
+ * as archived (they still hold; they left for room). Returns how many were new.
+ */
+export function archiveSectionLines(
+  livePath: string,
+  liveBody: string,
+  section: string,
+  lines: string[],
+): number {
+  if (lines.length === 0) return 0;
+  return appendToArchive(livePath, liveBody, new Map([[section, lines]]), "archived");
 }
 
 export function archiveRewriteDrops(livePath: string, oldBody: string, newBody: string): number {

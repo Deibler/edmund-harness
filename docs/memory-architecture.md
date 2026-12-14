@@ -4,7 +4,7 @@
 edit them. This page is the design, why each layer exists, and what was
 measured before it did.
 
-## Five layers, distinguished by what they cost
+## The layers, distinguished by what they cost
 
 The question that organises everything here is not "what should be remembered"
 but "what is worth having in the prompt on every turn." Those are different
@@ -16,6 +16,8 @@ expensive and stop working at the same time.
 | `SOUL.md` | Global | Every turn of every conversation | The model, through `remember_about_self` |
 | Person file | One conversation | Every turn of that conversation | The maintainer, automatically |
 | Operating principles | One conversation | Every turn of that conversation | The consolidator, automatically |
+| Settled entries | One conversation | Every turn, in their own allowance; again wherever one is named | The model, through `settle`; the maintainer as a backstop |
+| Standing rules | One conversation | That conversation's turns, as room allows | The consolidator, when a rule is displaced |
 | Domain notes | Global | Only when recall surfaces one | The model, through `remember_about_subject` |
 | Archives | None | Only when recall surfaces one | The archiver, automatically |
 
@@ -228,6 +230,7 @@ one place where a model can spend it.
 | `src/persona/maintainer.ts` | The append pass and its prompt |
 | `src/persona/consolidate.ts` | Both consolidation prompts, DM and group |
 | `src/persona/principles.ts` | The principles section, its cap and its render |
+| `src/persona/settled.ts`, `standing.ts` | What is closed, and rules that left the list for room ([memory-in-view.md](memory-in-view.md)) |
 | `src/persona/archive.ts` | The size gate, section rules, recency floors |
 | `src/persona/domains.ts` | Subject notes |
 | `src/persona/self-memory.ts` | `SOUL.md` writes and the 500 character cap |

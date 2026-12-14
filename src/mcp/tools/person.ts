@@ -1,9 +1,31 @@
+import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { z } from "zod";
+import { subjectBudgetBytes } from "../../model/context.ts";
 import { groupFilePath, readOptional } from "../../model/persona.ts";
 import { readPersonFile, writePersonFile } from "../../persona/crud.ts";
+import { lineInView, noteReceipt } from "../../persona/in-view.ts";
+import { daysNamed, isTopic, readForBackfill } from "../../persona/settled-backfill.ts";
+import {
+  ABOUT_MAX_CHARS,
+  SETTLED_NOTE_MAX_CHARS,
+  SETTLED_STATUSES,
+  type SettledStatus,
+  type SettledSubject,
+  settle,
+  settleInFile,
+  settledProblem,
+  subjectFilePath,
+} from "../../persona/settled.ts";
 import { type PersonSection, appendPersonNote } from "../../persona/write-note.ts";
-import { chatIdFromKey, isGroupSession, normalizeHandle } from "../../sessions/key.ts";
+import {
+  chatIdFromKey,
+  isDmSession,
+  isGrokSession,
+  isGroupSession,
+  isSubagentSession,
+  normalizeHandle,
+} from "../../sessions/key.ts";
 import { LearnedNames, vetLearnedName } from "../../sessions/learned-names.ts";
 import type { ToolContext } from "../context.ts";
 import type { ToolDef } from "./types.ts";
@@ -38,6 +60,36 @@ const NoteInput = z.object({
       ].join("\n"),
     ),
   note: z.string().min(1).describe("Short prose line to append."),
+});
+
+const STATUS_SLUGS = Object.keys(SETTLED_STATUSES) as [SettledStatus, ...SettledStatus[]];
+
+const SettleInput = z.object({
+  status: z
+    .enum(STATUS_SLUGS)
+    .describe(
+      [
+        "What kind of closed it is; one of these four exactly.",
+        "  • decided    — a choice made, by them or with them: what was chosen, and over what",
+        "  • ruled-out  — looked into and found wrong, dead, already known or not wanted, and why",
+        "  • told       — something you said, pitched, sent or advised, and how it was taken",
+        "  • done       — a task or promise finished, and where the result is",
+      ].join("\n"),
+    ),
+  about: z
+    .string()
+    .min(2)
+    .max(ABOUT_MAX_CHARS)
+    .describe(
+      "The short name the thing goes by, in the words it will turn up under again: 'harbour crane', 'thai place on 5th', 'instant payout fee'. This is what the entry is found by: two or three words, the thing's own name as a file, a search result or the person would write it. Leave out the task and the kind of thing it is ('harbour crane', not 'harbour crane lead' or 'crane research').",
+    ),
+  note: z
+    .string()
+    .min(1)
+    .max(SETTLED_NOTE_MAX_CHARS)
+    .describe(
+      "One or two sentences: what was settled and the reason, specific enough to stop you redoing it. The date is added automatically.",
+    ),
 });
 
 const ReadInput = z.object({
@@ -106,7 +158,9 @@ export function personTools(ctx: ToolContext): ToolDef[] {
       description: [
         "Quick append: drop a dated note into one of the standard sections. Use this for small additions; for restructuring, rewriting, or deleting content, use `write_person_file` instead.",
         "",
-        "⚠️ CROSS-CHAT: notes here are injected into every future conversation involving this person (DMs with them, groups they're in, conversations where others mention them). See `remember_about_person` safety rules in AGENTS.md.",
+        "A person's file is in the prompt of your direct chat with them, as a copy cut to fit when the file is long; the answer says whether this note is in that copy. For something closed (decided, ruled out, already told, done) use `settle`, which is kept in view.",
+        "",
+        "⚠️ CROSS-CHAT: a person's file is read in every later conversation with them and is searchable from others. See `remember_about_person` safety rules in AGENTS.md.",
       ].join("\n"),
       inputSchema: NoteInput,
       repair: repairPersonNote,
@@ -120,9 +174,17 @@ export function personTools(ctx: ToolContext): ToolDef[] {
           section: args.section,
           note: args.note,
         });
-        return textResult(`appended to ${path} (${args.section})`);
+        const receipt = noteReceipt({
+          own: !isGroupSession(ctx.sessionKey) && sameHandle(handle, deriveDmHandle(ctx)),
+          body: readOptional(path) ?? "",
+          note: args.note,
+          budgetBytes: subjectBudgetBytes(false, ctx.config),
+        });
+        return textResult(`appended to ${path} (${args.section}). ${receipt}`.trim());
       },
     },
+    // Not for a sub-agent: it has no conversation of its own to settle into.
+    ...(isSubagentSession(ctx.sessionKey ?? "") ? [] : [settleTool(ctx)]),
     {
       name: "name_person",
       description: [
@@ -204,6 +266,81 @@ export function personTools(ctx: ToolContext): ToolDef[] {
       },
     },
   ];
+}
+
+/**
+ * What is closed in this conversation, written where it stays in view
+ * (`src/persona/settled.ts`). It takes parts, not a sentence, so that the
+ * line has a name to be found by.
+ */
+function settleTool(ctx: ToolContext): ToolDef<typeof SettleInput> {
+  return {
+    name: "settle",
+    description: [
+      "Record something that is now closed in this conversation, so you do not bring it back as new: a decision, a thing ruled out, something you already told or pitched them, a task finished. One line in this conversation's own file (the person's in a direct chat, the group's in a group).",
+      "",
+      "Settled entries are kept in your prompt ahead of everything but the operating principles, are put back in front of you after a compaction, and are shown beside a tool result or a message of yours that names one. Settle a thing the moment it closes: a correction from them, a lead that went nowhere, a suggestion they turned down, advice you had to take back. Settling the same `about` again replaces the earlier entry, which is how a verdict changes.",
+      "",
+      "Not for what is still open (`remember_about_person` open-items) or for facts about the person (the other sections).",
+    ].join("\n"),
+    inputSchema: SettleInput,
+    handler: (args) => {
+      const problem = settledProblem(args.about, args.note);
+      if (problem) return errorResult(`not saved: ${problem}`);
+      const subject = settledSubjectFor(ctx);
+      if (!subject) return errorResult("this session has no file of its own to settle into");
+      const dir = (ctx as { notesDir?: string }).notesDir;
+      const result = dir
+        ? settleInFile(join(dir, basename(subjectFilePath(subject))), args)
+        : settle(subject, args);
+      const where = subject.kind === "group" ? "this group's file" : "their file";
+      if (!result.written) {
+        return textResult(`already settled, word for word (${result.entry.date}), in ${where}.`);
+      }
+      const view = lineInView(
+        readFileSync(result.path, "utf8"),
+        result.entry.line,
+        subjectBudgetBytes(subject.kind === "group", ctx.config),
+      );
+      const replaced = result.replaced
+        ? ` It replaces the entry of ${result.replaced.date} ([${SETTLED_STATUSES[result.replaced.status]}] ${result.replaced.note}).`
+        : "";
+      const seen = view.shown
+        ? "It is in view from the next turn, and is shown again wherever these words come up."
+        : `It is saved, but the settled list is past its room in the prompt (${view.sectionShown} of ${view.sectionTotal} shown): it will still be shown wherever these words come up.`;
+      // A name the notes use week in, week out is a topic: say so, and let
+      // the model decide whether it meant one thing.
+      const { notes } = readForBackfill(result.path);
+      const days = isTopic(args.about, notes) ? daysNamed(args.about, notes) : 0;
+      const wide =
+        days > 0
+          ? ` That name is a wide one: your notes here use those words on ${days} different days, so this will turn up beside a lot of ordinary work. If you meant one thing, settle it again under that thing's own name.`
+          : "";
+      return textResult(
+        `settled in ${where}: [${SETTLED_STATUSES[args.status]}] ${args.about.trim()}.${replaced} ${seen}${wide}`,
+      );
+    },
+  };
+}
+
+/**
+ * The file a session's settled entries go in; null for a session with none.
+ * A test's context may name another folder (`notesDir`) for the file itself.
+ */
+function settledSubjectFor(ctx: ToolContext): SettledSubject | null {
+  const key = ctx.sessionKey;
+  if (isSubagentSession(key)) return null;
+  const id = chatIdFromKey(key);
+  if (!id) return null;
+  if (isGroupSession(key)) return { kind: "group", chatGuid: id, displayName: null };
+  // Only a key whose chat id is a person's handle: any other kind of session
+  // comes back from chatIdFromKey whole, and is nobody's file.
+  if (!isDmSession(key) && !key.startsWith("sms:dm:") && !isGrokSession(key)) return null;
+  return { kind: "person", handle: id, displayName: ctx.contacts.displayName(id) };
+}
+
+function sameHandle(a: string, b: string | null): boolean {
+  return b !== null && normalizeHandle(a) === normalizeHandle(b);
 }
 
 /** Where the session's group file is; a test's context may name another folder. */

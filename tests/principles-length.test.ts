@@ -115,7 +115,7 @@ describe("both prompts ask for one rule per principle", () => {
     for (const p of [CONSOLIDATION_PROMPT, GROUP_CONSOLIDATION_PROMPT]) {
       expect(p).toContain("ONE RULE PER PRINCIPLE");
       expect(p).toContain(`at most ${MAX_RULE_CHARS} characters`);
-      expect(p).toContain("retire the weakest");
+      expect(p).toContain("move the weakest out");
     }
   });
 });
