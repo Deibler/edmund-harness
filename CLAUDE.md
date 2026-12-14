@@ -721,11 +721,73 @@ its cache was written with (`src/model/subject-freeze.ts`, snapshots in
 turn's envelope; a line removed that is not in the archive (a correction)
 refreshes at once; idle past 55 minutes, a snapshot over 6 hours old or a
 persona edit refreshes only at a cold start. The file is also cut to 12 KB in
-a DM and 8 KB in a group, ending with where the whole of it is
-(`src/model/subject.ts`), and `tests/prompt-budget.test.ts` holds the whole
-prompt to a ceiling. So a change to a person file does not reach the prompt
-when it is saved, and a test that reads the prompt has to say which state it
-expects.
+a DM and 8 KB in a group (settled entries have a quarter as much again of
+their own), ending with where the whole of it is (`src/model/subject.ts`),
+and `tests/prompt-budget.test.ts` holds the whole prompt to a ceiling. So a
+change to a person file does not reach the prompt when it is saved, and a
+test that reads the prompt has to say which state it expects.
+
+## A note that was saved is not a note in view
+Measured 2026-12-14, after one conversation was told the same ruled-out
+lead three times in five days. Every verdict had been written down within
+hours. What failed was getting it back in front of the model
+(`docs/memory-in-view.md` has the numbers): the prompt's copy of the eight
+long person files showed 19 of 158 entries of "What I've Learned"; a note
+written while a worker is warm is shown once, in one envelope, and a
+compaction takes that turn away (58 compactions in that conversation's
+week); 83 of 129 compactions in a week were the CLI's own and carried no
+instructions; and three of one file's ten rules vanished in two weeks with
+nothing contradicting them, because the consolidator's answer replaced the
+list.
+
+What holds it now: `## Settled` entries with a name (`settle`,
+`src/persona/settled.ts`), kept in the prompt in their own allowance, added
+to the envelope when a message names one, added beside a tool result that
+names one (the watch's `PostToolUse` hook), and added back after every
+compaction; rules that leave the list go to `## Standing Rules` unless the
+pass says they were contradicted; and `remember_about_person` says whether
+its note is in view.
+
+Eight things that are easy to get wrong:
+
+- **The CLI's own compactions do take instructions.** A comment said they
+  could not, and for two months only the harness's `/compact` carried any.
+  A `PreCompact` hook's output is added to the summariser's instructions
+  (measured on CLI 2.1.346). It is registered under the `auto` matcher only:
+  a manual compaction already carries the same text in the command.
+- **Each hook has its own 10,000 characters.** Two `SessionStart` hooks
+  under `compact` both reached the model after an automatic compaction. The
+  notes go in a second hook so they never compete with the thread.
+- **Match names, not likeness.** Against everything said, 22 to 32% of one
+  conversation's replies a week sit within 0.85 cosine of an older one,
+  nearly all routine. An entry is matched on its name's words against that
+  conversation's own list, and shown once until a compaction.
+- **The name is everything, and a model names things long.** Entries made
+  from old notes had four or five words in 214 of 369 names, the last often
+  the kind of thing ("… video", "… lead"), which no later mention has. So a
+  long name matches on all but one word, the prompts ask for two or three
+  words and one thing per entry, and a short name the notes use on five or
+  more days is called a topic. Replay (`matchSettled` over kept transcripts)
+  before changing any of that.
+- **A single character can be the whole difference between two names.**
+  The first matcher dropped one-character words, and "lead 1" to "lead 9"
+  became one entry that replaced itself.
+- **Thin messages are not why recall comes back empty.** Of one
+  conversation's 72 turns with nothing recalled, 58 were messages of seven
+  or more words. Do not widen recall's query on that theory.
+- **A section taken last is a section not taken.** The prompt's copy took
+  open items before everything else and they are the largest section of a
+  busy file. Sections now take turns. This is the size-gate shape from
+  Part 4 B again, in the reader instead of the archiver.
+- **A list replaced whole loses what the answer forgot.** The consolidator
+  has to account for every rule by number, and one it leaves out is moved
+  to the standing rules, not dropped (`reconcile`).
+
+The line beside a tool result rides the watch's hook, so with
+`[watch] mode = "off"` it is not added. Nothing sees the final text of a
+reply before it is sent. `bun scripts/memory-readout.ts` prints the
+measures above; `bun scripts/settled-backfill.ts` gives older notes names
+(it changes nothing without `--write`).
 
 ## A job can run in a session of its own
 `schedule_reminder` takes `context: "fresh"` (default `"conversation"`). A
@@ -794,12 +856,14 @@ sound and 26 of them were in the wrong folder.
 conversation.** A token in SOUL costs roughly fifty times a token in one person
 file. That asymmetry is the single most important budgeting fact in the repo.
 
-**Memory layers (as of 2026-08-28):**
+**Memory layers (as of 2026-12-14):**
 | layer | scope | in prompt? | written by |
 |---|---|---|---|
 | SOUL.md | global | every turn | `remember_about_self` |
 | person file | one chat | that chat's turns | maintainer (auto) |
 | operating principles | one chat | that chat's turns | consolidator (auto) |
+| settled entries | one chat | that chat's turns, own allowance | `settle`, maintainer (auto) |
+| standing rules | one chat | that chat's turns, as room allows | consolidator (auto) |
 | domain notes | global | via recall only | `remember_about_subject` |
 | archives | none | via recall only | archiver (auto) |
 

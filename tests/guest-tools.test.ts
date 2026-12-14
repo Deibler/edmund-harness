@@ -57,6 +57,7 @@ const MUST_BE_ABSENT = [
   "read_person_file",
   "write_person_file",
   "remember_about_person",
+  "settle",
   "remember_about_self",
   "update_self_memory",
   "memory_search",

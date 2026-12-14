@@ -30,30 +30,47 @@ const ALWAYS_STRIPPED = new Set(["ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS
  */
 export const ISOLATED_SETTINGS_ARGS: readonly string[] = isolatedSettingsArgs();
 
-/** The hook Claude Code runs after a compaction, by absolute path. */
+/** The hooks Claude Code runs around a compaction, by absolute path. */
 export const POST_COMPACT_HOOK_SCRIPT = new URL(
   "../../scripts/post-compact-thread.ts",
   import.meta.url,
 ).pathname;
+export const POST_COMPACT_NOTES_SCRIPT = new URL(
+  "../../scripts/post-compact-notes.ts",
+  import.meta.url,
+).pathname;
+export const PRE_COMPACT_HOOK_SCRIPT = new URL(
+  "../../scripts/pre-compact-instructions.ts",
+  import.meta.url,
+).pathname;
 
 /**
- * The settings fragment that registers the post-compaction hook
- * (post-compact-thread.ts) on a conversation worker: after every compaction,
- * automatic or manual, Claude Code runs it and adds the chat's latest
- * messages to the compacted context. It travels in the worker's own
+ * The settings fragment that registers the compaction hooks on a
+ * conversation worker. After every compaction, automatic or manual, Claude
+ * Code runs the two `SessionStart` hooks and adds what they print to the
+ * compacted context: the chat's latest messages (post-compact-thread.ts) and
+ * the notes written since the prompt was built (post-compact-notes.ts).
+ * Before a compaction of its own it runs the `PreCompact` hook, which gives
+ * the summariser the instructions the harness's `/compact` carries itself
+ * (pre-compact-instructions.ts). They travel in the worker's own
  * `--settings` JSON because workers read no settings files, with absolute
  * paths because the worker's cwd is its sandbox.
  */
 export function postCompactHookSettings(bun = process.execPath): Record<string, unknown> {
-  const script = POST_COMPACT_HOOK_SCRIPT;
+  const run = (script: string, timeout: number) => ({
+    type: "command",
+    command: `"${bun}" "${script}"`,
+    timeout,
+  });
   return {
     hooks: {
       SessionStart: [
         {
           matcher: "compact",
-          hooks: [{ type: "command", command: `"${bun}" "${script}"`, timeout: 15 }],
+          hooks: [run(POST_COMPACT_HOOK_SCRIPT, 15), run(POST_COMPACT_NOTES_SCRIPT, 15)],
         },
       ],
+      PreCompact: [{ matcher: "auto", hooks: [run(PRE_COMPACT_HOOK_SCRIPT, 10)] }],
     },
   };
 }

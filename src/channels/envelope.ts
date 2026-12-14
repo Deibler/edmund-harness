@@ -105,6 +105,8 @@ export type EnvelopeContext = {
    *  otherwise outrank it. */
   autoRecallTimeLines?: string[];
   autoRecallTimeLabel?: string;
+  /** What this conversation has settled that the message names, ready to show. */
+  settledNote?: string;
   /** At most one skill name whose description matched this message. */
   skillSuggestions?: string[];
   /** `[grok].caller_note`: who else may be calling through the Grok connector
@@ -256,6 +258,10 @@ export function buildEnvelope(ctx: EnvelopeContext): string {
         : "Recent thread (you can react to — or thread an inline reply to — any message here, not only the latest):";
     sections.push(`${scopeLine}${label}\n${ctx.historyLines.join("\n")}`);
   }
+
+  // What the conversation's notes say is settled about something this
+  // message names. Ahead of recall: it is the record, found by name.
+  if (ctx.settledNote) sections.push(ctx.settledNote);
 
   // Auto-recall, group chats: sender-scoped block FIRST so the model
   // sees "what this specific person has said in this room before"

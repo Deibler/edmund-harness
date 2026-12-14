@@ -274,10 +274,14 @@ describe("paths other things point at", () => {
     const repoRelative = (p: string) => relative(REPO, p);
     return Promise.all([
       import("../src/model/direct-env.ts").then((m) => m.POST_COMPACT_HOOK_SCRIPT),
+      import("../src/model/direct-env.ts").then((m) => m.POST_COMPACT_NOTES_SCRIPT),
+      import("../src/model/direct-env.ts").then((m) => m.PRE_COMPACT_HOOK_SCRIPT),
       import("../src/model/turn-workers.ts").then((m) => m.WATCHDOG_SCRIPT),
     ]).then((paths) => {
       expect(paths.map(repoRelative)).toEqual([
         "scripts/post-compact-thread.ts",
+        "scripts/post-compact-notes.ts",
+        "scripts/pre-compact-instructions.ts",
         "scripts/turn-worker-watchdog.ts",
       ]);
       for (const p of paths) expect(Bun.file(p).size).toBeGreaterThan(0);

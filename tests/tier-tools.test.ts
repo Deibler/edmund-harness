@@ -64,6 +64,7 @@ describe("contact tier", () => {
       "search_history",
       "semantic_search",
       "remember_about_person",
+      "settle",
       "read_person_file",
       "schedule_reminder",
       "generate_image",

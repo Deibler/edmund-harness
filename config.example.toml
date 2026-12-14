@@ -808,8 +808,10 @@ voice_debounce_ms = 250
 coalesce_pending = true
 # Most of a person's (or group's) file the system prompt carries, in KB. The
 # file itself is never cut: past this the prompt keeps the operating
-# principles, the profile, the dynamic, the newest open items and the newest
-# of the rest, and says where the whole file is. Every KB is in every turn.
+# principles, what is settled, the profile and the dynamic, then takes the
+# other sections in turn, and says where the whole file is. Settled entries
+# have a quarter as much again of their own, so the most a file can cost is
+# 1.25 times this. Every KB is in every turn.
 subject_budget_dm_kb = 12
 subject_budget_group_kb = 8
 reply_threading = true

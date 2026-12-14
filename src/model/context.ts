@@ -58,7 +58,7 @@ export function buildRunSystemPrompt(input: PromptInput, config: Config): string
   });
 }
 
-function subjectBudgetBytes(isGroup: boolean, config: Config): number {
+export function subjectBudgetBytes(isGroup: boolean, config: Config): number {
   const kb = isGroup
     ? config.behavior.subject_budget_group_kb
     : config.behavior.subject_budget_dm_kb;

@@ -57,19 +57,34 @@ export type Control = (action: string, body: Record<string, unknown>) => Promise
 
 export type WatchServer = { address: WatchAddress; stop: () => void; slowest: () => number };
 
-export function serveWatch(watch: Watch, dataDir: string, control: Control): WatchServer {
-  let key = "";
+/**
+ * Something to put beside a tool's result, from outside the watch: a line of
+ * context for the model, or null. It is asked after the watch has seen the
+ * result, cannot hold or refuse the call, and a failure in it is a result
+ * with nothing beside it (`src/persona/settled-beside.ts` is the one user).
+ */
+export type Annotate = (session: string, call: ToolCall, response: unknown) => string | null;
+
+export type HookAnswerer = {
+  answer: (req: Request) => Promise<Response>;
+  /** The longest a call has been held before it ran, in ms. */
+  slowest: () => number;
+};
+
+/**
+ * What the listener answers, apart from the listening: a request in, a
+ * response out. Apart so that a test can put a request through it without
+ * opening a port.
+ */
+export function hookAnswerer(
+  watch: Pick<Watch, "before" | "after">,
+  control: Control,
+  keyOf: () => string,
+  annotate?: Annotate,
+): HookAnswerer {
   let slowestMs = 0;
-  const listen = (port: number) =>
-    Bun.serve({
-      hostname: "127.0.0.1",
-      port,
-      // A held call waits for the judge; the default would cut it off first.
-      idleTimeout: 60,
-      fetch: answer,
-    });
   async function answer(req: Request): Promise<Response> {
-    if (req.headers.get("authorization") !== `Bearer ${key}`) {
+    if (req.headers.get("authorization") !== `Bearer ${keyOf()}`) {
       return new Response("unauthorized", { status: 401 });
     }
     const url = new URL(req.url);
@@ -88,7 +103,21 @@ export function serveWatch(watch: Watch, dataDir: string, control: Control): Wat
         slowestMs = Math.max(slowestMs, performance.now() - started);
         return decision.allow ? LET_RUN() : refusal(decision.reason);
       }
-      if (route === "post") await watch.after(session, call, body.tool_response);
+      if (route === "post") {
+        // Each on its own: what the watch makes of a result must not cost
+        // the model its note, nor the note the watch its look at the result.
+        const note = annotate ? beside(annotate, session, call, body.tool_response) : null;
+        try {
+          await watch.after(session, call, body.tool_response);
+        } catch (err) {
+          if (!note) throw err;
+          log.warn("watch", "a hook call failed inside the watch, and was let run", {
+            route,
+            err: (err as Error).message.slice(0, 200),
+          });
+        }
+        if (note) return withContext(note);
+      }
       return LET_RUN();
     } catch (err) {
       log.warn("watch", "a hook call failed inside the watch, and was let run", {
@@ -100,6 +129,25 @@ export function serveWatch(watch: Watch, dataDir: string, control: Control): Wat
         : LET_RUN();
     }
   }
+  return { answer, slowest: () => slowestMs };
+}
+
+export function serveWatch(
+  watch: Watch,
+  dataDir: string,
+  control: Control,
+  annotate?: Annotate,
+): WatchServer {
+  let key = "";
+  const hooks = hookAnswerer(watch, control, () => key, annotate);
+  const listen = (port: number) =>
+    Bun.serve({
+      hostname: "127.0.0.1",
+      port,
+      // A held call waits for the judge; the default would cut it off first.
+      idleTimeout: 60,
+      fetch: hooks.answer,
+    });
   // Where the last watch answered, so a sub-agent that outlived the restart
   // is still calling a watch (security/watch/address.ts).
   const server = listenWhereLast(lastWatchAddress(dataDir), listen);
@@ -107,12 +155,35 @@ export function serveWatch(watch: Watch, dataDir: string, control: Control): Wat
   key = address.key;
   return {
     address,
-    slowest: () => slowestMs,
+    slowest: hooks.slowest,
     stop: () => {
       withdrawWatch(dataDir);
       server.stop(true);
     },
   };
+}
+
+function beside(
+  annotate: Annotate,
+  session: string,
+  call: ToolCall,
+  response: unknown,
+): string | null {
+  try {
+    return annotate(session, call, response);
+  } catch (err) {
+    log.warn("watch", "a note for a tool result failed, and the result went without it", {
+      err: (err as Error).message.slice(0, 200),
+    });
+    return null;
+  }
+}
+
+/** Let the call's result stand, with a line of context next to it. */
+function withContext(additionalContext: string): Response {
+  return Response.json({
+    hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext },
+  });
 }
 
 /** Ask a running watch to do something, from another process. Null when none is running. */
