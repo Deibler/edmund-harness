@@ -314,3 +314,99 @@ check(
       ["salt", null],
     ]),
 );
+
+/* ── a long name still makes an id ───────────────────────────────────────── */
+
+// A name too long for an id was refused, with a message about characters, and
+// the whole recipe was sent again under a shorter name: 5 of 19 saves in
+// three rehearsals.
+section("a long dish name");
+
+const { fitSlug, newRecipeId } = await import("../src/cookbook.ts");
+const { slug } = await import("../src/store.ts");
+const { ID_MAX, safeId } = await import("../src/util.ts");
+
+// Its eightieth character falls inside a word ("cheese"), so a cut at the limit is not a cut at a word.
+const LONG =
+  "Chili-seared chicken tacos with roasted corn and black bean salsa, chipotle cheese sauce and quick-pickled red onion";
+const saveAs = async (extra: Record<string, unknown>) => {
+  const r = (await save?.handler({
+    account: "t",
+    desc: "A test dish.",
+    minutes: 20,
+    serves: 2,
+    cat: "dinner",
+    needs: [["salt", null]],
+    ingredients: [{ name: "Salt", amount: "a pinch" }],
+    steps: [
+      {
+        n: 1,
+        title: "Cook",
+        body: "Cook it.",
+        uses: [{ ingredient: "Salt", amount: "a pinch" }],
+        parts: ["Cook it."],
+      },
+    ],
+    ...extra,
+  } as never)) as { content: Array<{ text: string }>; isError?: boolean };
+  const text = r.content[0]?.text ?? "";
+  return { text, isError: Boolean(r.isError), id: /Saved ".*?" as ([a-z0-9-]+)/.exec(text)?.[1] };
+};
+
+const first = await saveAs({ name: LONG });
+check("it is saved, not refused", !first.isError && !!first.id);
+check(
+  "under an id that fits",
+  safeId(first.id) && (first.id?.length ?? 99) <= ID_MAX && slug(LONG).length > ID_MAX,
+);
+check(
+  "cut at a word of the name",
+  slug(LONG).startsWith(`${first.id}-`) &&
+    !first.id?.endsWith("-") &&
+    slug(LONG)[ID_MAX] !== "-" &&
+    slug(LONG)[ID_MAX - 1] !== "-",
+);
+check("and the name is kept whole", getRecipe("t", first.id!)?.name === LONG);
+
+const again = await saveAs({ name: LONG, desc: "Corrected." });
+check(
+  "saving the same dish again saves over it",
+  again.id === first.id && getRecipe("t", first.id!)?.desc === "Corrected.",
+);
+
+const OTHER = `${LONG} and lime crema`;
+const second = await saveAs({ name: OTHER });
+check(
+  "another dish whose long name is cut to the same id gets its own",
+  !second.isError && second.id !== first.id && safeId(second.id) && second.id?.endsWith("-2"),
+);
+check(
+  "and the first is untouched",
+  getRecipe("t", first.id!)?.name === LONG && getRecipe("t", second.id!)?.name === OTHER,
+);
+check("saving that one again saves over it too", (await saveAs({ name: OTHER })).id === second.id);
+
+const variant = await saveAs({ name: LONG, base: "udon-with-parmesan" });
+check(
+  "a variant keeps its base in front and still fits",
+  !variant.isError &&
+    !!variant.id?.startsWith("udon-with-parmesan--chili-seared") &&
+    safeId(variant.id) &&
+    getRecipe("t", variant.id!)?.base === "udon-with-parmesan",
+);
+
+check(
+  "a name that fits makes the id it always did",
+  newRecipeId("t", "Udon with parmesan") === "udon-with-parmesan" &&
+    newRecipeId("t", "No cheese", "udon-with-parmesan") === "udon-with-parmesan--no-cheese",
+);
+check(
+  "a name with no word to cut at is cut where it must be",
+  fitSlug("a".repeat(100), ID_MAX).length === ID_MAX && fitSlug("short", ID_MAX) === "short",
+);
+
+const given = await saveAs({ id: "x".repeat(ID_MAX + 1), name: "Short" });
+check(
+  "an id given too long is still refused, and the answer says the limit",
+  given.isError && new RegExp(`${ID_MAX} characters at most`).test(given.text),
+);

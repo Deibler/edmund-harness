@@ -262,6 +262,22 @@ export type Question = {
   asked: Asked[];
 };
 
+/** How long a question that got no answer is left alone before it is put again. */
+export const ASK_AGAIN_DAYS = 7;
+
+/**
+ * The day an unanswered question can be put again, or null when it can be
+ * put now. Without it an open question rode on dinner text after dinner text
+ * until somebody answered: rehearsed over eight mornings with nobody
+ * answering, the eat time was asked on three days out of six.
+ */
+export function restsUntil(q: Pick<Question, "asked">, now = new Date()): string | null {
+  const last = q.asked.at(-1);
+  if (!last) return null;
+  const again = new Date(Date.parse(last.ts) + ASK_AGAIN_DAYS * 86_400_000);
+  return again.getTime() > now.getTime() ? nightOf(again) : null;
+}
+
 /**
  * What the kitchen needs to know and nobody has said.
  *

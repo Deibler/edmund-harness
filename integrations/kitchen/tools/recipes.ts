@@ -11,13 +11,13 @@ import {
   getRecipe,
   groupRecipes,
   loadCookbook,
+  newRecipeId,
   saveRecipe,
-  variantId,
 } from "../src/cookbook.ts";
 import { isPantryBasic } from "../src/foods.ts";
 import { type Linked, linkNeeds } from "../src/named.ts";
 import { writtenAvoids } from "../src/recipes.ts";
-import { fold, slug } from "../src/store.ts";
+import { fold } from "../src/store.ts";
 import { Acct, text, withAccount } from "./shared.ts";
 
 const IngredientS = z.object({
@@ -198,7 +198,12 @@ export function recipeTools(ctx: ToolContext): ToolDef[] {
         "cluttering the catalog as unrelated dinners.",
       inputSchema: z.object({
         account: Acct,
-        id: z.string().nullish().describe("Omit for a variant; it is derived from base + name."),
+        id: z
+          .string()
+          .nullish()
+          .describe(
+            "Leave it out: the id is made from the name (under the base for a variant), cut to fit. Give it only to save over a recipe that already has one.",
+          ),
         base: z.string().nullish().describe("Parent recipe id when this is a variant."),
         name: z.string(),
         desc: z.string(),
@@ -226,7 +231,7 @@ export function recipeTools(ctx: ToolContext): ToolDef[] {
       }),
       handler: (a) =>
         withAccount(ctx, a.account, (id) => {
-          const rid = a.id ?? (a.base ? variantId(a.base, a.name) : slug(a.name));
+          const rid = a.id ?? newRecipeId(id, a.name, a.base);
           // An ingredient written as the item's name is given the item's id, so
           // the house check and the shelves mean the same thing by it.
           const links = linkNeeds(a.needs as BuiltRecipe["needs"], fold(id));

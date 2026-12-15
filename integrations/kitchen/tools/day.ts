@@ -15,7 +15,15 @@ import { getAccount } from "../src/accounts.ts";
 import { nameOf, tonightBrief } from "../src/brief.ts";
 import { recordDinner } from "../src/dinner.ts";
 import { TOPICS, isNight, nightOf } from "../src/journal.ts";
-import { markAsked, openQuestions, say, statements, withdraw } from "../src/said.ts";
+import {
+  ASK_AGAIN_DAYS,
+  markAsked,
+  openQuestions,
+  restsUntil,
+  say,
+  statements,
+  withdraw,
+} from "../src/said.ts";
 import { FORMATS, PROTEINS } from "../src/variety.ts";
 import { Acct, failure, rerender, text, withAccount } from "./shared.ts";
 
@@ -272,7 +280,7 @@ export function dayTools(ctx: ToolContext): ToolDef[] {
               }
               markAsked(id, q.key, { who, session: ctx.sessionKey ?? null });
               return text(
-                `Marked as asked ${nightOf(new Date())}: ${q.question} When they answer: ${q.record}`,
+                `Marked as asked ${nightOf(new Date())}: ${q.question} It rests for ${ASK_AGAIN_DAYS} days now: do not put it again before then unless they bring it up. When they answer: ${q.record}`,
               );
             }
             const standing = statements(id);
@@ -293,7 +301,7 @@ export function dayTools(ctx: ToolContext): ToolDef[] {
                       (q) =>
                         `- [${q.key}] ${q.question} ${q.why}${
                           q.asked.length
-                            ? ` Last asked ${q.asked.at(-1)!.ts.slice(0, 10)}.`
+                            ? ` Last asked ${q.asked.at(-1)!.ts.slice(0, 10)}${restsUntil(q) ? `, no answer yet: resting until ${restsUntil(q)}` : ""}.`
                             : " Not asked yet."
                         }`,
                     )

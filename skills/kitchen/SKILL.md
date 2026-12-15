@@ -100,8 +100,9 @@ kitchen_dinner action:"off" what:"out" because:{who, said}
 method to leave out or allow again, anything else worth knowing when choosing
 their dinner. A goal is asked about again after six weeks. The brief lists
 **what you still need to ask**: ask one, in the conversation, when it fits,
-mark it `action:"asked"`, and record the answer when it comes. Never record an
-answer nobody gave.
+mark it `action:"asked"`, and record the answer when it comes. A question that
+got no answer rests for a week (the brief says until when): do not put it
+again before then unless they bring it up. Never record an answer nobody gave.
 
 ## Knowing what is really in the kitchen
 

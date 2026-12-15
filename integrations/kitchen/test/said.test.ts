@@ -70,16 +70,20 @@ recipe("slow-cooker-pulled-pork", "Slow cooker pulled pork");
 recipe("lemon-cod", "Lemon cod");
 
 const {
+  ASK_AGAIN_DAYS,
   GOAL_REVIEW_DAYS,
   markAsked,
   openQuestions,
   parseClock,
   parseMethod,
+  restsUntil,
   say,
   statements,
   withdraw,
 } = await import("../src/said.ts");
 const { getAccount } = await import("../src/accounts.ts");
+const { tonightBrief } = await import("../src/brief.ts");
+const { stillToAsk } = await import("../src/dinner.ts");
 const { nightOf } = await import("../src/journal.ts");
 
 import { check, section } from "./harness.ts";
@@ -125,6 +129,66 @@ markAsked("t", "eat_time", { who: A, session: A }, T0);
 check(
   "a question put to somebody remembers it was",
   openQuestions("t", acct()).find((q) => q.key === "eat_time")!.asked.length === 1,
+);
+
+/* ── a question nobody answered ──────────────────────────────────────────── */
+
+// Rehearsed over eight mornings with nobody answering, the eat time was put
+// to the household on five days out of fourteen: it rode on every other text.
+section("a question that got no answer rests");
+
+const later = (days: number, minutes = 0) =>
+  new Date(Date.parse(T0) + days * 86_400_000 + minutes * 60_000);
+const eatQ = () => openQuestions("t", acct()).find((q) => q.key === "eat_time")!;
+const goalQ = () => openQuestions("t", acct()).find((q) => q.key === "goal")!;
+check(
+  "for a week from when it was put",
+  restsUntil(eatQ(), later(0, 1)) === nightOf(later(ASK_AGAIN_DAYS)) &&
+    restsUntil(eatQ(), later(ASK_AGAIN_DAYS, -1)) === nightOf(later(ASK_AGAIN_DAYS)),
+);
+check("and no longer", restsUntil(eatQ(), later(ASK_AGAIN_DAYS, 1)) === null);
+check("one never put to anybody does not rest", restsUntil(goalQ(), later(1)) === null);
+check(
+  "the week runs from the last time it was put, not the first",
+  restsUntil(
+    { asked: [eatQ().asked[0]!, { ...eatQ().asked[0]!, ts: later(5).toISOString() }] },
+    later(8),
+  ) === nightOf(later(5 + ASK_AGAIN_DAYS)),
+);
+
+const toAsk = (now: Date) => {
+  const text = tonightBrief("t", acct(), { now }).text;
+  return text.slice(text.indexOf("WHAT YOU STILL NEED TO ASK"), text.indexOf("THE LAST "));
+};
+const where = (text: string, what: string) => text.indexOf(what);
+check(
+  "the brief says to leave it, and until when",
+  /What time do they want dinner[^\n]*no answer yet: leave it until Sat 1-17 unless they bring it up\./.test(
+    toAsk(later(1)),
+  ),
+);
+check(
+  "and lists it after the ones that can be put now",
+  where(toAsk(later(1)), "What are they aiming for") > 0 &&
+    where(toAsk(later(1)), "What are they aiming for") <
+      where(toAsk(later(1)), "What time do they want dinner"),
+);
+check(
+  "after the week it is first again, as a question that got no answer",
+  /What time do they want dinner[^\n]*Last put to [^\n]*no answer recorded\./.test(
+    toAsk(later(8)),
+  ) &&
+    where(toAsk(later(8)), "What time do they want dinner") <
+      where(toAsk(later(8)), "What are they aiming for"),
+);
+check(
+  "the dinner tool does not prompt for it while it rests",
+  !/What time do they want dinner/.test(stillToAsk("t", later(1))) &&
+    /What are they aiming for/.test(stillToAsk("t", later(1))),
+);
+check(
+  "and prompts for it again after",
+  /What time do they want dinner/.test(stillToAsk("t", later(8))),
 );
 
 /* ── saying things ───────────────────────────────────────────────────────── */

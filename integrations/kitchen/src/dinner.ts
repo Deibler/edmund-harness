@@ -31,7 +31,7 @@ import { linkNeeds } from "./named.ts";
 import { addTo, emptyTotal } from "./nutrition.ts";
 import { confirmPlan, cookedRecently, useLines } from "./plans.ts";
 import { loadRecipes } from "./recipes.ts";
-import { openQuestions, statements } from "./said.ts";
+import { openQuestions, restsUntil, statements } from "./said.ts";
 import { GRACE_MIN, dinnersOf, recipeUrl, recipients } from "./schedules.ts";
 import { append, fold, live, newPlanId, nowIso, openPlans } from "./store.ts";
 import type { Account, Plan, PlanLine } from "./types.ts";
@@ -190,6 +190,29 @@ function mainNote(account: string, dish: DishRef, now: Date): string {
  * questions that shape a dinner text (when they eat, what they are aiming
  * for) are only ever answered in a conversation about dinner.
  */
+/**
+ * A dinner that takes longer than this is a long one: 12 of the 69 dinner
+ * texts up to 2026-12-15 were for dishes over 90 minutes, all sent at 3:00.
+ */
+export const LONG_LEAD_MIN = 90;
+
+/**
+ * The line that ends every answer: what is still to ask, when it fits. A
+ * question put to them lately with no answer is resting and is left out, so
+ * the same question is not tacked onto every dinner text.
+ */
+export function stillToAsk(account: string, now = new Date()): string {
+  const acct = getAccount(account);
+  if (!acct) return "";
+  const open = openQuestions(account, acct, { now }).filter((q) => !restsUntil(q, now));
+  return open.length
+    ? `Still to ask them, when it fits: ${open
+        .slice(0, 2)
+        .map((q) => q.question)
+        .join(" ")}`
+    : "";
+}
+
 export function recordDinner(account: string, input: DinnerInput, now = new Date()): DinnerResult {
   const acct = getAccount(account);
   if (!acct) return fail(`No household "${account}".`);
@@ -198,15 +221,7 @@ export function recordDinner(account: string, input: DinnerInput, now = new Date
   const ev = eveningOf(account, night, acct);
   const label = night === nightOf(now) ? "tonight" : night;
   const stamp = nowIso();
-  const tail = () => {
-    const open = openQuestions(account, getAccount(account)!, { now });
-    return open.length
-      ? `Still to ask them, when it fits: ${open
-          .slice(0, 2)
-          .map((q) => q.question)
-          .join(" ")}`
-      : "";
-  };
+  const tail = () => stillToAsk(account, now);
 
   if (input.action === "off") {
     if (!input.what) return fail('off needs what: "out", "other", "leftovers" or "none".');
@@ -341,6 +356,12 @@ export function recordDinner(account: string, input: DinnerInput, now = new Date
       : "",
     send.landsLate
       ? `Started now it would be ready about ${clockText(send.landsLate)}, later than the ${clockText(eatAt!)} they asked for.`
+      : "",
+    // With no eat time the text cannot be timed back from it. Say what that
+    // means for a long dinner, so whoever recorded it can move the text. A
+    // dinner recorded with no message still gets the plain line at that time.
+    !eatAt && !agreed && send.at && !input.send_at && lead && lead > LONG_LEAD_MIN
+      ? `No eat time is on record, so this text was not moved earlier. Sent at ${clockText(send.at)} and started at once, it is on the table about ${clockText(new Date(send.at.getTime() + lead * 60_000))}. If that is too late for them, record it again with send_at (24-hour, today) early enough to start it, or put forward a quicker dinner.`
       : "",
   ].filter(Boolean);
   const goals = statements(account, { now }).filter((s) => s.topic === "goal");

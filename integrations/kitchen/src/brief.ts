@@ -22,7 +22,7 @@ import { lastMade, madeIndex } from "./made.ts";
 import { moodFor, readWeather } from "./mood.ts";
 import { loadProfiles } from "./profile.ts";
 import { METHOD_LABEL, type Method, cookable, menu, methodOf } from "./recipes.ts";
-import { type Question, openQuestions, statements } from "./said.ts";
+import { type Question, openQuestions, restsUntil, statements } from "./said.ts";
 import { DAY_NAME, clock, dinnersOf, recipients } from "./schedules.ts";
 import { fold } from "./store.ts";
 import type { Account } from "./types.ts";
@@ -173,12 +173,23 @@ function saidLines(account: string, acct: Account, entries: JournalEntry[], now:
   return out.length ? out : ["- Nothing yet."];
 }
 
-function questionLines(acct: Account, qs: Question[]): string[] {
-  return qs.slice(0, QUESTIONS_SHOWN).flatMap((q) => {
+function questionLines(acct: Account, qs: Question[], now: Date): string[] {
+  // The ones that can be put now come first: only so many are shown.
+  const ordered = [
+    ...qs.filter((q) => !restsUntil(q, now)),
+    ...qs.filter((q) => restsUntil(q, now)),
+  ];
+  return ordered.slice(0, QUESTIONS_SHOWN).flatMap((q) => {
     const asked = q.asked.at(-1);
-    const history = asked
-      ? ` Last put to ${nameOf(acct, asked.who) ?? "them"} on ${dayLabel(nightOf(new Date(asked.ts)))}, no answer recorded.`
-      : " Not asked yet.";
+    const rests = restsUntil(q, now);
+    const put = asked
+      ? `${nameOf(acct, asked.who) ?? "them"} on ${dayLabel(nightOf(new Date(asked.ts)))}`
+      : "";
+    const history = !asked
+      ? " Not asked yet."
+      : rests
+        ? ` Put to ${put}, no answer yet: leave it until ${dayLabel(rests)} unless they bring it up.`
+        : ` Last put to ${put}, no answer recorded.`;
     return [
       `- ${q.question} ${q.why}${history}`,
       `  Record the answer: ${q.record}. Key: ${q.key}`,
@@ -392,7 +403,7 @@ export function tonightBrief(
     questions.length
       ? "WHAT YOU STILL NEED TO ASK (one at a time, when it fits the conversation)"
       : null,
-    ...questionLines(acct, questions),
+    ...questionLines(acct, questions, now),
     "",
     `THE LAST ${NIGHTS_SHOWN} NIGHTS (newest first; "older plan" was made with the older tool and may not have been dinner)`,
     ...(past.length ? historyLines(acct, past) : ["- Nothing on record."]),

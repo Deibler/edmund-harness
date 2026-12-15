@@ -19,6 +19,10 @@ export function fmtMoney(n: number): string {
   return `$${n.toFixed(2)}`;
 }
 
+/** The longest id `safeId` accepts. */
+export const ID_MAX = 80;
+const ID_RE = new RegExp(`^[a-z0-9][a-z0-9-]{0,${ID_MAX - 1}}$`);
+
 /**
  * Whether a string is a legitimate id and therefore safe in a filename.
  *
@@ -26,7 +30,7 @@ export function fmtMoney(n: number): string {
  * is rejected rather than sanitised, so "../../config" never becomes "config".
  */
 export function safeId(id: unknown): id is string {
-  return typeof id === "string" && /^[a-z0-9][a-z0-9-]{0,79}$/.test(id);
+  return typeof id === "string" && ID_RE.test(id);
 }
 
 /**

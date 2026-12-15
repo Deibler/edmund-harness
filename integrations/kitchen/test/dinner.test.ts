@@ -173,6 +173,95 @@ const bad = recordDinner(
 check("a recipe id that names nothing is refused", bad.isError);
 check("and writes nothing", night(N1).proposals.length === 1);
 
+/* ── a long dinner before anybody has said when they eat ─────────────────── */
+
+section("a long dinner with no eat time on record");
+// A night long before the others, so it is in nobody's run of recent dinners.
+const N0 = "2025-11-04";
+const long0 = recordDinner(
+  "t",
+  {
+    action: "suggest",
+    night: N0,
+    dish: beef,
+    lead_minutes: 360,
+    text: "Tonight: slow cooker beef.",
+    by: "edmund",
+  },
+  at(N0, "05:15"),
+);
+check("it is recorded, at their usual time", /at 3:00 pm \(their usual time/.test(long0.text));
+check(
+  "and the answer says the text was not moved, and when dinner would land",
+  /No eat time is on record, so this text was not moved earlier\. Sent at 3:00 pm and started at once, it is on the table about 9:00 pm/.test(
+    long0.text,
+  ),
+);
+check("and how to move it", /record it again with send_at/.test(long0.text));
+check("a quick dinner draws no such line", !/was not moved earlier/.test(r1.text));
+const moved0 = recordDinner(
+  "t",
+  {
+    action: "suggest",
+    night: N0,
+    dish: beef,
+    lead_minutes: 360,
+    send_at: "11:45",
+    text: "Tonight: slow cooker beef. Start it by noon.",
+    by: "edmund",
+  },
+  at(N0, "05:20"),
+);
+check(
+  "given a time, the text goes then and nothing more is said about it",
+  /at 11:45 am \(the time you gave\)/.test(moved0.text) &&
+    !/was not moved earlier/.test(moved0.text),
+);
+check(
+  "a dinner of exactly an hour and a half is not a long one",
+  !/was not moved earlier/.test(
+    recordDinner(
+      "t",
+      { action: "suggest", night: N0, dish: beef, lead_minutes: 90, text: "Beef.", by: "edmund" },
+      at(N0, "05:25"),
+    ).text,
+  ) &&
+    /was not moved earlier/.test(
+      recordDinner(
+        "t",
+        { action: "suggest", night: N0, dish: beef, lead_minutes: 91, text: "Beef.", by: "edmund" },
+        at(N0, "05:30"),
+      ).text,
+    ),
+);
+check(
+  "a dinner recorded with no message gets the plain line at that time, so it is said then too",
+  /was not moved earlier/.test(
+    recordDinner(
+      "t",
+      { action: "suggest", night: N0, dish: beef, lead_minutes: 360, by: "edmund" },
+      at(N0, "05:35"),
+    ).text,
+  ),
+);
+check(
+  "a dinner they already agreed to is not texted, so there is nothing to move",
+  !/was not moved earlier/.test(
+    recordDinner(
+      "t",
+      {
+        action: "agreed",
+        night: N0,
+        dish: { name: "Six-hour bone broth", protein: "other", format: "soup or stew" },
+        lead_minutes: 360,
+        because: { who: A, said: "broth tonight" },
+        by: A,
+      },
+      at(N0, "05:40"),
+    ).text,
+  ),
+);
+
 /* ── a change of mind ────────────────────────────────────────────────────── */
 
 section("a change of mind");
@@ -241,6 +330,10 @@ check(
   hm(night(N2).current?.sendAt) === "12:30",
 );
 check("and the answer says so", /started by 12:45 pm/.test(r4.text));
+check(
+  "with an eat time on record nothing is said about a missing one",
+  !/No eat time is on record/.test(r4.text),
+);
 check(
   "the usual time is too late for it to be due",
   textDue(night(N2), at(N2, "15:05"), GRACE_MIN) === null,
@@ -654,6 +747,18 @@ const asked = await call("kitchen_household", { action: "asked", key: "no-such-q
 check(
   "marking a question that is not open is refused, with the open ones",
   asked.isError && /Open:/.test(asked.text),
+);
+const openKey = /Open: ([a-z_:]+)/.exec(asked.text)?.[1] ?? "";
+const marked = await call("kitchen_household", { action: "asked", key: openKey });
+check(
+  "marking an open one says how long it rests",
+  !!openKey && !marked.isError && /It rests for 7 days now/.test(marked.text),
+);
+check(
+  "and the list of what is still to ask says which are resting",
+  /Last asked \d{4}-\d{2}-\d{2}, no answer yet: resting until \d{4}-\d{2}-\d{2}\./.test(
+    (await call("kitchen_household", { action: "show" })).text,
+  ),
 );
 const viaTool = await call("kitchen_dinner", {
   action: "agreed",
