@@ -479,8 +479,9 @@ export function steerFor(
     for (const id of seen.had) recent.add(id);
     return { recent, refused: seen.refused };
   } catch (e) {
+    // In the watch pass's own log, in its form: a time, the household, what happened.
     console.error(
-      `[kitchen] ${account}: the nights on record could not be read for the dinner text (${(e as Error).message}); steering by its own picks only`,
+      `${now.toISOString().replace("T", " ").slice(0, 19)} ${account}: the nights on record could not be read for the dinner text (${(e as Error).message}); steering by its own picks only`,
     );
     return { recent, refused: new Set() };
   }
