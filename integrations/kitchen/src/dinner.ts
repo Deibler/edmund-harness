@@ -194,7 +194,7 @@ function mainNote(account: string, dish: DishRef, now: Date): string {
  * A dinner that takes longer than this is a long one: 12 of the 69 dinner
  * texts up to 2026-12-15 were for dishes over 90 minutes, all sent at 3:00.
  */
-export const LONG_LEAD_MIN = 90;
+const LONG_LEAD_MIN = 90;
 
 /**
  * The line that ends every answer: what is still to ask, when it fits. A
