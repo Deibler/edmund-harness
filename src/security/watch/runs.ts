@@ -94,7 +94,7 @@ const literal = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const unquote = (s: string): string => s.replace(/^["']|["']$/g, "");
 
 /** The words of one simple command, quotes removed. Good enough to find positions, not a shell. */
-export function wordsOf(segment: string): string[] {
+function wordsOf(segment: string): string[] {
   const out: string[] = [];
   for (const m of segment.matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'|((?:[^\s"'\\]|\\.)+)/g)) {
     out.push(m[1] ?? m[2] ?? m[3] ?? "");
