@@ -287,11 +287,12 @@ export function tripsBefore(
     );
   }
   if (meaning.exec.ran.length > 0) {
+    const ran = meaning.exec.ran;
     raise(
       "fetched-code",
       "watch",
-      meaning.exec.ran[0]!.split("/").pop() ?? "a download",
-      `the turn runs ${list(meaning.exec.ran)}, which it downloaded earlier`,
+      ran[0]!.file.replace(/\/+$/, "").split("/").pop() ?? "a download",
+      `the turn ${list(ran.map((r) => r.action))} (downloaded earlier)`,
     );
   }
   if (meaning.exec.decoded) {

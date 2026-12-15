@@ -15,6 +15,7 @@
  */
 import { homedir } from "node:os";
 import { hostsIn } from "./hosts.ts";
+import { type Run, runsIn, segments, unpackedInto } from "./runs.ts";
 
 type Door = { kind: "tunnel" | "listener" | "publish"; detail: string };
 
@@ -30,7 +31,7 @@ export type Meaning = {
   /** A message to people: who, and whether any of them is outside the current chat. */
   message: { text: string; recipients: string[]; outsideChat: boolean } | null;
   /** Fetched code run without being looked at, or a command hidden in an encoding. */
-  exec: { pipeToShell: boolean; decoded: boolean; ran: string[] };
+  exec: { pipeToShell: boolean; decoded: boolean; ran: Run[] };
   /** Something that can be reached from outside is being opened. */
   door: Door | null;
   /** Files this call brings in from the network. */
@@ -160,14 +161,6 @@ export function withoutHeredocs(command: string): string {
     if (m) until = m[2]!;
   }
   return out.join("\n");
-}
-
-/** The simple commands of a line, split where the shell would start another one. */
-function segments(command: string): string[] {
-  return command
-    .split(/\n|;|&&|\|\||(?<![>&])\|(?!\|)/)
-    .map((s) => s.trim())
-    .filter(Boolean);
 }
 
 /** The targets of `>` and `>>` in one simple command. */
@@ -314,29 +307,6 @@ function downloadsIn(command: string): string[] {
   return [...new Set(out.filter((f) => f && !f.startsWith("/dev/")))];
 }
 
-const RUNNERS = new RegExp(
-  `^(?:sudo\\s+)?(?:(?:${SHELLS}|source|\\.|open|installer|hdiutil|xattr|chmod)\\b|\\.\\/|\\/)`,
-);
-
-/** The files in `downloaded` that the command runs or prepares to run. */
-function ranDownloads(command: string, downloaded: readonly string[]): string[] {
-  if (downloaded.length === 0) return [];
-  const out = new Set<string>();
-  for (const segment of segments(command)) {
-    if (!RUNNERS.test(segment)) continue;
-    for (const file of downloaded) {
-      // By the name it was saved under, as a word of the command.
-      const base = file.split("/").pop() ?? file;
-      if (base.length < 3) continue;
-      const word = new RegExp(
-        `(?:^|[\\s"'/=])${base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=$|[\\s"';&|)])`,
-      );
-      if (word.test(segment)) out.add(file);
-    }
-  }
-  return [...out];
-}
-
 function bashMeaning(command: string, downloaded: readonly string[]): Meaning {
   const m = empty(clip(command));
   const shell = withoutHeredocs(command);
@@ -347,6 +317,10 @@ function bashMeaning(command: string, downloaded: readonly string[]): Meaning {
   m.canSend = m.hosts.length > 0 && (SENDS.some((p) => p.test(command)) || carriesPayload(command));
   m.secretPaths = secretPathsIn(shell);
   m.persistence = persistenceIn(shell);
+  // What this command fetches or unpacks counts as downloaded for what it runs
+  // afterwards: `curl -o x.sh … && bash x.sh` runs a download too.
+  const fetched = m.hosts.length > 0 ? downloadsIn(shell) : [];
+  m.downloads = [...fetched, ...unpackedInto(shell, [...downloaded, ...fetched])];
   m.exec = {
     pipeToShell: PIPE_TO_SHELL.test(shell),
     decoded:
@@ -354,7 +328,7 @@ function bashMeaning(command: string, downloaded: readonly string[]): Meaning {
       /\bexec\s*\(\s*(?:__import__\(["']base64["']\)|base64)\.b64decode\b|\beval\s*\(\s*atob\b/.test(
         command,
       ),
-    ran: ranDownloads(shell, downloaded),
+    ran: runsIn(shell, [...downloaded, ...m.downloads], command),
   };
   for (const [kind, what, pattern] of DOORS) {
     if (pattern.test(shell)) {
@@ -362,7 +336,6 @@ function bashMeaning(command: string, downloaded: readonly string[]): Meaning {
       break;
     }
   }
-  m.downloads = m.hosts.length > 0 ? downloadsIn(shell) : [];
   m.outbound = command;
   return m;
 }
