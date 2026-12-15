@@ -11,7 +11,9 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { accountDir } from "./accounts.ts";
-import { nowIso, slug } from "./store.ts";
+import { linkNeeds } from "./named.ts";
+import { fold, nowIso, slug } from "./store.ts";
+import type { Item } from "./types.ts";
 import { safeId } from "./util.ts";
 
 type Ingredient = {
@@ -83,12 +85,30 @@ function recipePath(account: string, id: string): string {
 }
 
 /** A written recipe, or null. A malformed id is "not a recipe" here; writing with one throws. */
+/**
+ * A recipe as every reader gets it: each need carrying the id of the item in
+ * the house it names (`named.ts`). Done here, where a recipe is read, because
+ * the readers are many (what is cookable, what a cooked dinner takes off the
+ * shelves, cost, fit, the page) and only the page repaired a need that was
+ * written as a name. A recipe whose needs cannot be read is returned as it
+ * is: one odd file costs that recipe's links, not the cookbook.
+ */
+function linked(r: BuiltRecipe, items: Readonly<Record<string, Item>>): BuiltRecipe {
+  // A string is iterable too, and would come back as a need for each letter.
+  if (!Array.isArray(r.needs)) return r;
+  try {
+    return { ...r, needs: linkNeeds(r.needs, items).needs };
+  } catch {
+    return r;
+  }
+}
+
 export function getRecipe(account: string, id: string): BuiltRecipe | null {
   if (!safeId(id)) return null;
   const p = recipePath(account, id);
   if (!existsSync(p)) return null;
   try {
-    return JSON.parse(readFileSync(p, "utf8")) as BuiltRecipe;
+    return linked(JSON.parse(readFileSync(p, "utf8")) as BuiltRecipe, fold(account));
   } catch {
     // One unreadable recipe costs that recipe, not the cookbook.
     return null;
@@ -98,11 +118,12 @@ export function getRecipe(account: string, id: string): BuiltRecipe | null {
 export function loadCookbook(account: string): BuiltRecipe[] {
   const d = dir(account);
   if (!existsSync(d)) return [];
+  const items = fold(account);
   return readdirSync(d)
     .filter((f) => f.endsWith(".json") && !f.startsWith("_"))
     .map((f) => {
       try {
-        return JSON.parse(readFileSync(join(d, f), "utf8")) as BuiltRecipe;
+        return linked(JSON.parse(readFileSync(join(d, f), "utf8")) as BuiltRecipe, items);
       } catch {
         return null;
       }

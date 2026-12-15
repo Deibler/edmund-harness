@@ -667,56 +667,163 @@ export function settleMaintenance(
 }
 
 export const DEADLINE_PREFIX = "[Deadline]";
+/** The most commitments one drafting turn carries. */
+export const DEADLINE_SHARED_MAX = 4;
 
 /**
  * Give each dated commitment a drafting turn the day before it is due (10:00
- * Eastern; within the hour when that has passed), unless one is already
- * queued for it. A dated open item used to sit in the file and nothing acted
- * on it: a compliance reply promised for a Thursday was never sent, and an
- * application due in three weeks needed a signature first and got no nudge.
- * The turn drafts the thing, which is what the person needs, rather than
- * reminding them it exists.
+ * Eastern; within the hour when that has passed). A dated open item used to
+ * sit in the file and nothing acted on it: a compliance reply promised for a
+ * Thursday was never sent, and an application due in three weeks needed a
+ * signature first and got no nudge. The turn drafts the thing, which is what
+ * the person needs, rather than reminding them it exists.
+ *
+ * One commitment gets one turn. The note pass names the same commitment in
+ * new words each time it sees it, and a turn that has fired is no longer
+ * "queued", so matching the words against the waiting jobs made 255 jobs for
+ * 105 commitments (2026-12-15: one was drafted 14 times, and 19 of the 37
+ * then waiting were repeats). A deadline is now known by its conversation and
+ * its due date, which the harness writes, against every job that day whether
+ * waiting, fired or cancelled. The words only decide whether a second
+ * commitment due the same day is the same one again (skipped) or another
+ * (it joins the waiting turn, or gets its own when that one has fired).
  */
 export function scheduleDeadlines(
-  crons: Pick<CronStore, "create" | "listActive">,
+  crons: Pick<CronStore, "create" | "cancel" | "listByEventPrefix">,
   sessionKey: SessionKey,
   deadlines: Deadline[],
   nowMs = Date.now(),
 ): number {
-  const queued = new Set(
-    crons
-      .listActive(sessionKey)
-      .filter((j) => j.systemEvent.startsWith(DEADLINE_PREFIX))
-      .map((j) => deadlineKey(j.systemEvent.slice(DEADLINE_PREFIX.length).split(" — due ")[0] ?? "")),
-  );
+  const known = crons.listByEventPrefix(sessionKey, DEADLINE_PREFIX).map((job) => ({
+    job,
+    due: deadlineDue(job.systemEvent),
+    names: deadlineNames(job.systemEvent),
+  }));
   let created = 0;
   for (const d of deadlines) {
     const [y, m, day] = d.due.split("-").map(Number) as [number, number, number];
     const dueMs = homeWallClockMs(y, m, day, 23, 59);
     if (dueMs <= nowMs) continue;
-    if (queued.has(deadlineKey(d.what))) continue;
+    const what = oneLine(d.what);
+    const thatDay = known.filter((k) => k.due === d.due);
+    if (thatDay.some((k) => k.names.some((n) => sameCommitment(n, what)))) continue;
+
+    const waiting = thatDay.find((k) => k.job.status === "active");
+    if (waiting) {
+      // Another commitment due that day: the waiting turn drafts both.
+      if (waiting.names.length >= DEADLINE_SHARED_MAX) {
+        log.warn("maintainer", "deadline turn is full, commitment not added", {
+          session: sessionKey,
+          due: d.due,
+        });
+        continue;
+      }
+      const job = crons.create({
+        sessionKey,
+        systemEvent: withAnother(waiting.job.systemEvent, what, d.deliverable),
+        schedule: waiting.job.schedule,
+        harnessWritten: true,
+      });
+      crons.cancel(waiting.job.id);
+      known.splice(known.indexOf(waiting), 1, {
+        job,
+        due: d.due,
+        names: [...waiting.names, what],
+      });
+      created++;
+      continue;
+    }
+
     const dayBefore = homeWallClockMs(y, m, day, 10, 0) - 86_400_000;
     const atMs = dayBefore > nowMs ? dayBefore : nowMs + 60 * 60_000;
-    crons.create({
+    const job = crons.create({
       sessionKey,
       systemEvent: [
-        `${DEADLINE_PREFIX} ${d.what} — due ${d.due}.`,
+        `${DEADLINE_PREFIX} ${what} — due ${d.due}.`,
         "",
-        `Draft ${d.deliverable || "what this needs"} now and send it to them ready to use, with anything they must do themselves (a signature, a login, a payment) named in one line.`,
+        `Draft ${oneLine(d.deliverable) || "what this needs"} now and send it to them ready to use, with anything they must do themselves (a signature, a login, a payment) named in one line.`,
         "If the thread shows it is already done or no longer wanted, reply KEEP_QUIET.",
       ].join("\n"),
       schedule: { kind: "once", atMs },
       harnessWritten: true,
     });
-    queued.add(deadlineKey(d.what));
+    known.push({ job, due: d.due, names: [what] });
     created++;
   }
   if (created > 0) log.info("maintainer", "deadline turns scheduled", { session: sessionKey, created });
   return created;
 }
 
-function deadlineKey(what: string): string {
-  return what.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+const oneLine = (s: string) => s.replace(/\s+/g, " ").trim();
+const ALSO = "Also due that day: ";
+
+/** The due date a deadline job was written with, from the line the harness wrote. */
+export function deadlineDue(systemEvent: string): string | null {
+  const first = systemEvent.split("\n", 1)[0] ?? "";
+  return / — due (\d{4}-\d{2}-\d{2})\.$/.exec(first)?.[1] ?? null;
+}
+
+/** Every commitment a deadline job names: its own, and any that joined it. */
+export function deadlineNames(systemEvent: string): string[] {
+  const head = systemEvent.split("\n\n", 1)[0] ?? "";
+  const out: string[] = [];
+  for (const line of head.split("\n")) {
+    if (line.startsWith(DEADLINE_PREFIX)) {
+      out.push(line.slice(DEADLINE_PREFIX.length).split(" — due ")[0]?.trim() ?? "");
+    } else if (line.startsWith(ALSO)) {
+      out.push(line.slice(ALSO.length).split(" — draft ")[0]?.trim() ?? "");
+    }
+  }
+  return out.filter(Boolean);
+}
+
+/** A waiting deadline turn's event with one more commitment in it. */
+function withAnother(systemEvent: string, what: string, deliverable: string): string {
+  const cut = systemEvent.indexOf("\n\n");
+  const head = cut < 0 ? systemEvent : systemEvent.slice(0, cut);
+  const rest = cut < 0 ? "" : systemEvent.slice(cut);
+  return `${head}\n${ALSO}${what} — draft ${oneLine(deliverable) || "what it needs"} too.${rest}`;
+}
+
+/** Words that say nothing about which commitment a line is. */
+const DEADLINE_FILLER = new Set(
+  `the a an of to for and or in on at by with from is are be it its this that as before after then
+when his her their our your my he she they them him if not no up out about into over than so do does
+did has have had will would can could should may might just also still again new old one two day
+days week next due date check reminder remind send text ask tell promised whether mon tue wed thu fri
+sat sun monday tuesday wednesday thursday friday saturday sunday jan feb mar apr jun jul aug sep oct
+nov dec january february march april june july august september october november december am pm
+tonight today tomorrow morning`.split(/\s+/),
+);
+
+function commitmentWords(text: string): Set<string> {
+  const out = new Set<string>();
+  for (const w of text.toLowerCase().match(/[a-z0-9]+/g) ?? []) {
+    // A year, a day of the month and a time are shared by unrelated commitments.
+    if (w.length < 2 || DEADLINE_FILLER.has(w) || /^\d{1,4}(am|pm)?$/.test(w)) continue;
+    out.add(w);
+  }
+  return out;
+}
+
+/**
+ * Whether two lines due the same day in the same conversation name one
+ * commitment: two words in common, or the one word a one-word name has.
+ * Sharing a single word of several is not enough: two things for the same
+ * person on the same day share their name. A miss is cheap, since the line
+ * then joins the waiting turn; a false match would drop a commitment.
+ *
+ * Replayed over the 256 deadline jobs on record (2026-12-15): 106 turns where
+ * there were 256, 143 skipped as repeats (the 26 thinnest matches read by eye
+ * were all rewordings), and of the 7 same-day pairs kept apart, 6 were
+ * different commitments.
+ */
+export function sameCommitment(a: string, b: string): boolean {
+  const A = commitmentWords(a);
+  const B = commitmentWords(b);
+  let shared = 0;
+  for (const w of A) if (B.has(w)) shared++;
+  return shared >= 2 || (shared === 1 && Math.min(A.size, B.size) === 1);
 }
 
 /**

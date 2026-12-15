@@ -11,6 +11,7 @@ import type { ToolContext } from "../../src/mcp/context.ts";
 import type { ToolDef } from "../../src/mcp/tools/types.ts";
 import { kitchenConfig } from "./config.ts";
 import { applyKitchenConfig } from "./src/settings.ts";
+import { dayTools } from "./tools/day.ts";
 import { householdTools } from "./tools/household.ts";
 import { insightsTools } from "./tools/insights.ts";
 import { judgementTools } from "./tools/judgement.ts";
@@ -28,6 +29,8 @@ export function kitchenTools(ctx: ToolContext): ToolDef[] {
   // `dir` and `price_max_age_days` take effect only once applied.
   applyKitchenConfig(ctx.config);
   return [
+    // First, because a dinner is what most food conversations are about.
+    ...dayTools(ctx),
     ...readTools(ctx),
     ...ledgerTools(ctx),
     ...planningTools(ctx),

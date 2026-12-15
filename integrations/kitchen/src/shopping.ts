@@ -13,7 +13,9 @@
 
 import { isConvenience } from "./foods.ts";
 import { ASSUMED_SRC, history } from "./history.ts";
-import { type ListEntry, readList, removeFromList } from "./list.ts";
+import { nightOf } from "./journal.ts";
+import { KITCHEN, type ListEntry, readList, removeFromList } from "./list.ts";
+import { coreName, itemsNamed } from "./named.ts";
 import { cookable, loadRecipes, offered } from "./recipes.ts";
 import { dispositionOf, onRunOut, readBook, skipped, unskip } from "./restock.ts";
 import { fold, openPlans, readLog, slug } from "./store.ts";
@@ -37,6 +39,12 @@ export type Line = {
   why: string;
   /** Days since this was last bought, when it has ever been bought. */
   bought?: number | null;
+  /** A written line's author, as recorded; null when nobody was. */
+  by?: string | null;
+  /** Days since a written line was asked for, or since a run-out was noticed. */
+  days?: number | null;
+  /** Shopping trips made since then that did not bring it home. */
+  passed?: number | null;
 };
 
 export type Suggestion = {
@@ -55,6 +63,23 @@ export type Suggestion = {
   bought?: number | null;
 };
 
+/** Why a thing is off the list, as a kind a reader can count by. */
+export type HeldKind =
+  /** The kitchen's own written line, lapsed. */
+  | "lapsed"
+  /** "Not this trip." */
+  | "skip"
+  /** Bought once and never cooked with, or called a one-off. */
+  | "oneoff"
+  /** Assumed out a while ago and never confirmed. */
+  | "unconfirmed"
+  /** Ran out long ago, or shopping trips have passed it by. */
+  | "old"
+  /** Ideas left out of the tray. */
+  | "more";
+
+export type Held = { name: string; why: string; kind: HeldKind };
+
 type Group = {
   id: Reason;
   title: string;
@@ -68,7 +93,13 @@ export type Shopping = {
   lines: Line[];
   suggestions: Suggestion[];
   /** Things deliberately kept off, with the reason, so an omission can be explained. */
-  held: Array<{ name: string; why: string }>;
+  held: Held[];
+  /**
+   * Lines a person asked for that shopping trip after shopping trip has not
+   * brought home. They stay, because nobody but the person can say they are
+   * no longer wanted; this is the list of what to ask about.
+   */
+  stale: Line[];
 };
 
 const DAY = 86400000;
@@ -86,17 +117,51 @@ export const isBuyable = (id: string, name = ""): boolean =>
 /** A run-out older than this is history, not something to offer buying again. */
 const OFFER_WITHIN_DAYS = 21;
 
-function daysSince(iso: string | undefined): number | null {
+/**
+ * Shopping trips that can pass a thing by before the list stops saying to buy
+ * it. One trip proves little (a warehouse run is not a grocery run); three in
+ * a row without it is the household answering.
+ */
+export const PASSED_OVER_TRIPS = 3;
+
+function daysSince(iso: string | null | undefined, now: number): number | null {
   if (!iso) return null;
   const t = new Date(iso).getTime();
   if (!Number.isFinite(t)) return null;
-  return Math.max(0, Math.floor((Date.now() - t) / DAY));
+  return Math.max(0, Math.floor((now - t) / DAY));
+}
+
+/**
+ * Why a written line is no longer on the list, or null while it stands.
+ *
+ * Only the kitchen's own lines lapse. A line a person asked for is theirs
+ * until it is bought or they say otherwise. The kitchen's are guesses at what
+ * is wanted, and a guess nobody acted on has been answered: the dinner it was
+ * for is over, or the household has shopped and shopped again without it.
+ * Until 2026-12-15 nothing took such a line off, and a list read as "go and
+ * buy all of this" was mostly ingredients for dinners weeks past.
+ */
+export function lapsed(
+  w: Pick<ListEntry, "by" | "night" | "why">,
+  at: { today: string; days: number | null; passed: number },
+): string | null {
+  if (w.by !== KITCHEN) return null;
+  if (w.night && w.night < at.today) {
+    return `the kitchen added it for dinner on ${w.night}, which has passed`;
+  }
+  if (at.passed >= PASSED_OVER_TRIPS) {
+    return `the kitchen added it and ${at.passed} shopping trips have passed it by`;
+  }
+  if ((at.days ?? 0) > OFFER_WITHIN_DAYS) {
+    return `the kitchen added it ${at.days} days ago and it was never bought`;
+  }
+  return null;
 }
 
 /** Out, or a human looked and said it was running low. */
 const needsBuying = (i: Item): boolean => i.gone || i.level === "low";
 
-export function shopping(account: string): Shopping {
+export function shopping(account: string, now = Date.now()): Shopping {
   const events = readLog(account);
   const items = fold(account);
   const book = readBook(account);
@@ -109,20 +174,40 @@ export function shopping(account: string): Shopping {
   // Unlock ideas are suggestions, so they come from what may be offered.
   const recipes = offered(account, loadRecipes(account).recipes);
 
-  const held: Array<{ name: string; why: string }> = [];
-  const age = (id: string) => daysSince(lastBought.get(id));
+  const held: Held[] = [];
+  const age = (id: string) => daysSince(lastBought.get(id), now);
+  /** Trips made since a moment that is still in the past. */
+  const tripsSince = (iso: string | null | undefined) =>
+    iso && Number.isFinite(Date.parse(iso)) ? Math.max(0, trips - shopsBy(iso)) : 0;
+  const today = nightOf(new Date(now));
 
-  /* ── 1. lines somebody wrote down: never second-guessed ─────────────────── */
-  const asked: Line[] = written.map((w: ListEntry) => ({
-    key: w.key,
-    name: w.name,
-    amount: w.amount ?? null,
-    item: w.item ?? null,
-    cat: (w.cat as Category) ?? items[w.item ?? ""]?.cat ?? null,
-    reason: "asked" as const,
-    why: w.why || "you added this",
-    bought: w.item ? age(w.item) : null,
-  }));
+  /* ── 1. lines somebody wrote down ───────────────────────────────────────── */
+  //
+  // A person's line is never second-guessed. The kitchen's own lapse.
+  const asked: Line[] = [];
+  for (const w of written) {
+    const since = w.renewed ?? w.added;
+    const days = daysSince(since, now);
+    const passed = tripsSince(since);
+    const gone = lapsed(w, { today, days, passed });
+    if (gone) {
+      held.push({ name: w.name, why: gone, kind: "lapsed" });
+      continue;
+    }
+    asked.push({
+      key: w.key,
+      name: w.name,
+      amount: w.amount ?? null,
+      item: w.item ?? null,
+      cat: (w.cat as Category) ?? items[w.item ?? ""]?.cat ?? null,
+      reason: "asked" as const,
+      why: w.why || "you added this",
+      bought: w.item ? age(w.item) : null,
+      by: w.by ?? null,
+      days,
+      passed,
+    });
+  }
   const claimed = new Set(asked.flatMap((a) => [a.key, a.item ?? ""]));
 
   /* ── 2. gaps in an open plan: they leave when the plan is settled ──────── */
@@ -169,9 +254,10 @@ export function shopping(account: string): Shopping {
     // Worded as a guess when the kitchen assumed it rather than anybody saying so.
     const guess =
       it.decided?.src === ASSUMED_SRC ? (it.gone ? "probably out" : "probably low") : null;
-    const ranOut = daysSince(it.decided?.at);
+    const ranOut = daysSince(it.decided?.at, now);
+    const passed = tripsSince(it.decided?.at);
     if (skipped(book, it.id, trips, shopsBy)) {
-      held.push({ name: it.name, why: "not this trip" });
+      held.push({ name: it.name, why: "not this trip", kind: "skip" });
       continue;
     }
     const seen = hist.items.get(it.id) ?? { trips: 0, mealUses: 0 };
@@ -183,22 +269,46 @@ export function shopping(account: string): Shopping {
           dispositionOf(book, it.id) === "never"
             ? "you said this was a one-off"
             : "bought once and never cooked with",
+        kind: "oneoff",
       });
       continue;
     }
     // An assumption nobody acted on for this long is no longer news.
     if (guess && (ranOut ?? 0) > ASSUMED_SHOWN_DAYS) {
-      held.push({ name: it.name, why: "assumed out a while ago and never confirmed" });
+      held.push({
+        name: it.name,
+        why: "assumed out a while ago and never confirmed",
+        kind: "unconfirmed",
+      });
       continue;
     }
-    if (fate === "list") {
+    // A staple is listed because the house buys it again when it runs out.
+    // Three trips that did not is the house saying it does not, this time:
+    // it goes back to being a question. A standing "always" is their word
+    // and outlasts that. (Before 2026-12-15 nothing aged a staple off, and
+    // one stayed "out" through eleven trips.)
+    const passedOver = passed >= PASSED_OVER_TRIPS && dispositionOf(book, it.id) !== "always";
+    if (fate === "list" && !passedOver) {
       claimed.add(it.id); // so it cannot also appear in the tray
-      if (guess) assumed.push({ ...line, reason: "assumed", why: guess });
-      else staple.push({ ...line, reason: "staple", why: it.gone ? "out" : "running low" });
+      const more = { days: ranOut, passed };
+      if (guess) assumed.push({ ...line, ...more, reason: "assumed", why: guess });
+      else
+        staple.push({
+          ...line,
+          ...more,
+          reason: "staple",
+          why: it.gone ? "out" : "running low",
+        });
       continue;
     }
     if ((ranOut ?? 0) > OFFER_WITHIN_DAYS) {
-      held.push({ name: it.name, why: "ran out a while ago" });
+      held.push({
+        name: it.name,
+        why: passedOver
+          ? `out for ${ranOut} days, and ${passed} shopping trips have passed it by`
+          : "ran out a while ago",
+        kind: "old",
+      });
       continue;
     }
     restockAsks.push({
@@ -208,7 +318,9 @@ export function shopping(account: string): Shopping {
       cat: it.cat,
       kind: "restock",
       unlocks: [],
-      why: guess ?? (it.gone ? "ran out" : "running low"),
+      why: passedOver
+        ? `${it.gone ? "ran out" : "running low"}, and ${passed} shopping trips have passed it by`
+        : (guess ?? (it.gone ? "ran out" : "running low")),
       bought: age(it.id),
     });
   }
@@ -259,6 +371,7 @@ export function shopping(account: string): Shopping {
     held.push({
       name: `${trimmed} more idea${trimmed === 1 ? "" : "s"}`,
       why: "would open up fewer dishes than the ones shown",
+      kind: "more",
     });
   }
 
@@ -301,7 +414,8 @@ export function shopping(account: string): Shopping {
         : 0),
   );
 
-  return { groups, lines: groups.flatMap((g) => g.lines), suggestions, held };
+  const stale = asked.filter((l) => (l.passed ?? 0) >= PASSED_OVER_TRIPS);
+  return { groups, lines: groups.flatMap((g) => g.lines), suggestions, held, stale };
 }
 
 /** Shopping trips this kitchen has seen; what spends a "not this trip". */
@@ -352,6 +466,56 @@ export function answerTarget(account: string, said: string): AnswerTarget {
   };
 }
 
+export type WrittenTarget =
+  | { ok: true; entry: ListEntry }
+  | { ok: false; why: string; derived?: Line | Suggestion };
+
+/**
+ * The written line somebody means by a name, for taking it off.
+ *
+ * Narrowest rule first, as in `answerTarget`: its key, its ledger item, its
+ * name as written, then its name with pack sizes set aside. A line that
+ * lapsed is still found, so it can be taken off for good. A name that is only
+ * a derived line (a run-out, a planned meal's gap) is refused with that line,
+ * because nobody wrote it and it is not removed this way.
+ */
+export function writtenTarget(account: string, said: string): WrittenTarget {
+  const raw = said.trim();
+  if (!raw) return { ok: false, why: "No line was named." };
+  const want = slug(raw);
+  const lower = raw.toLowerCase();
+  const core = coreName(raw);
+  const entries = readList(account).entries;
+  const rules: Array<(e: ListEntry) => boolean> = [
+    (e) => e.key === raw || e.key === want,
+    (e) => !!e.item && (e.item === raw || e.item === want),
+    (e) => e.name.trim().toLowerCase() === lower,
+    (e) => core.length > 0 && coreName(e.name) === core,
+  ];
+  for (const rule of rules) {
+    const hits = entries.filter(rule);
+    if (hits.length === 1) return { ok: true, entry: hits[0]! };
+    if (hits.length > 1) {
+      return {
+        ok: false,
+        why: `"${raw}" could be ${hits.map((e) => `${e.name} [${e.key}]`).join(", ")}. Name one by its key.`,
+      };
+    }
+  }
+  const s = shopping(account);
+  const same = (x: { key: string; name: string }) =>
+    x.key === want || x.name.trim().toLowerCase() === lower || coreName(x.name) === core;
+  const derived = s.lines.find(same) ?? s.suggestions.find(same);
+  if (derived) {
+    return {
+      ok: false,
+      derived,
+      why: `Nobody wrote "${derived.name}" on the list: it is there because it ran out or a planned meal needs it. Answer about it instead (answer: as "skip" for not this trip, "never" for a one-off).`,
+    };
+  }
+  return { ok: false, why: `No written line is "${raw}".` };
+}
+
 /**
  * Settle the list against what came home. The receipt is ground truth: written
  * lines it satisfies are removed and "not this trip" skips on those items end.
@@ -365,8 +529,14 @@ export function settleAfterPurchase(
   const arrived = new Set(bought.filter(Boolean));
   if (!arrived.size) return { cleared: [], outstanding: shopping(account).lines };
 
+  const stock = fold(account);
+  const home = Object.fromEntries(
+    [...arrived].flatMap((id) => (stock[id] ? [[id, stock[id]] as const] : [])),
+  );
   const before = readList(account).entries;
-  const hit = before.filter((e) => arrived.has(e.item ?? "") || arrived.has(e.key));
+  const hit = before.filter(
+    (e) => arrived.has(e.item ?? "") || arrived.has(e.key) || cameHome(e.name, home),
+  );
   if (hit.length)
     removeFromList(
       account,
@@ -378,4 +548,31 @@ export function settleAfterPurchase(
     cleared: hit.map((e) => e.name),
     outstanding: shopping(account).lines,
   };
+}
+
+/**
+ * Whether a written line names something that just came home.
+ *
+ * A line is written in a shopper's words ("trash bags") and a receipt in the
+ * store's ("Brandco drawstring trash bags, 90 ct"), and a line with no ledger
+ * item has nothing else to be matched by. Strict first: the same name once
+ * pack sizes are set aside. Then a line of two words or more that the bought
+ * item's name ends with, because a product is named brand first, thing last.
+ * One word is never matched that way: "rice" is not "shrimp fried rice".
+ */
+export function cameHome(line: string, home: Readonly<Record<string, Item>>): boolean {
+  const core = coreName(line);
+  if (!core) return false;
+  if (itemsNamed(line, home).length || itemsNamed(core.replace(/-/g, " "), home).length) {
+    return true;
+  }
+  const want = core.split("-");
+  if (want.length < 2) return false;
+  const one = (w: string) => w.replace(/s$/, "");
+  return Object.values(home).some((it) => {
+    const have = coreName(it.name).split("-");
+    if (have.length < want.length) return false;
+    const end = have.slice(-want.length);
+    return want.every((w, i) => one(w) === one(end[i]!));
+  });
 }

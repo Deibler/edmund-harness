@@ -30,14 +30,20 @@ access:
 tools:
   - export_name: kitchenTools
     description: >-
-      Read (status, list, cookbook, recipe_get, requests), write (record, undo,
+      Decide and record a night's dinner (brief, dinner), keep what the
+      household has said and what to ask them (household),
+      read (status, list, inventory, cookbook, recipe_get, requests), write (record, undo,
       mark, recipe_save), plan (plan, plan_resolve), reconcile against the real
       shelves (check), stand up recurring texts (schedule), derive (insights,
       deals, prices_import), publish (accounts, site, chat) and answer what the
       site's passes wake the model for (ideas, explore, voice, shopping add).
     provides:
+      - kitchen_brief
+      - kitchen_dinner
+      - kitchen_household
       - kitchen_status
       - kitchen_list
+      - kitchen_inventory
       - kitchen_record
       - kitchen_undo
       - kitchen_plan
@@ -74,10 +80,18 @@ instructions:
   envelope_note: >-
     Any food, cooking, recipe, grocery, meal-planning or "what do we have"
     question starts with kitchen_status — in every chat, not just Alex's.
+    Dinner is its own path: for what to have tonight, a change of mind about
+    it, or word that it was made or is off, read kitchen_brief and record it
+    with kitchen_dinner, which replaces kitchen_plan for dinners. Put forward
+    what the last two weeks have been missing, chosen to fit what they are
+    aiming for. When one of them states a goal, a preference or a routine
+    about food, record their words with kitchen_household, and ask its open
+    questions one at a time when the conversation allows.
     Never claim what a kitchen has from memory or from a photo: a photo is a sample, not an
     audit, and "not tracked" is never the same claim as "you do not have it".
     Write back in the same turn anything you watched change. Before sending a
-    recipe, run kitchen_plan so ingredients are checked against real stock, and
+    recipe that is not a night's dinner, run kitchen_plan so ingredients are
+    checked against real stock, and
     leave the plan open until a human confirms the meal actually got cooked.
     For what to BUY use kitchen_shopping, not the out-or-low line in status:
     those are different questions, and answering the second as if it were the
