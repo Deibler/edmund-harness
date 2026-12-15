@@ -445,6 +445,22 @@ export class CronStore {
     return out;
   }
 
+  /**
+   * A session's jobs whose event starts with `prefix`, in every state, newest
+   * first. For a caller that must not schedule again what has already run or
+   * was cancelled: `listActive` can see neither, and that is how one dated
+   * commitment came to be given up to 14 turns (255 deadline jobs for 105
+   * commitments, measured 2026-12-15).
+   */
+  listByEventPrefix(sessionKey: string, prefix: string, limit = 500): CronJob[] {
+    const rows = this.db
+      .query(
+        "SELECT * FROM jobs WHERE session_key = ? AND substr(system_event, 1, ?) = ? ORDER BY created_at DESC, id DESC LIMIT ?",
+      )
+      .all(sessionKey, prefix.length, prefix, limit) as RawRow[];
+    return rows.map((r) => this.hydrate(r)).filter((j): j is CronJob => j !== null);
+  }
+
   nextDue(): CronJob | null {
     // Skip past any corrupt rows (hydrate quarantines them, so this loop
     // is bounded — each iteration either returns or removes one row).

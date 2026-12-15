@@ -16,14 +16,17 @@ import { appendFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { eaters, getAccount, updateAccount } from "./accounts.ts";
 import { loadCookbook } from "./cookbook.ts";
+import { evenings } from "./evenings.ts";
 import { fitScore } from "./fit.ts";
 import { isConvenience } from "./foods.ts";
+import { nightOf } from "./journal.ts";
 import { lastMade, madeIndex } from "./made.ts";
 import { moodFor, moodScore, readWeather } from "./mood.ts";
 import { loadProfiles } from "./profile.ts";
 import { type Cookable, type Recipe, cookable, menu, methodOf } from "./recipes.ts";
 import { fold, live } from "./store.ts";
 import type { Account } from "./types.ts";
+import { steerFrom } from "./variety.ts";
 
 /** Which meal a standing text is about. */
 export const MEALS = ["dinner", "lunch", "breakfast"] as const;
@@ -278,8 +281,10 @@ export function pickFor(
   acct: Account,
   meal: MealKind = "dinner",
   now = new Date(),
-  /** Recipe ids this schedule suggested in the last `REPEAT_DAYS`. */
+  /** Recipe ids put forward lately (`steerFor`): ranked below one that was not. */
   recent: ReadonlySet<string> = new Set(),
+  /** Recipe ids somebody turned down lately (`steerFor`): never texted back at them. */
+  refused: ReadonlySet<string> = new Set(),
 ): Pick | null {
   const items = fold(account);
   const written = new Set(loadCookbook(account).map((b) => b.id));
@@ -295,7 +300,11 @@ export function pickFor(
   // penalty loses to "everything is in the house" (+1000).
   const noMethod = new Set(acct.prefs?.avoid_methods ?? []);
   const all = menu(account).filter(
-    (r) => cats.has(r.cat) && !anchoredOnLunch(r) && !noMethod.has(methodOf(r) ?? ""),
+    (r) =>
+      cats.has(r.cat) &&
+      !anchoredOnLunch(r) &&
+      !noMethod.has(methodOf(r) ?? "") &&
+      !refused.has(r.id),
   );
   if (!all.length) return null;
 
@@ -449,6 +458,36 @@ export type FireResult = {
 };
 
 /**
+ * What a schedule's pick is steered away from: its own picks of the last
+ * week and, for a dinner, what the nights on record hold (`steerFrom`): the
+ * dinners anybody put forward or cooked lately, and the ones turned down.
+ *
+ * The text has to arrive, so a journal that cannot be read costs the pick
+ * what the journal knew and nothing else.
+ */
+export function steerFor(
+  account: string,
+  acct: Account,
+  d: { meal?: Dinner["meal"]; picks?: Dinner["picks"] },
+  now = new Date(),
+): { recent: Set<string>; refused: Set<string> } {
+  const cutoff = dayKeyOf(new Date(now.getTime() - REPEAT_DAYS * 86_400_000));
+  const recent = new Set((d.picks ?? []).filter((p) => p.day >= cutoff).map((p) => p.recipe));
+  if ((d.meal ?? "dinner") !== "dinner") return { recent, refused: new Set() };
+  try {
+    const seen = steerFrom([...evenings(account, { acct }).values()], nightOf(now));
+    for (const id of seen.had) recent.add(id);
+    return { recent, refused: seen.refused };
+  } catch (e) {
+    // In the watch pass's own log, in its form: a time, the household, what happened.
+    console.error(
+      `${now.toISOString().replace("T", " ").slice(0, 19)} ${account}: the nights on record could not be read for the dinner text (${(e as Error).message}); steering by its own picks only`,
+    );
+    return { recent, refused: new Set() };
+  }
+}
+
+/**
  * Fire one schedule: pick, text whoever is still owed, and ask for a page if the
  * dish is not written. Marked fired for the day only once everybody has it;
  * each success is recorded so a retry reaches only those still owed.
@@ -476,9 +515,8 @@ export function fire(account: string, d: Dinner, now = new Date()): FireResult {
     return res;
   }
 
-  const cutoff = dayKeyOf(new Date(now.getTime() - REPEAT_DAYS * 86_400_000));
-  const recent = new Set((d.picks ?? []).filter((p) => p.day >= cutoff).map((p) => p.recipe));
-  const pick = pickFor(account, acct, d.meal, now, recent);
+  const steer = steerFor(account, acct, d, now);
+  const pick = pickFor(account, acct, d.meal, now, steer.recent, steer.refused);
   const url = pick?.written ? recipeUrl(acct, pick.recipe.id) : null;
   const shopping = live(account).filter((i) => i.level === "out" || i.level === "low").length;
   const body = composeText(pick, d, acct, url, shopping);

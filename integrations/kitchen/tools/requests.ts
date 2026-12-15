@@ -216,7 +216,7 @@ export function requestTools(ctx: ToolContext): ToolDef[] {
                   case "voice":
                     return `${head}\n  asked out loud${r.recipe ? ` on ${r.recipe}${r.step ? ` step ${r.step}` : ""}` : ""}: ${r.text ?? ""}\n  answer: kitchen_voice profile:"${r.profile ?? ""}" rid:"${r.rid ?? ""}" say:"..."`;
                   case "addlist":
-                    return `${head}\n  wants ${r.name ?? r.recipe} shopped for; picked: ${[...(r.items ?? []), ...(r.missing ?? [])].join(", ") || "(nothing)"}\n  answer: kitchen_status, then kitchen_shopping add:[...] key:"${requestKey(r)}"`;
+                    return `${head}\n  wants ${r.name ?? r.recipe} shopped for; picked: ${[...(r.items ?? []), ...(r.missing ?? [])].join(", ") || "(nothing)"}\n  answer: kitchen_status, then kitchen_shopping add:[{name, amount, cat, by:"${r.profile ?? "household"}"}] key:"${requestKey(r)}"`;
                   case "explore":
                     return `${head}\n  wants dishes unlike anything this house cooks${r.text?.trim() ? `, theme: ${r.text.trim()}` : ""}\n  answer: kitchen_explore action:"brief", then action:"save"`;
                   case "idearecipe":

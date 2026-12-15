@@ -165,7 +165,7 @@ export function describeRequest(acct: Account, r: MakeRequest): string {
       return `${who} asked out loud from ${r.recipe ? `step ${r.step ?? "?"} of ${q(dish)}` : "the site"}: ${q(r.text)}\n   kitchen_voice profile:${q(r.profile)} rid:${q(r.rid)} say:"<the answer, under 70 words, spoken English, built on what kitchen_status says is actually in the house>"`;
     case "addlist": {
       const picked = [...(r.items ?? []), ...(r.missing ?? [])].filter(Boolean);
-      return `${who} wants what ${q(dish)} needs on the shopping list; picked: ${picked.join(", ") || "(nothing named)"}\n   kitchen_status first, then kitchen_shopping add:[{name, amount, cat}] key:${q(key)}: real supermarket products, nothing the house already owns, basics assumed unless status says otherwise`;
+      return `${who} wants what ${q(dish)} needs on the shopping list; picked: ${picked.join(", ") || "(nothing named)"}\n   kitchen_status first, then kitchen_shopping add:[{name, amount, cat, by:${q(r.profile ?? "household")}}] key:${q(key)}: real supermarket products, nothing the house already owns, basics assumed unless status says otherwise`;
     }
     case "explore":
       return (
@@ -324,6 +324,12 @@ export function wakeForRequests(
 /** The most items one review asks about. More than this and none get real thought. */
 export const REVIEW_MAX = 15;
 
+/** Something else for the morning's one unattended turn, beside the review. */
+export type MorningPart = { key: string; text: string };
+
+/** The wake key of a day's inventory review. */
+export const reviewKey = (now = Date.now()) => `review:${new Date(now).toISOString().slice(0, 10)}`;
+
 function reviewText(acct: Account, items: Evidence[]): string {
   return [
     `[Kitchen · ${householdTitle(acct)}] Morning inventory review. Nobody asked for this and nobody sees it.`,
@@ -342,24 +348,46 @@ function reviewText(acct: Account, items: Evidence[]): string {
     'Then kitchen_inventory action:"assess" verdicts:[{item, verdict, reason}], with the reason',
     "in a few plain words. Nothing is removed yet: low and gone are raised in the next",
     '"did you make it?" follow-up and assumed only if nobody answers.',
-    "",
-    QUIET,
   ].join("\n");
 }
 
-/** Wake the household's session to review what the kitchen is unsure of. Once per day. */
+/**
+ * Wake the household's session for the morning's unattended work: the review
+ * of what the kitchen is unsure of, and whatever else the morning holds
+ * (`also`: the night's dinner to plan). One event and one turn for both, so a
+ * morning with both costs one turn and not two. Each part has its own key and
+ * is held or sent on its own: a part already asked for today is left out.
+ */
 export function wakeForReview(
   account: string,
   acct: Account,
   items: Evidence[],
-  opts: WakeOpts = {},
+  opts: WakeOpts & { also?: MorningPart | null } = {},
 ): WakeResult {
-  if (!items.length) return { woke: [], held: [] };
-  const day = new Date(opts.now ?? Date.now()).toISOString().slice(0, 10);
+  const { also, ...rest } = opts;
   const shown = items.slice(0, REVIEW_MAX);
-  return wake(account, acct, [{ key: `review:${day}`, line: "" }], {
-    ...opts,
-    text: () => reviewText(acct, shown),
+  const review = reviewKey(opts.now);
+  const parts: WakeItem[] = [
+    ...(shown.length ? [{ key: review, line: "" }] : []),
+    ...(also ? [{ key: also.key, line: "" }] : []),
+  ];
+  if (!parts.length) return { woke: [], held: [] };
+  return wake(account, acct, parts, {
+    ...rest,
+    text: (due) => {
+      const keys = new Set(due.map((d) => d.key));
+      const texts = [
+        keys.has(review) ? reviewText(acct, shown) : null,
+        also && keys.has(also.key) ? also.text : null,
+      ].filter((t): t is string => t !== null);
+      return texts.length > 1
+        ? [
+            "Two things this morning, in one turn. Do the first, then the second.",
+            ...texts.map((t, i) => `${i === 0 ? "FIRST" : "SECOND"}\n${t}`),
+            QUIET.replace("When it is done", "When both are done"),
+          ].join("\n\n")
+        : `${texts[0]}\n\n${QUIET}`;
+    },
   });
 }
 
@@ -383,7 +411,7 @@ export function followupText(acct: Account, due: Due, offers: string[], session:
     "",
     "No paragraphs, no explaining how you know, nothing that needs a long answer. When they reply:",
     `  - made it or not: kitchen_plan_resolve plan:"${plan.id}" made:true|false`,
-    "  - yes, add it: kitchen_shopping add:[...]",
+    "  - yes, add it: kitchen_shopping add:[{name, by:<who said yes>}]",
     '  - still have it, or it is gone: kitchen_inventory action:"assess" told:true verdicts:[...]',
     "Anything they do not mention is assumed in two days.",
     "",
@@ -430,7 +458,7 @@ export function noteEventText(account: string, acct: Account, brief: NoteBrief):
     noteText(brief.lines),
     "",
     `1. request_access for Notes, open_application Notes, and open "${title}" from the note list. Touch no other note.`,
-    "2. Screenshot and read it. Below the sentinel line is the household's own: anything new there is an item somebody wants. Put it on the list with kitchen_shopping add (by: whoever wrote it, when you can tell), then delete it from below the line.",
+    "2. Screenshot and read it. Below the sentinel line is the household's own: anything new there is an item somebody wants. Put it on the list with kitchen_shopping add (by: whoever wrote it, household when you cannot tell), then delete it from below the line.",
     brief.gone === null
       ? "3. Above the sentinel, leave every line that is not in the list where it is."
       : `3. ${THEIRS_ABOVE}`,

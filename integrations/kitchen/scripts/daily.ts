@@ -6,6 +6,9 @@
  *   1. Leftovers nobody logged eating are retired.
  *   2. The inventory is reviewed (`review.ts`): suspicions that waited long
  *      enough are settled, and uncertain items go to the household's session.
+ *      On a night the household gets a dinner text that nobody has spoken for,
+ *      the same turn plans the dinner (`tonight.ts`); the text itself is
+ *      delivered later by the watch pass, from what that turn records.
  *   3. Ideas built on food that is gone are retired.
  *   4. Missing dish photos are generated and the site is re-rendered.
  *   5. Real breakage is reported.
@@ -21,10 +24,10 @@ import { siteStatus } from "../src/host.ts";
 import { pruneIdeas } from "../src/ideas.ts";
 import { photographMissing } from "../src/photos.ts";
 import { cookable, loadRecipes, offered } from "../src/recipes.ts";
-import { morningReview } from "../src/review.ts";
 import { loadKitchenSettings } from "../src/settings.ts";
 import { writeSite } from "../src/site.ts";
 import { live } from "../src/store.ts";
+import { morningTurn, planKey } from "../src/tonight.ts";
 
 async function runAccount(id: string): Promise<void> {
   const acct = getAccount(id);
@@ -40,15 +43,24 @@ async function runAccount(id: string): Promise<void> {
     console.log("  swept nothing");
   }
 
-  // 2. Review the inventory.
-  const review = morningReview(id, acct);
+  // 2. Review the inventory and, on a night they get a dinner text that nobody
+  // has spoken for, plan the dinner: one turn for both.
+  const { night, review } = morningTurn(id, acct);
   for (const a of review.settled.assumed) console.log(`  assumed ${a.verdict}: ${a.id}`);
   if (review.settled.dropped.length)
     console.log(`  suspicions withdrawn: ${review.settled.dropped.join(", ")}`);
   if (review.held.length) console.log(`  held for follow-up: ${review.held.join(", ")}`);
-  for (const x of review.wake?.woke ?? [])
-    console.log(`  woke ${x.session} to review ${review.reviewed.length} item(s), job ${x.job}`);
-  for (const h of review.wake?.held ?? []) console.log(`  review not asked for: ${h.why}`);
+  for (const x of review.wake?.woke ?? []) {
+    const what = [
+      x.keys.some((k) => k.startsWith("review:"))
+        ? `review ${review.reviewed.length} item(s)`
+        : null,
+      night && x.keys.includes(planKey(night)) ? `plan dinner for ${night}` : null,
+    ].filter(Boolean);
+    console.log(`  woke ${x.session} to ${what.join(" and ")}, job ${x.job}`);
+  }
+  for (const h of review.wake?.held ?? []) console.log(`  not asked for (${h.key}): ${h.why}`);
+  if (!night) console.log("  no dinner to plan this morning");
 
   // 3. Retire ideas built on food that is gone.
   const items = live(id);

@@ -11,11 +11,13 @@ import {
   getRecipe,
   groupRecipes,
   loadCookbook,
+  newRecipeId,
   saveRecipe,
-  variantId,
 } from "../src/cookbook.ts";
+import { isPantryBasic } from "../src/foods.ts";
+import { type Linked, linkNeeds } from "../src/named.ts";
 import { writtenAvoids } from "../src/recipes.ts";
-import { slug } from "../src/store.ts";
+import { fold } from "../src/store.ts";
 import { Acct, text, withAccount } from "./shared.ts";
 
 const IngredientS = z.object({
@@ -50,7 +52,9 @@ const StepS = z.object({
       }),
     )
     .nullish()
-    .describe("Ingredients this step uses, with per-step amounts."),
+    .describe(
+      "Ingredients this step uses, with per-step amounts. An empty list for a step that adds nothing (resting, plating, serving).",
+    ),
   /** The step as single actions; the recipe page renders one per line. */
   parts: z
     .array(z.string())
@@ -97,10 +101,12 @@ const CONCURRENT = new RegExp(
  * save result. Such a recipe still saves and renders, so the problems are named
  * at the moment they are cheap to fix.
  */
-function stepWarnings(steps: BuiltRecipe["steps"]): string {
+function stepWarnings(steps: BuiltRecipe["steps"], addsNothing = new Set<number>()): string {
   const list = (ns: number[]) => `step${ns.length === 1 ? "" : "s"} ${ns.join(", ")}`;
   // Without `uses` the page infers ingredients and shows the whole-dish amount.
-  const bare = steps.filter((s) => !s.uses?.length).map((s) => s.n);
+  // A step sent with an empty list was said to add nothing (resting, plating):
+  // warning about it made every recipe with such a step be saved twice.
+  const bare = steps.filter((s) => !s.uses?.length && !addsNothing.has(s.n)).map((s) => s.n);
   const unsplit = steps.filter((s) => !s.parts?.length).map((s) => s.n);
   const wordy = steps
     .filter((s) => s.parts?.length && s.body && s.body.length > 220)
@@ -110,7 +116,7 @@ function stepWarnings(steps: BuiltRecipe["steps"]): string {
     .map((s) => s.n);
   return `${
     bare.length
-      ? `\n\nNOT FINISHED: ${list(bare)} came back with no ingredients of their own, so the page will infer them and show the SHOPPING amount instead of the amount for that step. Save again with a "uses" on each.`
+      ? `\n\nNOT FINISHED: ${list(bare)} came back with no ingredients of their own, so the page will infer them and show the SHOPPING amount instead of the amount for that step. Save again with a "uses" on each (an empty list for a step that adds nothing).`
       : ""
   }${
     unsplit.length
@@ -125,6 +131,23 @@ function stepWarnings(steps: BuiltRecipe["steps"]): string {
       ? `\n\nCONCURRENCY: ${list(juggling)} asks the cook to do two things at once ("while that cooks", "meanwhile"). Split it so each step is one task and anything that must be ready first happens in an earlier step.`
       : ""
   }`;
+}
+
+/** What saving did with the ingredient ids, so nobody has to look each one up. */
+function linkNote(links: Linked): string {
+  const out: string[] = [];
+  if (links.moved.length) {
+    out.push(
+      `Matched to the house by name: ${links.moved.map((m) => `${m.from} is ${m.name} (${m.to})`).join("; ")}.`,
+    );
+  }
+  const unknown = links.unknown.filter((u) => !isPantryBasic(u));
+  if (unknown.length) {
+    out.push(
+      `The ledger has never held: ${unknown.join(", ")}. If one of them is in the house under another name, use that name; otherwise it is something to buy.`,
+    );
+  }
+  return out.length ? `\n\n${out.join("\n")}` : "";
 }
 
 /**
@@ -175,7 +198,12 @@ export function recipeTools(ctx: ToolContext): ToolDef[] {
         "cluttering the catalog as unrelated dinners.",
       inputSchema: z.object({
         account: Acct,
-        id: z.string().nullish().describe("Omit for a variant; it is derived from base + name."),
+        id: z
+          .string()
+          .nullish()
+          .describe(
+            "Leave it out: the id is made from the name (under the base for a variant), cut to fit. Give it only to save over a recipe that already has one.",
+          ),
         base: z.string().nullish().describe("Parent recipe id when this is a variant."),
         name: z.string(),
         desc: z.string(),
@@ -203,7 +231,16 @@ export function recipeTools(ctx: ToolContext): ToolDef[] {
       }),
       handler: (a) =>
         withAccount(ctx, a.account, (id) => {
-          const rid = a.id ?? (a.base ? variantId(a.base, a.name) : slug(a.name));
+          const rid = a.id ?? newRecipeId(id, a.name, a.base);
+          // An ingredient written as the item's name is given the item's id, so
+          // the house check and the shelves mean the same thing by it.
+          const links = linkNeeds(a.needs as BuiltRecipe["needs"], fold(id));
+          // Steps sent with an empty `uses`: said to add nothing, as opposed to not said.
+          const addsNothing = new Set(
+            (a.steps as z.infer<typeof StepS>[])
+              .filter((s) => Array.isArray(s.uses) && s.uses.length === 0)
+              .map((s) => s.n),
+          );
           const saved = saveRecipe(id, {
             id: rid,
             base: a.base ?? null,
@@ -212,7 +249,7 @@ export function recipeTools(ctx: ToolContext): ToolDef[] {
             minutes: a.minutes,
             serves: a.serves,
             cat: a.cat,
-            needs: a.needs as BuiltRecipe["needs"],
+            needs: links.needs,
             ingredients: (a.ingredients as z.infer<typeof IngredientS>[]).map((i) => ({
               name: i.name,
               amount: i.amount,
@@ -238,7 +275,7 @@ export function recipeTools(ctx: ToolContext): ToolDef[] {
             builtBy: ctx.sessionKey ?? null,
           });
           return text(
-            `Saved "${saved.name}" as ${saved.id}${saved.base ? ` (variant of ${saved.base})` : ""}. Re-render the site to publish it.${avoidWarning(id, saved)}${stepWarnings(saved.steps)}`,
+            `Saved "${saved.name}" as ${saved.id}${saved.base ? ` (variant of ${saved.base})` : ""}. Re-render the site to publish it.${linkNote(links)}${avoidWarning(id, saved)}${stepWarnings(saved.steps, addsNothing)}`,
           );
         }),
     },

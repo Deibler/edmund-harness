@@ -27,7 +27,7 @@ writeFileSync(
   JSON.stringify({
     version: 1,
     tenants: Object.fromEntries(
-      ["ev", "as", "fu", "rv", "st", "av", "sc"].map((id) => [
+      ["ev", "as", "fu", "rv", "st", "av", "sc", "mt"].map((id) => [
         id,
         {
           name: id,
@@ -52,7 +52,7 @@ const { shopping } = await import("../src/shopping.ts");
 const { noteLines } = await import("../src/notelist.ts");
 const { menu } = await import("../src/recipes.ts");
 const { saveIdeas } = await import("../src/ideas.ts");
-const { followupText } = await import("../src/wake.ts");
+const { followupText, wakeForReview } = await import("../src/wake.ts");
 const { append, fold, readLog } = await import("../src/store.ts");
 
 const DAY = 86_400_000;
@@ -375,6 +375,107 @@ describe("morning review", () => {
     const r = morningReview(A, getAccount(A)!, { now: NOW + DAY, create });
     expect(r.reviewed).toEqual([]);
     expect(jobs).toHaveLength(0);
+  });
+});
+
+/* ── the morning's one turn ───────────────────────────────────────────────── */
+
+describe("the morning's one turn", () => {
+  const A = "mt";
+  const QUIET = "reply with exactly KEEP_QUIET.";
+  buy(A, { id: "kiwi", name: "Kiwi", cat: "produce", loc: "fridge" }, 25);
+  const plan = (day: string) => ({
+    key: `dinner:${day}`,
+    text: `[Kitchen · mt] Plan tonight's dinner (${day}).`,
+  });
+  const collector = () => {
+    const jobs: JobInput[] = [];
+    return {
+      jobs,
+      create: (i: JobInput) => {
+        jobs.push(i);
+        return { id: `j${jobs.length}` };
+      },
+    };
+  };
+
+  test("a review and a dinner to plan are one event, the review first", () => {
+    const { jobs, create } = collector();
+    const part = plan("2026-09-23");
+    const r = morningReview(A, getAccount(A)!, { now: NOW, create, also: part });
+    expect(jobs).toHaveLength(1);
+    const ev = jobs[0]!.systemEvent;
+    expect(ev.startsWith("Two things this morning, in one turn.")).toBe(true);
+    expect(ev.indexOf("Morning inventory review")).toBeGreaterThan(0);
+    expect(ev.indexOf("Morning inventory review")).toBeLessThan(ev.indexOf(part.text));
+    expect(ev).toContain("Kiwi [kiwi, fridge]");
+    expect(ev.match(/KEEP_QUIET/g)).toHaveLength(1);
+    expect(ev.endsWith(`When both are done, ${QUIET}`)).toBe(true);
+    expect(r.wake?.woke[0]?.keys).toEqual(["review:2026-09-23", part.key]);
+    expect(r.reviewed).toEqual(["kiwi"]);
+  });
+
+  test("a morning with only a dinner to plan is the plan alone", () => {
+    const { jobs, create } = collector();
+    const part = plan("2026-09-24");
+    const r = morningReview(A, getAccount(A)!, { now: NOW + DAY, create, also: part });
+    expect(r.reviewed).toEqual([]);
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]!.sessionKey).toBe(SAM);
+    expect(jobs[0]!.systemEvent).toBe(`${part.text}\n\nWhen it is done, ${QUIET}`);
+    expect(r.wake?.woke[0]?.keys).toEqual([part.key]);
+  });
+
+  test("a dinner already asked for this morning is not asked for again", () => {
+    const { jobs, create } = collector();
+    const part = plan("2026-09-24");
+    const r = morningReview(A, getAccount(A)!, { now: NOW + DAY + 60_000, create, also: part });
+    expect(jobs).toHaveLength(0);
+    expect(r.wake?.held).toEqual([{ key: part.key, why: "recent" }]);
+  });
+
+  test("a morning with neither wakes nobody", () => {
+    const { jobs, create } = collector();
+    const r = morningReview(A, getAccount(A)!, { now: NOW + DAY + 120_000, create });
+    expect(jobs).toHaveLength(0);
+    expect(r.wake).toBeNull();
+  });
+
+  test("items count as shown only when the review itself went out", () => {
+    const T = NOW + 2 * DAY;
+    const { jobs, create } = collector();
+    buy(A, { id: "zucchini", name: "Zucchini", cat: "produce", loc: "fridge" }, 11);
+    const unsure = evidence(A, { now: T }).filter((e) => e.item.id === "zucchini");
+    expect(unsure).toHaveLength(1);
+    // The day's review has been asked for once already, by something else.
+    wakeForReview(A, getAccount(A)!, unsure, { now: T, create });
+    expect(jobs).toHaveLength(1);
+    const part = plan("2026-09-25");
+    const r = morningReview(A, getAccount(A)!, { now: T + 60_000, create, also: part });
+    expect(jobs).toHaveLength(2);
+    expect(jobs[1]!.systemEvent).toBe(`${part.text}\n\nWhen it is done, ${QUIET}`);
+    expect(r.wake?.woke[0]?.keys).toEqual([part.key]);
+    expect(r.wake?.held).toEqual([{ key: "review:2026-09-25", why: "recent" }]);
+    expect(followups.reviewedRecently(followups.readFollowups(A), "zucchini", T + 60_000)).toBe(
+      false,
+    );
+  });
+  test("a part asked for earlier is left out of a later event that morning", () => {
+    const T = NOW + 6 * DAY;
+    const { jobs, create } = collector();
+    const part = plan("2026-09-29");
+    // The dinner is asked for on its own first.
+    wakeForReview(A, getAccount(A)!, [], { now: T, create, also: part });
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]!.systemEvent.startsWith(part.text)).toBe(true);
+    // The review follows a minute later: it goes, and the plan is not in it.
+    const r = morningReview(A, getAccount(A)!, { now: T + 60_000, create, also: part });
+    expect(r.reviewed).toContain("zucchini");
+    expect(jobs).toHaveLength(2);
+    expect(jobs[1]!.systemEvent).toContain("Zucchini [zucchini, fridge]");
+    expect(jobs[1]!.systemEvent).not.toContain(part.text);
+    expect(jobs[1]!.systemEvent.endsWith(`When it is done, ${QUIET}`)).toBe(true);
+    expect(r.wake?.held).toEqual([{ key: part.key, why: "recent" }]);
   });
 });
 

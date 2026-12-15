@@ -224,7 +224,7 @@ export function ownLinesText(gone: string[] | null): string {
 
 /** A line above the sentinel that is neither the list's nor a named one of Edmund's. */
 export const THEIRS_ABOVE =
-  "Above the sentinel, any other line not in the list is the household's, even one between your lines or one of yours they reworded. Never delete it: put it on the list with kitchen_shopping add, name exactly as written (by: whoever wrote it, when you can tell), and leave it where it is; it stands for that line, so do not write it again.";
+  "Above the sentinel, any other line not in the list is the household's, even one between your lines or one of yours they reworded. Never delete it: put it on the list with kitchen_shopping add, name exactly as written (by: whoever wrote it, household when you cannot tell), and leave it where it is; it stands for that line, so do not write it again.";
 
 /** The brief as a tool reply prints it: whose lines may go, then the lines. */
 export function briefText(brief: NoteBrief): string {

@@ -23,6 +23,7 @@
  * script takes a new import; removing an entry needs the same search.
  */
 import { expect, test } from "bun:test";
+import { getRecipe, saveRecipe, variantId } from "../integrations/kitchen/src/cookbook.ts";
 import { addToList, listPath, readList, removeFromList } from "../integrations/kitchen/src/list.ts";
 import { restockPath, skip } from "../integrations/kitchen/src/restock.ts";
 import { shopping, tripCount } from "../integrations/kitchen/src/shopping.ts";
@@ -63,6 +64,9 @@ import { createSmsSender } from "../src/sms/sender.ts";
 import { smsChatGuidFor } from "../src/sms/session.ts";
 
 const SANDBOX_API: Record<string, Record<string, unknown>> = {
+  // Imported by relative path, which the 2026-11-25 search for absolute paths
+  // did not see: found on 2026-12-15, when knip called `variantId` unused.
+  "integrations/kitchen/src/cookbook.ts": { getRecipe, saveRecipe, variantId },
   "integrations/kitchen/src/list.ts": { addToList, listPath, readList, removeFromList },
   "integrations/kitchen/src/restock.ts": { restockPath, skip },
   "integrations/kitchen/src/shopping.ts": { shopping, tripCount },
@@ -115,5 +119,5 @@ test("every name a sandbox script imports is still exported from the same path",
 
 test("the list is not empty by accident", () => {
   const count = Object.values(SANDBOX_API).reduce((n, names) => n + Object.keys(names).length, 0);
-  expect(count).toBe(54);
+  expect(count).toBe(57);
 });

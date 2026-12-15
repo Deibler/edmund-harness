@@ -20,15 +20,50 @@ import { describe, due, fire } from "../src/schedules.ts";
 import { loadKitchenSettings } from "../src/settings.ts";
 import { shopping } from "../src/shopping.ts";
 import { writeSite } from "../src/site.ts";
+import { deliverPlanned, standDown } from "../src/tonight.ts";
 import { wakeForFollowup, wakeForRequests } from "../src/wake.ts";
 
 const stamp = () => new Date().toISOString().replace("T", " ").slice(0, 19);
 
-/** Fire this household's due dinner texts. Each schedule fails independently. */
+/**
+ * Tonight's dinner text. The dinner recorded for the night goes at its own
+ * time (`tonight.ts`); the formula's schedules fire only on a night nobody has
+ * spoken for. Each step fails independently, and a failure in the first two
+ * leaves the formula to send, so a text still arrives.
+ */
 function fireDue(id: string): void {
   const acct = getAccount(id);
   if (!acct) return;
-  for (const d of due(acct)) {
+  try {
+    const res = deliverPlanned(id, acct);
+    if (res?.sent.length) {
+      console.log(
+        `${stamp()} ${id}: dinner text for ${res.proposal.dish.name}${res.plain ? " (plain line, it was recorded with no text)" : ""} -> ${res.sent.join(", ")}`,
+      );
+    }
+    for (const f of res?.failed ?? []) {
+      console.error(
+        `${stamp()} ${id}: could not text ${f.principal} tonight's dinner (${res?.proposal.dish.name}): ${f.why}`,
+      );
+    }
+  } catch (e) {
+    console.error(`${stamp()} ${id}: recorded dinner text FAILED ${(e as Error).message}`);
+  }
+
+  let pending = due(acct);
+  if (pending.some((d) => d.meal === "dinner")) {
+    try {
+      // Marks the schedule fired for the day, so this is said once.
+      const why = standDown(id, acct);
+      if (why) {
+        console.log(`${stamp()} ${id}: the formula's dinner text is not sent: ${why}`);
+        pending = pending.filter((d) => d.meal !== "dinner");
+      }
+    } catch (e) {
+      console.error(`${stamp()} ${id}: stand-down check FAILED ${(e as Error).message}`);
+    }
+  }
+  for (const d of pending) {
     try {
       const res = fire(id, d);
       const who = res.sent.length ? res.sent.join(", ") : "nobody";

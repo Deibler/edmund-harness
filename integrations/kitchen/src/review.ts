@@ -21,7 +21,14 @@ import {
   suspect,
 } from "./followups.ts";
 import type { Account } from "./types.ts";
-import { REVIEW_MAX, type WakeOpts, type WakeResult, wakeForReview } from "./wake.ts";
+import {
+  type MorningPart,
+  REVIEW_MAX,
+  type WakeOpts,
+  type WakeResult,
+  reviewKey,
+  wakeForReview,
+} from "./wake.ts";
 
 export type ReviewResult = {
   settled: Settled;
@@ -35,7 +42,7 @@ export type ReviewResult = {
 export function morningReview(
   account: string,
   acct: Account,
-  opts: { now?: number; create?: WakeOpts["create"] } = {},
+  opts: { now?: number; create?: WakeOpts["create"]; also?: MorningPart | null } = {},
 ): ReviewResult {
   const now = opts.now ?? Date.now();
   const settled = settleSuspects(account, now);
@@ -59,12 +66,19 @@ export function morningReview(
   );
 
   const shown = doubtful.slice(0, REVIEW_MAX);
-  const wake = shown.length
-    ? wakeForReview(account, acct, shown, { now, ...(opts.create ? { create: opts.create } : {}) })
-    : null;
+  // The review and whatever else the morning holds go out as one turn.
+  const wake =
+    shown.length || opts.also
+      ? wakeForReview(account, acct, shown, {
+          now,
+          ...(opts.create ? { create: opts.create } : {}),
+          ...(opts.also ? { also: opts.also } : {}),
+        })
+      : null;
   // Shown counts as reviewed, answered or not, so the same item is not put in
-  // front of the model every morning.
-  if (wake?.woke.length)
+  // front of the model every morning. Only when the review itself went out: a
+  // morning that woke for dinner alone showed nobody these items.
+  if (wake?.woke.some((w) => w.keys.includes(reviewKey(now))))
     markReviewed(
       account,
       shown.map((e) => e.item.id),
