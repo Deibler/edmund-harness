@@ -170,3 +170,38 @@ describe("choosing a loadout", () => {
     expect(src).toContain("`conn=${connections}`,");
   });
 });
+
+describe("what Codex hands a tool server", () => {
+  function codexServers(path: string): Record<string, { env_vars?: string[] }> {
+    const [, override] = codexMcpConfigArgs(path);
+    return (
+      Bun.TOML.parse(override!.replace(/^mcp_servers=/, "mcp_servers = ")) as {
+        mcp_servers: Record<string, { env_vars?: string[] }>;
+      }
+    ).mcp_servers;
+  }
+
+  test("every server running the harness's own source gets the session's environment", () => {
+    // Codex starts a server with only the variables named for it. The list
+    // went to the server called "edmund-harness" alone, and the screen-control
+    // server, which reads the same variables, served no tools to anyone.
+    const c = ConfigSchema.parse({
+      self: { handles: [] },
+      allowlist: { dm: [], groups: [] },
+      identity: {},
+      computer_use: { enabled: true },
+      mcp_servers: {
+        outside: { type: "stdio", command: "/usr/bin/env", args: ["node", "/opt/elsewhere/x.js"] },
+      },
+    });
+    c.paths.data_dir = dir;
+    const translated = codexServers(ensureMcpConfig(c).default);
+    for (const name of ["edmund-harness", "computer"]) {
+      expect(translated[name]?.env_vars).toContain("EDMUND_SESSION_KEY");
+      expect(translated[name]?.env_vars).toContain("EDMUND_CONFIG_PATH");
+    }
+    // Somebody else's server is not handed the harness's keys.
+    expect(translated.outside).toBeDefined();
+    expect(translated.outside?.env_vars).toBeUndefined();
+  });
+});

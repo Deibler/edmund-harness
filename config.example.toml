@@ -34,6 +34,15 @@ effort = "high"
 # plugin_dirs = ["data/plugins/example-plugin"]
 # Detached research/sub-agent model. Uses the same automatic CLI selection.
 agent_model = "claude-sonnet-5"
+# Catch-up summaries and the research planner, the two small helpers with no
+# setting of their own.
+# background_model = "claude-haiku-4-5"
+#
+# Every model setting in this file is run by the CLI its name belongs to: a
+# `gpt-*` (or `o3`, `codex-*`) name by Codex, anything else by Claude Code.
+# They mix freely: a Claude main model with Codex sub-agents, a Codex main
+# model with a Claude judge, and so on. `edmund` logs a warning at start for
+# any setting whose CLI is missing.
 # Omit to inherit `effort`.
 # agent_effort = "high"
 
@@ -911,6 +920,12 @@ effort = "xhigh"
 # at this point the thread id is dropped and the next turn cold-starts from
 # recent history. Keep it comfortably under the model's real window.
 threshold_tokens = 200000
+# A GPT model on a ChatGPT plan is not billed by the call: what runs out is
+# the plan's allowance for its window (a week on most plans), and at 100%
+# every turn on that model fails until the window starts over. The spend
+# ledger books each run's tokens and the meter; the operator is texted once
+# as the meter passes each of these. An empty list turns the text off.
+allowance_alert_percent = [75, 90]
 
 # The skill curator — a daily background pass that looks across ALL
 # conversations for a job that keeps recurring in unrelated rooms, and writes

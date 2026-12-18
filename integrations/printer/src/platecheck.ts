@@ -1,4 +1,4 @@
-import { runClaudeOneShot } from "../../../src/claude/one-shot.ts";
+import { runModelOneShot } from "../../../src/model/one-shot.ts";
 import type { PlateLook } from "./gate.ts";
 
 /**
@@ -37,7 +37,7 @@ export async function lookAtPlate(
   frameMs: number,
   model: string,
 ): Promise<PlateLook> {
-  const r = await runClaudeOneShot({
+  const r = await runModelOneShot({
     args: [
       "--model",
       model,
@@ -49,6 +49,9 @@ export async function lookAtPlate(
       PLATE_PROMPT,
     ],
     input: `Image: ${imagePath}`,
+    // The model may be a Codex one, which is handed the file instead of
+    // opening it.
+    images: [imagePath],
     timeoutMs: 120_000,
   });
   if (!r.ok || !r.text.trim()) {

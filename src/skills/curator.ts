@@ -580,6 +580,7 @@ export async function runCurator(deps: CuratorDeps): Promise<CuratorOutcome> {
     subsystem: "skill-curator",
     model: r.model ?? cfg.model,
     costUsd: r.costUsd,
+    planTokens: r.planTokens,
     durMs: r.durationMs,
   });
   if (!r.ok) {

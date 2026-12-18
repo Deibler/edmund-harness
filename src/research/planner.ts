@@ -83,6 +83,7 @@ export async function planWithHaiku(
       subsystem: "research-planner",
       model: res.model ?? model,
       costUsd: res.costUsd,
+      planTokens: res.planTokens,
       durMs: res.durationMs,
     });
   }

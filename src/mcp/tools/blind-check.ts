@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { z } from "zod";
-import { runClaudeOneShot } from "../../claude/one-shot.ts";
+import { runModelOneShot } from "../../model/one-shot.ts";
 import { assertPathSafe } from "../../util/path-safety.ts";
 import type { ToolContext } from "../context.ts";
 import type { ToolDef } from "./types.ts";
@@ -44,7 +44,7 @@ export function blindCheckTools(ctx: ToolContext): ToolDef[] {
           };
         }
         const model = ctx.config.claude.agent_model || ctx.config.claude.model;
-        const r = await runClaudeOneShot({
+        const r = await runModelOneShot({
           args: [
             "--model",
             model,
@@ -56,6 +56,9 @@ export function blindCheckTools(ctx: ToolContext): ToolDef[] {
             BLIND_CHECK_PROMPT,
           ],
           input: `Image: ${args.image_path}`,
+          // The model may be a Codex one ([claude].agent_model), which is
+          // handed the file instead of opening it.
+          images: [args.image_path],
           timeoutMs: 120_000,
         });
         if (!r.ok || !r.text.trim()) {

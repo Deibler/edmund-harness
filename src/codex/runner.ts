@@ -5,6 +5,7 @@ import type { RunInput, RunResult, RunUsage } from "../claude/runner.ts";
 import { type ModelActivity, activityDetailForTool, textDeltaForBlock } from "../claude/worker.ts";
 import type { Config } from "../config/config.ts";
 import { deriveGuestLoadout } from "../guests/access.ts";
+import { type CallLoadout, callLoadout } from "../model/call-loadout.ts";
 import { buildRunSystemPrompt, prepareSubject } from "../model/context.ts";
 import { classifyError } from "../model/failure-class.ts";
 import { type InlineImage, prepareInlineImages } from "../model/inline-images.ts";
@@ -15,15 +16,23 @@ import {
   toolEnv,
 } from "../model/mcp-config.ts";
 import { personaFingerprint } from "../model/persona.ts";
-import { type ModelEffort, modelProfileForSession } from "../model/profile.ts";
+import { type ModelEffort, type ModelProfile, modelProfileForSession } from "../model/profile.ts";
 import { trackTurnWorker } from "../model/turn-workers.ts";
 import { hostAccess, tierForSessionKey } from "../security/policy.ts";
+import { codexWatchHookArgs, readWatchAddress } from "../security/watch/address.ts";
 import type { StateStore } from "../sessions/store.ts";
+import { NO_PLAN_TOKENS, type PlanTokens, planTokensSince } from "../spend/ledger.ts";
 import { recordBrowse } from "../util/browse-log.ts";
 import { humanCount, humanMs, log, snippet } from "../util/log.ts";
 import { codexMcpConfigArgs, tomlValue } from "./config.ts";
 import { codexExecutable } from "./executable.ts";
-import { liveContextForThread } from "./rollout.ts";
+import { openCodexTurn } from "./mid-turn.ts";
+import {
+  type CodexAllowance,
+  allowanceForThread,
+  liveContextForThread,
+  threadTotalsForThread,
+} from "./rollout.ts";
 
 export { codexExecutable } from "./executable.ts";
 
@@ -54,6 +63,8 @@ export type CodexJsonEvent = {
     arguments?: unknown;
     query?: string;
     changes?: unknown;
+    /** On an `agent_message`: "commentary" (said while working) or "final_answer". */
+    phase?: string;
     [key: string]: unknown;
   };
 };
@@ -76,13 +87,19 @@ export type CodexExecArgsInput = {
   contextWindowTokens?: number;
   systemPrompt: string;
   mcpConfig: string;
-  images?: InlineImage[];
+  /** Only the path is read here: `-i` hands the file to the CLI. */
+  images?: Pick<InlineImage, "preparedPath">[];
   guest: boolean;
   /** [security].model_host_access = "sandboxed": keep Codex's own sandbox. */
   sandboxed?: boolean;
   resumeSessionId?: string | null;
   ephemeral?: boolean;
   additionalWritableDirs?: string[];
+  /** The security watch's hooks (codexWatchHookArgs). A worker started
+   *  without them is a worker nothing is watching. */
+  watchHooks?: string[];
+  /** Take the CLI's own web tool away (a live call: see call-loadout.ts). */
+  noWebSearch?: boolean;
 };
 
 /** Build a deterministic, user-config-isolated `codex exec` invocation. */
@@ -97,6 +114,15 @@ export function buildCodexExecArgs(input: CodexExecArgsInput): string[] {
     "--skip-git-repo-check",
   );
   if (input.ephemeral) args.push("--ephemeral");
+  // Codex's own sub-agents stay off: the harness has its own (spawn_agent),
+  // tracked and watched, and a model that is told to "spawn an agent" must
+  // not find a second tool of that name. `features.multi_agent=false` below
+  // does this only for models on the legacy tool selection. gpt-6.3-astra is
+  // on the newer one, and with that key alone it was still handed
+  // `collaboration.spawn_agent`, `collaboration.send_message` and four more
+  // (CLI 0.179, measured 2026-12-18). This flag is the switch for those. A
+  // thread keeps the choice, and `exec resume` refuses the flag.
+  if (!resume) args.push("--no-subagents");
   args.push(
     "-m",
     input.model,
@@ -112,6 +138,16 @@ export function buildCodexExecArgs(input: CodexExecArgsInput): string[] {
     "features.apps=false",
     "-c",
     "features.plugins=false",
+    // A goal makes the CLI keep a thread working after its turn ends, and the
+    // runner ends the process at the turn's end.
+    "-c",
+    "features.goals=false",
+    // The CLI's own image generator (`image_gen.imagegen`) is free to whoever
+    // is talking and is not the harness's: generation here goes through the
+    // harness's tools, which hold each person's credits and the price
+    // ceilings (skills/generation).
+    "-c",
+    "features.image_generation=false",
     "-c",
     "include_apps_instructions=false",
     "-c",
@@ -140,8 +176,10 @@ export function buildCodexExecArgs(input: CodexExecArgsInput): string[] {
     // shell and filesystem built-ins, and the Codex worker keeps Codex's own
     // sandbox, confined to the session directory. The two CLIs hold the same
     // keys either way, so switching models does not change what the model
-    // can reach.
-    args.push("--sandbox", "workspace-write");
+    // can reach. As a config key, not `--sandbox`: `exec resume` has no such
+    // flag and refused every resumed turn with "unexpected argument"
+    // (CLI 0.179, measured 2026-12-18).
+    args.push("-c", 'sandbox_mode="workspace-write"');
   } else {
     // The same trust the Claude worker gets from `--permission-mode
     // bypassPermissions`. The first live day ran workspace-write here, which
@@ -155,6 +193,9 @@ export function buildCodexExecArgs(input: CodexExecArgsInput): string[] {
   if (!resume) {
     for (const dir of input.additionalWritableDirs ?? []) args.push("--add-dir", dir);
   }
+  args.push(...(input.watchHooks ?? []));
+  // Measured on CLI 0.179: with this the model has no web tool at all.
+  if (input.noWebSearch) args.push("-c", 'web_search="disabled"');
   args.push(...codexMcpConfigArgs(input.mcpConfig));
   for (const image of input.images ?? []) args.push("-i", image.preparedPath);
   if (resume) args.push(input.resumeSessionId!);
@@ -183,6 +224,121 @@ function codexEffort(effort: ModelEffort): Exclude<ModelEffort, "max"> {
  */
 export function codexToolIdentifiers(prompt: string): string {
   return prompt.replace(/mcp__[A-Za-z0-9_-]+__/g, (identifier) => identifier.replace(/-/g, "_"));
+}
+
+/**
+ * How hard a Codex turn thinks. `[codex] effort` stands in for `[claude]
+ * effort` on written turns. A live call names its own ([facetime] effort,
+ * "low" unless set), and that wins: the backend's setting was read first, so
+ * a call on a Codex model would have thought at "xhigh" before every spoken
+ * sentence.
+ */
+export function codexTurnEffort(
+  config: Pick<Config, "codex">,
+  profile: ModelProfile,
+  call: CallLoadout | null,
+): ModelEffort {
+  return call ? call.effort : (config.codex.effort ?? profile.effort);
+}
+
+export type CodexAgentMessage = { text: string; phase?: string };
+
+/** What a Codex model on a live call is told when it reaches for the shell. */
+const CALL_SHELL_REFUSAL =
+  "The shell is not available during a live call: a command would leave the caller in silence. Answer from what you know, or say you will do it after the call.";
+
+/**
+ * What a working note does here, for the model. The same in every Codex
+ * prompt, whatever started the turn: a line that came and went with the kind
+ * of turn would rewrite the thread's cached prompt each time it changed.
+ */
+export const CODEX_NOTES_RULE = [
+  "# Working notes are texts",
+  "",
+  "When you are answering a message someone just sent, anything you write before your final answer (a working note, or commentary) is sent to them as a text the moment you write it, and your final answer is sent after it. So a note is how you say something mid-task. Write one when you would text a person before going quiet for a while: a short acknowledgement in your own voice before work that takes more than a few seconds. For a quick answer write none and answer. Do not narrate steps or announce each tool: every note is a message on their phone.",
+  "",
+  "On a scheduled or background turn nobody is waiting, and working notes are not sent.",
+].join("\n");
+
+/**
+ * The reply a turn's agent messages amount to.
+ *
+ * Models from gpt-6 on mark each message with a phase. "commentary" is what
+ * the model says while it works ("I'll check the forecast, then send it"),
+ * written before a tool step in 4 of 4 tool-using turns measured on
+ * gpt-6.3-astra (2026-12-18); "final_answer" is the answer. The contract in
+ * the prompt is that only the text after the last tool call is sent, so the
+ * reply is the last message that is not commentary. Taking the last message
+ * of any phase would send a turn's working note to the person whenever no
+ * answer followed it.
+ *
+ * `undelivered` is every earlier final answer. The CLI's own
+ * `send_message_to_user_async` and `request_user_input_async` tools produce
+ * one each, and in exec mode that text goes nowhere else: the model is told
+ * the message was accepted and the person never sees it. The runner logs
+ * each one. A message with no phase, from an older model, is an answer.
+ *
+ * Not solved here: the CLI's own instructions tell the model that commentary
+ * is read by the user, so it acknowledges there. Asked to text "on it" and
+ * then run a command, it wrote "on it" as commentary in 12 of 12 turns and
+ * called `send_message` in none, with and without a note in the prompt
+ * saying commentary is shown to nobody (two wordings). `commentary` in the
+ * result line counts what a turn said that way.
+ */
+export function codexTurnReply(messages: readonly CodexAgentMessage[]): {
+  reply: string;
+  undelivered: string[];
+  commentary: number;
+} {
+  const spoken = messages.filter((m) => m.text.trim().length > 0);
+  const answers = spoken.filter((m) => m.phase !== "commentary");
+  const last = answers.at(-1);
+  return {
+    reply: last ? last.text.trim() : "",
+    undelivered: answers
+      .slice(0, -1)
+      .filter((m) => m.phase === "final_answer")
+      .map((m) => m.text),
+    commentary: spoken.length - answers.length,
+  };
+}
+
+/**
+ * What a turn says to the person ahead of its reply, handed on as it is
+ * written. A working note is one at once. A final answer is one only when
+ * something follows it (the CLI's own message-the-user tool writes those):
+ * until then it may be the reply, which the caller sends, so it is held.
+ * A message with no phase, from an older model, is never handed on: only its
+ * last one is anything the person was meant to read.
+ */
+export function codexNotes(
+  onNote: ((text: string) => void) | undefined,
+  onError: (err: Error) => void = () => {},
+): { said(text: string, phase?: string): void; toolStep(): void; sent(): number } {
+  let held: string | null = null;
+  let sent = 0;
+  const send = (text: string) => {
+    if (!onNote || !text.trim()) return;
+    sent += 1;
+    try {
+      onNote(text.trim());
+    } catch (err) {
+      onError(err as Error);
+    }
+  };
+  const release = () => {
+    if (held !== null) send(held);
+    held = null;
+  };
+  return {
+    said(text, phase) {
+      release();
+      if (phase === "commentary") send(text);
+      else if (phase === "final_answer") held = text;
+    },
+    toolStep: release,
+    sent: () => sent,
+  };
 }
 
 /** Run one persistent harness turn through `codex exec` / `exec resume`. */
@@ -236,7 +392,8 @@ export async function runCodex(
   // answers with `[claude] effort`, which is tuned for Opus; a reasoning model
   // spends the same word very differently, and inheriting "medium" quietly
   // ran gpt-5.6-sol well below what it is capable of.
-  const effort = config.codex.effort ?? profile.effort;
+  const call = callLoadout(input.sessionKey, config);
+  const effort = codexTurnEffort(config, profile, call);
   // No warm workers on this backend: every turn starts a process.
   const subject = own ? null : prepareSubject(input, config, { warm: false, personaChanged });
   if (subject?.notesBlock)
@@ -250,10 +407,10 @@ export async function runCodex(
       age_min: subject.ageMin,
     });
   }
-  const systemPrompt = buildRunSystemPrompt(
+  const systemPrompt = `${buildRunSystemPrompt(
     subject ? { ...input, subjectText: subject.text } : input,
     config,
-  );
+  )}\n\n${CODEX_NOTES_RULE}`;
 
   const imageCache = join(input.sandboxPath, ".inline-images");
   if (input.images?.length) mkdirSync(imageCache, { recursive: true });
@@ -275,6 +432,13 @@ export async function runCodex(
   if (isGuest) scrubGuestSecrets(env);
   const timeoutMs = config.claude.timeout_seconds * 1000;
 
+  const watchAddress = readWatchAddress(config.paths.data_dir);
+  // A message that arrives while this turn runs is handed to it at its next
+  // tool step, by the watch's hook (mid-turn.ts). With no watch there is no
+  // hook, and a job in a session of its own is not the conversation's turn:
+  // for both a message waits for the end, as it always did.
+  const midTurn = watchAddress && !own ? openCodexTurn(input.sessionKey) : null;
+
   const attempt = (resumeSessionId?: string | null): Promise<RunResult> => {
     let args: string[];
     let executable: string;
@@ -294,6 +458,14 @@ export async function runCodex(
         guest: isGuest,
         sandboxed: hostAccess(config) === "sandboxed",
         resumeSessionId,
+        // A live call does not wait on the shell or the web, on either CLI.
+        // Claude is started without those tools (withCallBlocks). Codex has
+        // no switch for the shell, so a hook refuses it.
+        watchHooks: codexWatchHookArgs(watchAddress, input.sessionKey, {
+          refuseShell: call?.blockedTools.includes("Bash") ? CALL_SHELL_REFUSAL : undefined,
+          turn: midTurn?.turn,
+        }),
+        noWebSearch: call?.blockedTools.includes("WebSearch") === true,
       });
     } catch (err) {
       return Promise.resolve({ ok: false, error: (err as Error).message });
@@ -311,20 +483,27 @@ export async function runCodex(
       onTyping: input.onTyping,
       onActivity: input.onActivity,
       onTextDelta: input.onTextDelta,
+      onNote: input.onNote,
       onHeartbeat: input.onHeartbeat,
       signal: input.signal,
     });
   };
 
   const priorId = fresh ? null : (existing?.claudeSessionId ?? null);
-  let result = await attempt(priorId);
-  if (!result.ok && priorId && !input.signal?.aborted && isMissingCodexSession(result.error)) {
-    log.warn("codex", "stored thread missing — cold-spawning", {
-      session: input.sessionKey,
-      thread_id: priorId,
-    });
-    store.setClaudeSessionId(input.sessionKey, null);
-    result = await attempt(null);
+  let result: RunResult;
+  try {
+    result = await attempt(priorId);
+    if (!result.ok && priorId && !input.signal?.aborted && isMissingCodexSession(result.error)) {
+      log.warn("codex", "stored thread missing — cold-spawning", {
+        session: input.sessionKey,
+        thread_id: priorId,
+      });
+      store.setClaudeSessionId(input.sessionKey, null);
+      result = await attempt(null);
+    }
+  } finally {
+    // What it did not take it did not see: those run as the next turn.
+    midTurn?.close();
   }
   // A refused thread is forgotten in runModel (dropRefusedThread), for both CLIs.
   if (own) return result;
@@ -371,6 +550,7 @@ type ProcessInput = {
   onTyping?: (active: boolean) => void;
   onActivity?: (activity: ModelActivity, detail?: string) => void;
   onTextDelta?: (text: string) => void;
+  onNote?: (text: string) => void;
   onHeartbeat?: () => void;
   signal?: AbortSignal;
 };
@@ -395,7 +575,15 @@ function runCodexProcess(input: ProcessInput): Promise<RunResult> {
     let stdout = "";
     let stderr = "";
     let sessionId = input.knownSessionId ?? "";
-    let lastAssistantText = "";
+    // The thread's totals before this turn: what it reports at the end is its
+    // whole life, and the turn's own tokens are the rise (planTokensSince).
+    const totalsBefore = input.knownSessionId
+      ? threadTotalsForThread(input.knownSessionId)
+      : NO_PLAN_TOKENS;
+    const agentMessages: CodexAgentMessage[] = [];
+    const notes = codexNotes(input.onNote, (err) =>
+      log.warn("codex", "onNote threw", { session: input.sessionKey, err: err.message }),
+    );
     let hasAssistantText = false;
     let toolUseCount = 0;
     let settled = false;
@@ -525,7 +713,8 @@ function runCodexProcess(input: ProcessInput): Promise<RunResult> {
               });
             }
             hasAssistantText = true;
-            lastAssistantText = text;
+            agentMessages.push({ text, phase: item.phase });
+            notes.said(text, item.phase);
             safeTyping(false);
           }
           return;
@@ -533,6 +722,7 @@ function runCodexProcess(input: ProcessInput): Promise<RunResult> {
 
         const toolName = codexToolName(item);
         if (toolName) {
+          notes.toolStep();
           safeActivity(
             toolName.endsWith("send_message") ? "responding" : "working",
             activityDetailForTool(toolName),
@@ -606,7 +796,21 @@ function runCodexProcess(input: ProcessInput): Promise<RunResult> {
         const context =
           (sessionId ? liveContextForThread(sessionId) : null) ??
           estimateThreadContext(usage, toolUseCount);
-        const reply = lastAssistantText.trim();
+        const { reply, undelivered, commentary } = codexTurnReply(agentMessages);
+        // With nobody to hand them to (a scheduled turn, a background one).
+        for (const text of input.onNote ? [] : undelivered) {
+          log.warn("codex", "a message written to the user before the reply was not sent", {
+            session: input.sessionKey,
+            chars: text.length,
+            text: snippet(text, 200),
+          });
+        }
+        const allowance = sessionId ? allowanceForThread(sessionId) : null;
+        // A thread other than the one resumed is a new one, counted from nothing.
+        const planTokens = planTokensSince(
+          sessionId === input.knownSessionId ? totalsBefore : NO_PLAN_TOKENS,
+          codexThreadTotals(usage),
+        );
         log.info("codex", "result ok", {
           session: input.sessionKey,
           dur: humanMs(Date.now() - started),
@@ -614,11 +818,14 @@ function runCodexProcess(input: ProcessInput): Promise<RunResult> {
           provider: "openai",
           tools: toolUseCount,
           reply_chars: reply.length,
+          commentary,
+          notes_sent: notes.sent(),
           in_total: usage.input_tokens ?? 0,
           out: usage.output_tokens ?? 0,
           cache_read: usage.cache_read_input_tokens ?? 0,
           cache_create: usage.cache_creation_input_tokens ?? 0,
           ctx: humanCount(context),
+          ...allowanceFields(allowance),
         });
         finish({
           ok: true,
@@ -626,6 +833,15 @@ function runCodexProcess(input: ProcessInput): Promise<RunResult> {
           claudeSessionId: sessionId,
           usage,
           contextTokens: context,
+          ...(planTokens ? { planTokens } : {}),
+          ...(allowance
+            ? {
+                planAllowance: {
+                  usedPercent: allowance.usedPercent,
+                  resetsAtMs: allowance.resetsAtMs,
+                },
+              }
+            : {}),
         });
       }
     };
@@ -668,6 +884,32 @@ function runCodexProcess(input: ProcessInput): Promise<RunResult> {
     });
     proc.stdin.end(input.input);
   });
+}
+
+/** The account's allowance for the result line: `allowance=15% resets=…`. */
+function allowanceFields(allowance: CodexAllowance | null): {
+  allowance?: string;
+  allowance_resets?: string;
+} {
+  if (!allowance) return {};
+  return {
+    allowance: `${allowance.usedPercent}%`,
+    ...(allowance.resetsAtMs
+      ? { allowance_resets: new Date(allowance.resetsAtMs).toISOString() }
+      : {}),
+  };
+}
+
+/** The thread's running totals as the turn's last event gave them. */
+export function codexThreadTotals(usage: RunUsage): PlanTokens | null {
+  if (typeof usage.input_tokens !== "number" || typeof usage.output_tokens !== "number") {
+    return null;
+  }
+  return {
+    input: usage.input_tokens,
+    cachedInput: usage.cache_read_input_tokens ?? 0,
+    output: usage.output_tokens,
+  };
 }
 
 function normalizeUsage(usage: CodexUsage | undefined): RunUsage {

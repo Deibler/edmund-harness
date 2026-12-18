@@ -106,7 +106,7 @@ export function listenWhereLast<T>(last: WatchAddress | null, listen: (port: num
  * that the watch decides what happens to a slow verdict and the CLI's own
  * timeout only catches a watch that has stopped answering.
  */
-const HOOK_TIMEOUT_SECONDS = { before: 20, after: 5 } as const;
+export const HOOK_TIMEOUT_SECONDS = { before: 20, after: 5 } as const;
 
 /**
  * The settings fragment that sends every tool call of one session's worker
@@ -137,6 +137,75 @@ export function watchHookSettings(
       PostToolUse: [hook("post", HOOK_TIMEOUT_SECONDS.after)],
     },
   };
+}
+
+/**
+ * The same two hooks for a Codex worker, as the arguments `codex exec` takes.
+ * Empty when there is no watch to report to.
+ *
+ * Measured on CLI 0.179 (2026-12-18). Codex runs a hook only as a command,
+ * so each call is relayed to the watch by `curl`, which prints the watch's
+ * answer. A hook given on the command line is not run at all unless the CLI
+ * is told its source is vetted (`--dangerously-bypass-hook-trust`): without
+ * the flag the configuration is accepted and nothing fires. A refusal stops
+ * the call and the model is shown the reason. When nothing answers, the call
+ * runs, as on Claude. The address says which CLI is calling, because a
+ * Codex call is worded differently (src/watch/codex-call.ts).
+ *
+ * `refuseShell` adds a hook that refuses every shell command with that
+ * reason, watch or no watch: Codex has no switch that takes the shell away,
+ * and a live call must not wait on one (src/model/call-loadout.ts). A hook
+ * that names `Bash` refuses only the shell; the watch's still sees every
+ * call. It is built here, with the watch's, because the CLI keeps one value
+ * for each event: a second `hooks.PreToolUse` on the command line would
+ * replace the first, not join it.
+ */
+export function codexWatchHookArgs(
+  address: WatchAddress | null,
+  sessionKey: string,
+  opts: { refuseShell?: string; turn?: string } = {},
+): string[] {
+  const refusal = opts.refuseShell
+    ? `{matcher="Bash",hooks=[{type="command",command=${JSON.stringify(
+        `/bin/echo '${JSON.stringify({
+          hookSpecificOutput: {
+            hookEventName: "PreToolUse",
+            permissionDecision: "deny",
+            // The command is single-quoted for the shell that runs it.
+            permissionDecisionReason: opts.refuseShell.replace(/'/g, ""),
+          },
+        })}'`,
+      )},timeout=5}]}`
+    : null;
+  if (!address) {
+    return refusal
+      ? ["--dangerously-bypass-hook-trust", "-c", `hooks.PreToolUse=[${refusal}]`]
+      : [];
+  }
+  const session = encodeURIComponent(sessionKey);
+  // `turn` names the one turn this process runs, so a message left for it
+  // mid-turn is handed to it and to nothing else (src/codex/mid-turn.ts).
+  const turn = opts.turn ? `&turn=${encodeURIComponent(opts.turn)}` : "";
+  const relay = (path: string, seconds: number) =>
+    [
+      "/usr/bin/curl -s",
+      `-m ${seconds}`,
+      "-X POST",
+      `-H 'Authorization: Bearer ${address.key}'`,
+      "-H 'Content-Type: application/json'",
+      "--data-binary @-",
+      `'http://127.0.0.1:${address.port}/${path}/${session}?cli=codex${turn}'`,
+    ].join(" ");
+  const hook = (event: string, path: string, seconds: number, first: string | null = null) =>
+    // The CLI's own limit sits just past curl's, so curl is what gives up.
+    `hooks.${event}=[${first ? `${first},` : ""}{matcher="*",hooks=[{type="command",command=${JSON.stringify(relay(path, seconds))},timeout=${seconds + 2}}]}]`;
+  return [
+    "--dangerously-bypass-hook-trust",
+    "-c",
+    hook("PreToolUse", "pre", HOOK_TIMEOUT_SECONDS.before, refusal),
+    "-c",
+    hook("PostToolUse", "post", HOOK_TIMEOUT_SECONDS.after),
+  ];
 }
 
 /** Two settings fragments as one: their hooks side by side, everything else from the later. */

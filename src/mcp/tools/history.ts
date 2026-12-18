@@ -224,6 +224,7 @@ export function historyTools(ctx: ToolContext): ToolDef[] {
           sinceMs,
           maxMessages: args.max_messages,
           spend: { dataDir: ctx.dataDir, sessionKey: ctx.sessionKey },
+          model: ctx.config.claude.background_model,
         });
         if (!res.ok) return errResult(res.error);
         // Episodic layer: the recap we just paid for becomes a searchable

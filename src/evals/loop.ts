@@ -219,6 +219,7 @@ export async function maybeRunPersonaProbes(deps: EvalDeps, nowMs = Date.now()):
           subsystem: "eval-probe",
           model: genModel,
           costUsd: gen.costUsd,
+          planTokens: gen.planTokens,
           durMs: gen.durationMs,
         });
         if (!gen.ok || gen.text.trim().length === 0) continue;

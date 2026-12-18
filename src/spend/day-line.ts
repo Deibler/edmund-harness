@@ -41,6 +41,10 @@ export type CostDay = {
   compactions: { applied: number; aborted: number; failed: number; auto: number };
   /** Runs whose cost could not be known (a running total that went down). */
   unknownCost: number;
+  /** Runs on a plan (Codex): no dollars, so their tokens and the plan's
+   *  meter as it stood at the day's last reading. */
+  plan: { runs: number; inputTokens: number; cachedTokens: number; outputTokens: number };
+  allowancePercent: number | null;
 };
 
 /** Local midnight that starts `day` (YYYY-MM-DD), in the daemon's zone. */
@@ -57,10 +61,27 @@ export function costDay(db: Database, day: string): CostDay {
   const all = db
     .query(
       `SELECT COALESCE(SUM(cost_usd), 0) AS usd,
-              SUM(CASE WHEN cost_usd IS NULL THEN 1 ELSE 0 END) AS unknown
+              SUM(CASE WHEN cost_usd IS NULL AND in_tokens IS NULL THEN 1 ELSE 0 END) AS unknown,
+              SUM(CASE WHEN in_tokens IS NOT NULL THEN 1 ELSE 0 END) AS plan_runs,
+              COALESCE(SUM(in_tokens), 0) AS plan_in,
+              COALESCE(SUM(cached_tokens), 0) AS plan_cached,
+              COALESCE(SUM(out_tokens), 0) AS plan_out
          FROM turns WHERE ts >= ? AND ts < ?`,
     )
-    .get(from, to) as { usd: number; unknown: number | null };
+    .get(from, to) as {
+    usd: number;
+    unknown: number | null;
+    plan_runs: number | null;
+    plan_in: number;
+    plan_cached: number;
+    plan_out: number;
+  };
+  const meter = db
+    .query(
+      `SELECT allowance_pct AS pct FROM turns
+        WHERE ts >= ? AND ts < ? AND allowance_pct IS NOT NULL ORDER BY id DESC LIMIT 1`,
+    )
+    .get(from, to) as { pct: number } | null;
 
   // Each conversation run with the gap since that conversation's previous
   // one. The window starts an hour early so a day's first run has its gap.
@@ -90,6 +111,13 @@ export function costDay(db: Database, day: string): CostDay {
     rewritesAfter: { n: 0, usd: 0 },
     compactions: { applied: 0, aborted: 0, failed: 0, auto: 0 },
     unknownCost: all.unknown ?? 0,
+    plan: {
+      runs: all.plan_runs ?? 0,
+      inputTokens: all.plan_in,
+      cachedTokens: all.plan_cached,
+      outputTokens: all.plan_out,
+    },
+    allowancePercent: meter?.pct ?? null,
   };
   for (const r of runs) {
     out.conversationUsd += r.usd ?? 0;
@@ -126,6 +154,17 @@ export function costDayFields(d: CostDay): Record<string, string | number> {
     failed: d.compactions.failed,
     auto: d.compactions.auto,
     unknown_cost: d.unknownCost,
+    // Only on a day something ran on a plan, so a Claude-only day's line is
+    // what it was.
+    ...(d.plan.runs > 0
+      ? {
+          plan_runs: d.plan.runs,
+          plan_in: d.plan.inputTokens,
+          plan_cached: d.plan.cachedTokens,
+          plan_out: d.plan.outputTokens,
+          ...(d.allowancePercent !== null ? { plan_allowance: `${d.allowancePercent}%` } : {}),
+        }
+      : {}),
   };
 }
 

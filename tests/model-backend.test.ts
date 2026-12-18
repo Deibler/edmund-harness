@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { backendForModel, transitionModelSession } from "../src/model/backend.ts";
+import { backendForModel } from "../src/model/backend.ts";
 import { shouldReanchorCodex } from "../src/model/runner.ts";
+import { planThread } from "../src/model/thread-park.ts";
 
 describe("model backend routing", () => {
   test.each([
@@ -24,28 +25,50 @@ describe("model backend routing", () => {
 });
 
 describe("provider thread isolation", () => {
-  test("preserves a native thread when the provider does not change", () => {
-    expect(
-      transitionModelSession({ sessionId: "codex-thread", backend: "codex" }, "codex"),
-    ).toEqual({ sessionId: "codex-thread", priorBackend: "codex", switched: false });
-    expect(
-      transitionModelSession({ sessionId: "claude-thread", backend: "claude" }, "claude"),
-    ).toEqual({ sessionId: "claude-thread", priorBackend: "claude", switched: false });
+  // Neither CLI can read the other's thread, so a turn is never handed the
+  // other one's id. What a switch does with the outgoing thread is in
+  // tests/thread-park.test.ts.
+  const none = { maxParkedMs: 0, canCarry: () => false };
+  const row = (sessionId: string | null, backend: "claude" | "codex" | null) => ({
+    sessionId,
+    backend,
+    promptHash: null,
+    modelThreads: null,
   });
 
-  test("drops opaque ids in both switch directions", () => {
-    expect(
-      transitionModelSession({ sessionId: "claude-thread", backend: "claude" }, "codex"),
-    ).toEqual({ sessionId: null, priorBackend: "claude", switched: true });
-    expect(
-      transitionModelSession({ sessionId: "codex-thread", backend: "codex" }, "claude"),
-    ).toEqual({ sessionId: null, priorBackend: "codex", switched: true });
+  test("preserves a native thread when the provider does not change", () => {
+    expect(planThread(row("codex-thread", "codex"), "codex", 1, none)).toMatchObject({
+      sessionId: "codex-thread",
+      priorBackend: "codex",
+      switched: false,
+      write: null,
+    });
+    expect(planThread(row("claude-thread", "claude"), "claude", 1, none)).toMatchObject({
+      sessionId: "claude-thread",
+      priorBackend: "claude",
+      switched: false,
+    });
+  });
+
+  test("never hands one provider the other's id, in either direction", () => {
+    expect(planThread(row("claude-thread", "claude"), "codex", 1, none)).toMatchObject({
+      sessionId: null,
+      priorBackend: "claude",
+      switched: true,
+    });
+    expect(planThread(row("codex-thread", "codex"), "claude", 1, none)).toMatchObject({
+      sessionId: null,
+      priorBackend: "codex",
+      switched: true,
+    });
   });
 
   test("treats untagged legacy ids as Claude, never as Codex", () => {
-    expect(
-      transitionModelSession({ sessionId: "legacy-claude-id", backend: null }, "codex"),
-    ).toEqual({ sessionId: null, priorBackend: "claude", switched: true });
+    expect(planThread(row("legacy-claude-id", null), "codex", 1, none)).toMatchObject({
+      sessionId: null,
+      priorBackend: "claude",
+      switched: true,
+    });
   });
 });
 

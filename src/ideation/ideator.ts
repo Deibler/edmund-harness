@@ -471,6 +471,7 @@ export async function runIdeator(
         subsystem: "ideation",
         model: r.model ?? model,
         costUsd: r.costUsd,
+        planTokens: r.planTokens,
         durMs: r.durationMs,
       });
     }

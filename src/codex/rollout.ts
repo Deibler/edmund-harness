@@ -1,6 +1,7 @@
 import { closeSync, openSync, readSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import type { PlanTokens } from "../spend/ledger.ts";
 
 /**
  * Reading Codex's own session rollout for the one number its exec stream
@@ -73,8 +74,23 @@ function safeReaddir(path: string): string[] {
   }
 }
 
-/** Last `token_count` event's live-context reading, from the file's tail. */
-export function liveContextFromRollout(path: string): number | null {
+type TokenCount = {
+  info?: {
+    last_token_usage?: { input_tokens?: number };
+    total_token_usage?: {
+      input_tokens?: number;
+      cached_input_tokens?: number;
+      output_tokens?: number;
+    };
+  };
+  rate_limits?: {
+    plan_type?: string;
+    primary?: { used_percent?: number; window_minutes?: number; resets_at?: number };
+  };
+};
+
+/** The last `token_count` event in the file's tail that `take` accepts. */
+function lastTokenCount<T>(path: string, take: (row: TokenCount) => T | null): T | null {
   let tail: string;
   try {
     const size = statSync(path).size;
@@ -98,12 +114,10 @@ export function liveContextFromRollout(path: string): number | null {
     // just skip it.
     if (!line.startsWith("{")) continue;
     try {
-      const row = JSON.parse(line) as {
-        payload?: { type?: string; info?: { last_token_usage?: { input_tokens?: number } } };
-      };
+      const row = JSON.parse(line) as { payload?: TokenCount & { type?: string } };
       if (row.payload?.type !== "token_count") continue;
-      const live = row.payload.info?.last_token_usage?.input_tokens;
-      if (typeof live === "number" && live >= 0) return live;
+      const taken = take(row.payload);
+      if (taken !== null) return taken;
     } catch {
       // Truncated or foreign line — keep walking up.
     }
@@ -111,9 +125,73 @@ export function liveContextFromRollout(path: string): number | null {
   return null;
 }
 
+/** Last `token_count` event's live-context reading, from the file's tail. */
+export function liveContextFromRollout(path: string): number | null {
+  return lastTokenCount(path, (row) => {
+    const live = row.info?.last_token_usage?.input_tokens;
+    return typeof live === "number" && live >= 0 ? live : null;
+  });
+}
+
+export type CodexAllowance = {
+  /** How much of the account's allowance window is spent, 0 to 100. */
+  usedPercent: number;
+  /** Length of that window in minutes (10080 is a week), when the CLI says. */
+  windowMinutes: number | null;
+  /** When the window starts over, when the CLI says. */
+  resetsAtMs: number | null;
+};
+
+/**
+ * How much of the account's allowance is spent, as the provider last told
+ * the CLI. Each request's `token_count` row carries it, so this is the one
+ * place a harness on a subscription can see the limit coming: the stream says
+ * nothing until the turn that fails with "You've hit your usage limit".
+ */
+export function allowanceFromRollout(path: string): CodexAllowance | null {
+  return lastTokenCount(path, (row) => {
+    const primary = row.rate_limits?.primary;
+    if (typeof primary?.used_percent !== "number") return null;
+    return {
+      usedPercent: primary.used_percent,
+      windowMinutes: typeof primary.window_minutes === "number" ? primary.window_minutes : null,
+      resetsAtMs: typeof primary.resets_at === "number" ? primary.resets_at * 1000 : null,
+    };
+  });
+}
+
+/**
+ * The thread's running token totals as of its last request. A turn's own
+ * tokens are the rise in these across it (planTokensSince, src/spend/ledger.ts).
+ */
+export function threadTotalsFromRollout(path: string): PlanTokens | null {
+  return lastTokenCount(path, (row) => {
+    const total = row.info?.total_token_usage;
+    if (typeof total?.input_tokens !== "number" || typeof total.output_tokens !== "number") {
+      return null;
+    }
+    return {
+      input: total.input_tokens,
+      cachedInput: total.cached_input_tokens ?? 0,
+      output: total.output_tokens,
+    };
+  });
+}
+
+export function threadTotalsForThread(threadId: string, root?: string): PlanTokens | null {
+  const path = rolloutPathForThread(threadId, root);
+  return path ? threadTotalsFromRollout(path) : null;
+}
+
 /** The thread's live context in tokens, or null when the rollout is missing
  *  or unreadable (ephemeral run, format drift, foreign CODEX_HOME). */
 export function liveContextForThread(threadId: string, root?: string): number | null {
   const path = rolloutPathForThread(threadId, root);
   return path ? liveContextFromRollout(path) : null;
+}
+
+/** The account's allowance as of this thread's last request, or null. */
+export function allowanceForThread(threadId: string, root?: string): CodexAllowance | null {
+  const path = rolloutPathForThread(threadId, root);
+  return path ? allowanceFromRollout(path) : null;
 }

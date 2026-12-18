@@ -52,7 +52,16 @@ import {
 } from "../src/agents/spawn.ts";
 import { AgentStore } from "../src/agents/store.ts";
 import { MODEL_ENGINE } from "../src/agents/types.ts";
-import { buildCodexExecArgs, codexExecutable, parseCodexJsonLine } from "../src/codex/runner.ts";
+import { allowanceForThread, threadTotalsForThread } from "../src/codex/rollout.ts";
+import {
+  type CodexAgentMessage,
+  type CodexJsonEvent,
+  buildCodexExecArgs,
+  codexExecutable,
+  codexThreadTotals,
+  codexTurnReply,
+  parseCodexJsonLine,
+} from "../src/codex/runner.ts";
 import { type Config, loadConfig } from "../src/config/config.ts";
 import { CronStore } from "../src/cron/store.ts";
 import type { AgentEngineRun } from "../src/integrations/contracts.ts";
@@ -67,7 +76,13 @@ import {
   pluginDirArgs,
   pluginDirsFromEnv,
 } from "../src/security/policy.ts";
-import { recordSpend } from "../src/spend/ledger.ts";
+import { codexWatchHookArgs, readWatchAddress } from "../src/security/watch/address.ts";
+import {
+  NO_PLAN_TOKENS,
+  type PlanTokens,
+  planTokensSince,
+  recordSpend,
+} from "../src/spend/ledger.ts";
 import { installLogSinkFromEnv } from "../src/util/log-sink.ts";
 import { log } from "../src/util/log.ts";
 
@@ -149,20 +164,32 @@ appendLog(`[agent-runner] id=${id} pid=${process.pid} starting`);
 let model = engineRun ? engineRun.model : configuredAgentModel();
 const effort = modelEffort(process.env.EDMUND_AGENT_EFFORT ?? process.env.EDMUND_EFFORT);
 const backend = engineRun ? "engine" : backendForModel(model);
+/**
+ * The Codex invocation, for a new thread or to carry one on. The thread is
+ * kept (not ephemeral): a run that is cut off, or that its parent sends a
+ * message, is carried on in it, as a Claude agent's is. Until 2026-12-18 it
+ * was thrown away, so on a Codex model a restart began the task again and a
+ * message from the parent was never heard.
+ */
+const codexArgs = (resumeSessionId?: string): string[] =>
+  buildCodexExecArgs({
+    model,
+    effort,
+    contextWindowTokens: positiveInt(process.env.EDMUND_CONTEXT_WINDOW_TOKENS),
+    systemPrompt,
+    mcpConfig,
+    guest: false,
+    sandboxed: hostAccessFromEnv === "sandboxed",
+    resumeSessionId,
+    additionalWritableDirs: teamShared ? [resolve(teamShared)] : [],
+    // A sub-agent has the same shell its parent has, so the watch sees its
+    // tool calls too, as it does a Claude sub-agent's (workerSettings below).
+    watchHooks: codexWatchHookArgs(readWatchAddress(dataDir), `agent:${id}`),
+  });
 const args = engineRun
   ? engineRun.args()
   : backend === "codex"
-    ? buildCodexExecArgs({
-        model,
-        effort,
-        contextWindowTokens: positiveInt(process.env.EDMUND_CONTEXT_WINDOW_TOKENS),
-        systemPrompt,
-        mcpConfig,
-        guest: false,
-        sandboxed: hostAccessFromEnv === "sandboxed",
-        ephemeral: true,
-        additionalWritableDirs: teamShared ? [resolve(teamShared)] : [],
-      })
+    ? codexArgs()
     : [
         "-p",
         "--output-format",
@@ -202,15 +229,19 @@ const args = engineRun
 
 // Started again after being cut off (see the header).
 const resumed = process.env.AGENT_RESUMED === "1";
-const resumeSession =
-  resumed && backend !== "codex" ? process.env.AGENT_RESUME_SESSION?.trim() || null : null;
+const resumeSession = resumed ? process.env.AGENT_RESUME_SESSION?.trim() || null : null;
 /** A conversation this agent was started to carry on (AgentInput.continueSession),
  *  on its first start only: a later one resumes its own. */
-const continueSession =
-  !resumed && backend !== "codex" ? process.env.AGENT_CONTINUE_SESSION?.trim() || null : null;
-/** Flags that carry the named conversation on. */
+const continueSession = !resumed ? process.env.AGENT_CONTINUE_SESSION?.trim() || null : null;
+/** Flags that carry the named conversation on. A conversation the other CLI
+ *  made cannot be opened ([claude].agent_model changed in between): that run
+ *  fails at once and the task is begun fresh, below. */
 const resumeArgs = (session: string): string[] =>
-  engineRun ? engineRun.args(session) : ["--resume", session, ...args];
+  engineRun
+    ? engineRun.args(session)
+    : backend === "codex"
+      ? codexArgs(session)
+      : ["--resume", session, ...args];
 
 /** What a resumed conversation is told. Its task is still in its system prompt. */
 const RESUME_PROMPT = [
@@ -233,12 +264,23 @@ const BEGUN_AGAIN_NOTE =
 
 /** What the CLI prints when the model it was given does not exist or is not
  *  available to this account. Ten agents failed this way. */
-const MODEL_UNAVAILABLE = /There's an issue with the selected model/;
+const MODEL_UNAVAILABLE =
+  /There's an issue with the selected model|model is not supported when using Codex/;
 
 let lastAssistantText = "";
+/** What the Codex run now going has written, working notes included. */
+let codexMessages: CodexAgentMessage[] = [];
+/** What Codex said went wrong, when the run ended on an error and not an answer. */
+let codexError: string | null = null;
 /** Whether the CLI process now running has said anything as the assistant. */
 let sawAssistant = false;
 let reportedCostUsd: number | null = null;
+// A Codex run is on a plan: what it reports is its thread's running token
+// totals, and what the run cost is their rise since it started here.
+let codexThread: string | null = null;
+let codexTotals: PlanTokens | null = null;
+const codexTotalsBefore: PlanTokens | null =
+  backend === "codex" && resumeSession ? threadTotalsForThread(resumeSession) : NO_PLAN_TOKENS;
 /** The CLI's last error output, for a run that ends with nothing to say. */
 let lastStderr = "";
 /** The files the engine's run left (finishEngine), once asked. Declared up
@@ -271,6 +313,8 @@ let proc: ChildProcess | null = null;
 function runCli(cliArgs: string[], prompt: string): Promise<number | null> {
   return new Promise((done) => {
     sawAssistant = false;
+    codexMessages = [];
+    codexError = null;
     let stdoutBuf = "";
     interruptedForInbox = false;
     const cwd = engineRun ? engineRun.cwd : resolve(sandbox);
@@ -357,17 +401,46 @@ function readLine(line: string): void {
       if (typeof evt.result === "string") lastAssistantText = evt.result;
       if (typeof evt.total_cost_usd === "number") reportedCostUsd = evt.total_cost_usd;
     } else if (backend === "codex") {
-      const codexEvent = parseCodexJsonLine(line);
-      if (
-        codexEvent?.type === "item.completed" &&
-        codexEvent.item?.type === "agent_message" &&
-        typeof codexEvent.item.text === "string"
-      ) {
-        lastAssistantText = codexEvent.item.text;
-      }
+      readCodexEvent(parseCodexJsonLine(line));
     }
   } catch {
     // non-JSON line; already logged
+  }
+}
+
+function readCodexEvent(event: CodexJsonEvent | null): void {
+  if (!event) return;
+  if (event.type === "thread.started" && typeof event.thread_id === "string") {
+    // What a resume of this run, or a message from its parent, will name.
+    codexThread = event.thread_id;
+    try {
+      store.setCliSession(id, event.thread_id);
+    } catch (err) {
+      appendLog(`[agent-runner] could not record the thread id: ${String(err).slice(0, 200)}`);
+    }
+  } else if (
+    event.type === "item.completed" &&
+    event.item?.type === "agent_message" &&
+    typeof event.item.text === "string"
+  ) {
+    sawAssistant = true;
+    codexMessages.push({ text: event.item.text, phase: event.item.phase });
+    // The deliverable is the final answer. A working note stands in only
+    // while there is no answer, so a run stopped part-way keeps what it had.
+    lastAssistantText = codexTurnReply(codexMessages).reply || event.item.text;
+  } else if (event.type === "turn.completed") {
+    codexError = null;
+    codexTotals =
+      codexThreadTotals({
+        input_tokens: event.usage?.input_tokens,
+        cache_read_input_tokens: event.usage?.cached_input_tokens,
+        output_tokens: event.usage?.output_tokens,
+      }) ?? codexTotals;
+  } else if (event.type === "turn.failed" || event.type === "error") {
+    codexError =
+      typeof event.error === "string"
+        ? event.error
+        : (event.error?.message ?? event.message ?? "codex reported an error");
   }
 }
 
@@ -436,7 +509,8 @@ if (!stopping && store.get(id)?.interruptedAt != null) {
 if (!stopping) settle(exitCode);
 
 function settle(code: number | null): void {
-  const raw = lastAssistantText.trim();
+  // A Codex run that fails says why in an error event, not as the assistant.
+  const raw = lastAssistantText.trim() || (code !== 0 ? (codexError ?? "").trim() : "");
   const modelUnavailable = MODEL_UNAVAILABLE.test(raw);
   const text = modelUnavailable
     ? `This sub-agent could not start: the configured agent model (${model}) is unavailable to the CLI, which said: "${raw}". Spawning another agent will fail the same way. Do the work yourself, and tell the operator to fix [claude].agent_model in config.toml.`
@@ -479,6 +553,12 @@ function settle(code: number | null): void {
         subsystem: process.env.EDMUND_SPEND_SUBSYSTEM === "ideation" ? "ideation" : "agent",
         model,
         costUsd: reportedCostUsd,
+        ...(backend === "codex"
+          ? {
+              planTokens: planTokensSince(codexTotalsBefore, codexTotals),
+              planAllowance: codexThread ? allowanceForThread(codexThread) : null,
+            }
+          : {}),
         durMs: Date.now() - runnerStartedAt,
       });
     }
@@ -517,7 +597,7 @@ async function deliverFollowUps(code: number | null): Promise<number | null> {
     if (last !== 0 && !interruptedForInbox) return last;
     if (peekInbox(sandbox).length === 0) return interruptedForInbox ? 0 : last;
     const session = store.get(id)?.cliSessionId;
-    if (!session || backend === "codex") {
+    if (!session) {
       appendLog("[agent-runner] messages arrived but this run cannot be carried on; left unheard");
       return last;
     }

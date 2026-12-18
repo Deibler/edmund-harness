@@ -162,7 +162,8 @@ Five things that are easy to get wrong:
 - **A worker started without the hooks is a worker nothing is watching.**
   Settings for anything that runs tools come from `workerSettings`
   (`src/model/direct-env.ts`); a test fails for a spawn site that builds
-  them another way.
+  them another way. A Codex worker gets its hooks as arguments
+  (`codexWatchHookArgs`; see "Two CLIs, any mix").
 - **Replay before changing a rule.** `bun scripts/watch-replay.ts
   persona/sessions --days 35` runs the tripwires over real transcripts. The
   first draft tripped on 46 of 753 turns from three mistakes (fetched data
@@ -798,6 +799,115 @@ when it ends (`fresh_fire_notes`) and put at the top of the conversation's
 next turn, inbound, scheduled or proactive, once. A fresh job cannot see what
 was said in the conversation, so it suits a self-contained recurring job, not
 a reminder about something said.
+
+## Two CLIs, any mix: a model's name picks the one that runs it
+Every setting that names a model is run by Claude Code or by Codex according
+to its name (`backendForModel`), each on its own: the main model, sub-agents,
+calls and every background pass (`cliModelRoles`, `src/model/roles.ts`, which
+the boot check reads). Each mix was put through the real CLIs on 2026-12-18
+(Codex 0.179, `gpt-6.3-astra`). Four things were wrong on Codex and none of
+them failed loudly:
+
+- **A background call's flags are Claude's, and are translated**
+  (`codexOneShotPlan`, `src/model/one-shot.ts`). `--system-prompt` was not
+  read, so the watch's judge ran with no rules and still answered. A flag
+  with no translation now stops the call. Add a flag there before a caller
+  passes it.
+- **A Codex call cannot open a file it is pointed at.** A call with no tool
+  server reads almost nothing: told to look at a picture it said "permission
+  denied". A caller that passes `--tools Read` for a picture also names it in
+  `images`, and nothing calls `runClaudeOneShot` directly but the Claude
+  canary.
+- **The shell follows what the same flags give Claude.** The ghost tick is
+  given no Bash because it reads text other people wrote; on Codex it had an
+  unrestricted shell. Codex has no switch that removes the shell, so a call
+  that names its tools without Bash gets one confined to its folder with no
+  network.
+- **Codex hands a tool server only the variables named for it**
+  (`HARNESS_MCP_ENV_VARS`, `src/codex/config.ts`), and whatever the server
+  starts inherits that. `EDMUND_HOST_ACCESS` was not named, so a sub-agent
+  started from a Codex turn ran as "sandboxed" with no shell. The model's own
+  shell is different: it has the worker's whole environment.
+
+A Codex sub-agent keeps its thread now, so a message from its parent is
+heard and a run a restart cuts off is carried on, as for Claude. A live
+call's effort wins over `[codex] effort`.
+
+Six more were built the same day, each measured on the real CLI first:
+
+- **A working note is a text.** Codex's own instructions tell the model its
+  commentary is read by the user, so it says "on it" there and not through
+  `send_message` (12 of 12; two prompt wordings moved nothing). The runner
+  hands each note on as it is written (`RunInput.onNote`, `codexNotes`), the
+  inbound pipeline sends it and holds the reply until it has gone, and every
+  Codex prompt says what a note does (`CODEX_NOTES_RULE`). With that rule, in
+  four runs each: a quick question wrote none, a request to say "on it" wrote
+  one 3 to 4 s in, and a task of several steps wrote one. Not on a call (every
+  message is already spoken there), and not on a scheduled turn.
+- **The watch sees a Codex worker through a command hook.** Codex runs a
+  hook only as a command, so `codexWatchHookArgs` relays each call to the
+  watch with `curl`. A hook given on the command line does not run at all
+  without `--dangerously-bypass-hook-trust`: the configuration is accepted
+  and nothing fires. The fields are Claude Code's; the names are not
+  (`apply_patch` with the patch as `command`, `webrun`, `mcp__edmund_harness__`),
+  so the watch puts a Codex call in its rules' words first
+  (`src/watch/codex-call.ts`). A refusal stops the call, a dead address lets
+  it run, and the note beside a tool result reaches the model. The CLI keeps
+  one value for each event, so every hook a worker gets is built in that one
+  function: a second `hooks.PreToolUse` would replace the first.
+- **A live call's blocks.** `-c web_search="disabled"` takes the web tool
+  away. Nothing takes the shell away, so a hook that names `Bash` refuses it.
+- **What a turn reports as used is its thread's whole life** (30,126 input
+  after one turn, 60,285 after the second). A turn's own tokens are the rise
+  (`planTokensSince`); the ledger books those and the plan's meter, never
+  dollars, and the operator is texted as the meter passes
+  `[codex] allowance_alert_percent` (`src/alerts/plan-allowance.ts`).
+- **The meter can be asked without a turn.** A background call's thread is
+  not kept, so it books tokens and no reading. `codex app-server` answers
+  `account/rateLimits/read` in about 0.4 s with no tokens
+  (`src/codex/meter.ts`). The allowance check asks it when the newest run on
+  the plan left no reading, at most every five minutes, and books the answer
+  against that run.
+- **A message that arrives mid-turn rides the watch's hook.** A Codex turn
+  takes one prompt and nothing after it. The answer to a `PostToolUse` hook
+  can carry context, so a message for a session whose Codex turn is running
+  waits in the daemon and that turn's next hook call takes it
+  (`src/codex/mid-turn.ts`; `injectIntoRunningTurn` asks it before the
+  pool). Three runs with a question left 3, 6 and 9 s into a task of three
+  4 s commands: answered as a text mid-task each time, the task's answer
+  after it. The turn's token is in the hook's address, because a job in a
+  session of its own shares the conversation's key. A message counts as seen
+  once it is handed to the answer, so nothing is handed over when the answer
+  would come after the hook's time limit. With `[watch] mode = "off"` there
+  is no hook and a message waits for the end of the turn.
+
+A conversation keeps a thread for each CLI (`src/model/thread-park.ts`). A
+turn on the other CLI sets the outgoing thread aside, and a later turn on
+its CLI carries it on, opening with what was said meanwhile: texts and what
+was spoken on calls (`src/boot/thread-gap.ts`). Run through both real CLIs
+and back: each resumed its own thread and answered from its own memory and
+from the stretch it had missed. Three things that are easy to get wrong:
+
+- **Change thread before anything writes the row.** The inbound pipeline
+  used to clear the id itself on a change of CLI, which left nothing to set
+  aside. It and `runModel` both go through `enterModelThread`.
+- **Carried on only when all of it can be shown.** A stretch with more texts
+  than one read returns, over `THREAD_GAP_LIMIT_CHARS`, or older than the
+  idle limit starts a new thread with the recent conversation, as a switch
+  always did. So does a process with no reader set.
+- **Owed until a turn has shown it.** The mark outlives a failed turn, and a
+  thread set aside again before it was caught up is still as far behind as
+  it was.
+
+Still different on Codex: a budget counted in dollars does not count a run
+on a plan, `--max-turns` has no equivalent (the call's timeout bounds it),
+and there is no warm pool. That last one has about a second to win. With the
+real prompt and tool server, a resumed turn starts 0.61 to 0.69 s after its
+process does (3 runs), and the reply waits 0.37 to 0.44 s more for the
+process to exit (5 runs; the runner waits so the next resume finds the
+thread written). Holding the prompt back does not let the process set up
+ahead of it: the setup starts when its input ends. A process that stays up
+means running turns through `codex app-server`, which is a second runner.
 
 ## stdout is sacred in MCP servers
 `src/mcp/server.ts` speaks JSON-RPC over stdout. A stray `console.log` corrupts

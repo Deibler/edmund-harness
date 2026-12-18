@@ -9,9 +9,18 @@ import { endScreenHold, screenLockPath } from "../sessions/screen-lock.ts";
 import type { StateStore } from "../sessions/store.ts";
 import { noteTurnStart } from "../sessions/turn-origin.ts";
 import { log } from "../util/log.ts";
-import { type ModelBackend, backendForModel, transitionModelSession } from "./backend.ts";
+import { type ModelBackend, backendForModel } from "./backend.ts";
 import { classifyError } from "./failure-class.ts";
 import { modelProfileForSession } from "./profile.ts";
+import {
+  type ThreadPlan,
+  gapFits,
+  planThread,
+  readModelThreads,
+  readThreadGap,
+  threadGapBlock,
+  writeModelThreads,
+} from "./thread-park.ts";
 
 export type ModelRunResult = RunResult & { backend: ModelBackend };
 
@@ -141,17 +150,68 @@ function sessionModel(sessionKey: SessionKey, config: Config) {
 }
 
 /** What runModel will do with this session's stored model conversation. */
-function sessionTransition(sessionKey: SessionKey, config: Config, store: StateStore) {
+function sessionTransition(
+  sessionKey: SessionKey,
+  config: Config,
+  store: StateStore,
+  nowMs = Date.now(),
+) {
   const { profile, backend } = sessionModel(sessionKey, config);
   const existing = store.getSession(sessionKey);
-  const transition = transitionModelSession(
+  const transition: ThreadPlan = planThread(
     {
       sessionId: existing?.claudeSessionId ?? null,
       backend: existing?.sessionBackend ?? null,
+      promptHash: existing?.systemPromptHash ?? null,
+      modelThreads: existing?.modelThreads ?? null,
     },
     backend,
+    nowMs,
+    {
+      maxParkedMs: (config.behavior?.session_idle_hours ?? 0) * 3_600_000,
+      // A thread is carried on only if its first turn back can be shown
+      // everything it missed.
+      canCarry: (sinceMs) =>
+        existing !== null && gapFits(readThreadGap(sessionKey, existing.chatGuid, sinceMs)),
+    },
   );
   return { profile, backend, transition };
+}
+
+/**
+ * Put a conversation on the thread of the CLI its next turn runs on. When
+ * that is the CLI it is already on, nothing happens. Otherwise the outgoing
+ * thread is set aside and this CLI's own is carried on if it has one that
+ * can be caught up (src/model/thread-park.ts); if not, the turn starts a new
+ * one. runModel does this for every turn. The inbound pipeline does it
+ * first, before anything of its own writes the row: it used to clear the
+ * thread there, which left nothing to set aside.
+ */
+export async function enterModelThread(
+  sessionKey: SessionKey,
+  config: Config,
+  store: StateStore,
+): Promise<ReturnType<typeof sessionTransition>> {
+  const entered = sessionTransition(sessionKey, config, store);
+  const { transition, backend, profile } = entered;
+  if (!transition.switched || !transition.write) return entered;
+  if (transition.priorBackend === "claude") {
+    await evictWarmWorker(sessionKey, `provider switch to ${backend}`);
+  }
+  store.switchModelThread(sessionKey, transition.write);
+  log.info(
+    "model",
+    transition.restored
+      ? "provider switch → its own thread carried on"
+      : "provider switch → cold session",
+    {
+      session: sessionKey,
+      from: transition.priorBackend,
+      to: backend,
+      model: profile.model,
+    },
+  );
+  return entered;
 }
 
 /**
@@ -163,6 +223,67 @@ function sessionTransition(sessionKey: SessionKey, config: Config, store: StateS
  */
 export function startsCold(sessionKey: SessionKey, config: Config, store: StateStore): boolean {
   return sessionTransition(sessionKey, config, store).transition.sessionId === null;
+}
+
+/** What `showWhatThreadMissed` found, for `settleWhatThreadMissed`. */
+export type MissedByThread = {
+  input: RunInput;
+  /** The thread was carried on and is owed everything since this moment. */
+  behindSinceMs: number | null;
+  /** The thread this turn resumes, or null when it starts a new one. */
+  resumesThread: string | null;
+  /** What it missed was read (and added to the envelope when not empty). */
+  shown: boolean;
+};
+
+/**
+ * Open the envelope of a carried-on thread's first turn back with what was
+ * said while it was set aside. A turn that starts a new thread is left as it
+ * is: it opens with the recent conversation already.
+ */
+export function showWhatThreadMissed(input: RunInput, store: StateStore): MissedByThread {
+  const none = { input, behindSinceMs: null, resumesThread: null, shown: false };
+  if (input.ownSession === true) return none;
+  const row = store.getSession(input.sessionKey);
+  const behindSinceMs = readModelThreads(row?.modelThreads).behindSinceMs;
+  const resumesThread = input.freshSession === true ? null : (row?.claudeSessionId ?? null);
+  if (!row || behindSinceMs === null || !resumesThread) {
+    return { ...none, behindSinceMs, resumesThread };
+  }
+  const gap = readThreadGap(input.sessionKey, row.chatGuid, behindSinceMs, input.gapUntilMs);
+  if (!gap) return { input, behindSinceMs, resumesThread, shown: false };
+  if (gap.lines.length === 0) return { input, behindSinceMs, resumesThread, shown: true };
+  log.info("model", "a carried-on thread is shown what it missed", {
+    session: input.sessionKey,
+    lines: gap.lines.length,
+    since: new Date(behindSinceMs).toISOString(),
+  });
+  return {
+    input: { ...input, envelope: `${threadGapBlock(gap, behindSinceMs)}\n\n${input.envelope}` },
+    behindSinceMs,
+    resumesThread,
+    shown: true,
+  };
+}
+
+/**
+ * Stop owing a thread what it missed once a turn has shown it, or once the
+ * turn ran on a new thread instead. A turn that failed, and one whose gap
+ * could not be read, leave it owed to the next.
+ */
+export function settleWhatThreadMissed(
+  store: StateStore,
+  sessionKey: SessionKey,
+  missed: MissedByThread,
+  result: { ok: boolean; claudeSessionId?: string },
+): void {
+  if (!result.ok || missed.behindSinceMs === null) return;
+  const newThread =
+    missed.resumesThread === null ||
+    (Boolean(result.claudeSessionId) && result.claudeSessionId !== missed.resumesThread);
+  if (!missed.shown && !newThread) return;
+  const threads = readModelThreads(store.getSession(sessionKey)?.modelThreads);
+  store.setModelThreads(sessionKey, writeModelThreads({ ...threads, behindSinceMs: null }));
 }
 
 /**
@@ -193,25 +314,21 @@ export async function runModel(
     } as ModelRunResult;
   }
 
-  const { profile, backend, transition } = sessionTransition(rawInput.sessionKey, config, store);
-
-  let input = rawInput;
   // A run in its own session (a fresh scheduled job) touches none of the
   // conversation's model session: no switch, no stored id, no marks.
   const own = rawInput.ownSession === true;
-  if (transition.switched && !own) {
-    if (transition.priorBackend === "claude") {
-      await evictWarmWorker(rawInput.sessionKey, `provider switch to ${backend}`);
-    }
-    store.setModelSession(rawInput.sessionKey, null, backend);
+  const { backend, transition } = own
+    ? sessionTransition(rawInput.sessionKey, config, store)
+    : await enterModelThread(rawInput.sessionKey, config, store);
+
+  let input = rawInput;
+  if (transition.switched && !own && transition.sessionId === null) {
     input = { ...rawInput, freshSession: true };
-    log.info("model", "provider switch → cold session", {
-      session: rawInput.sessionKey,
-      from: transition.priorBackend,
-      to: backend,
-      model: profile.model,
-    });
   }
+  // A thread that was carried on is shown what it missed before anything
+  // else in its first turn back.
+  const missed = showWhatThreadMissed(input, store);
+  input = missed.input;
 
   noteScreenTurn(config, rawInput.sessionKey, rawInput.cronJob ?? null);
   // The relay tools read this when the model calls them (relay/relay.ts).
@@ -243,6 +360,7 @@ export async function runModel(
   }
   // Everything before the turn started was in front of the model.
   if (result.ok) store.markModelTurn(rawInput.sessionKey, startedAtMs);
+  settleWhatThreadMissed(store, rawInput.sessionKey, missed, result);
   // A new model conversation holds only what its first envelope carried, as
   // a compacted one holds only the re-injected thread: recall's edge of
   // verbatim sight moves to its start either way (recallSightSince).

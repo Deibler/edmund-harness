@@ -30,6 +30,22 @@ import { openDb } from "../db/open.ts";
  * catch-up | research-planner (open set — new callers add their own tag).
  */
 
+/**
+ * What a run on a subscription used, in the provider's own counts. A ChatGPT
+ * plan has no price per call: what a Codex run costs is tokens against the
+ * plan's allowance, so those are what is recorded, and its dollars stay empty.
+ */
+export type PlanTokens = {
+  /** Everything sent, cached or not. */
+  input: number;
+  /** The part of `input` read from the provider's cache. */
+  cachedInput: number;
+  output: number;
+};
+
+/** The plan's meter as the provider last reported it. */
+export type PlanAllowance = { usedPercent: number; resetsAtMs: number | null };
+
 export type SpendRecord = {
   sessionKey: string;
   subsystem: string;
@@ -49,6 +65,9 @@ export type SpendRecord = {
    *  whole prefix wrote about its whole context (see day-line.ts). */
   cacheWriteTokens?: number | null;
   tools?: number | null;
+  /** A run billed to a plan: its own tokens, not its thread's running total. */
+  planTokens?: PlanTokens | null;
+  planAllowance?: PlanAllowance | null;
 };
 
 /** What happened to a compaction: the harness's own `/compact`
@@ -72,6 +91,14 @@ export function localDay(ts: number): string {
   const day = String(d.getDate()).padStart(2, "0");
   return `${y}-${m}-${day}`;
 }
+
+const PLAN_COLUMNS = [
+  "in_tokens",
+  "cached_tokens",
+  "out_tokens",
+  "allowance_pct",
+  "allowance_resets_ms",
+] as const;
 
 export class SpendLedger {
   private db: Database;
@@ -112,6 +139,14 @@ export class SpendLedger {
       this.db.exec("ALTER TABLE turns ADD COLUMN session_total_usd REAL");
     if (!cols.has("cache_write_tokens"))
       this.db.exec("ALTER TABLE turns ADD COLUMN cache_write_tokens INTEGER");
+    for (const column of PLAN_COLUMNS) {
+      if (!cols.has(column)) this.db.exec(`ALTER TABLE turns ADD COLUMN ${column} INTEGER`);
+    }
+    // The newest reading of the meter is asked for after every turn, and most
+    // rows have none.
+    this.db.exec(
+      "CREATE INDEX IF NOT EXISTS turns_allowance_idx ON turns(id) WHERE allowance_pct IS NOT NULL",
+    );
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS compactions (
         ts INTEGER NOT NULL,
@@ -155,8 +190,9 @@ export class SpendLedger {
     this.db
       .query(
         `INSERT INTO turns (ts, session_key, subsystem, model, dur_ms, ctx_tokens, cost_usd, tools,
-                            model_session_id, session_total_usd, cache_write_tokens)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                            model_session_id, session_total_usd, cache_write_tokens,
+                            in_tokens, cached_tokens, out_tokens, allowance_pct, allowance_resets_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         nowMs,
@@ -170,6 +206,11 @@ export class SpendLedger {
         r.modelSessionId ?? null,
         r.sessionTotalUsd ?? null,
         r.cacheWriteTokens ?? null,
+        r.planTokens?.input ?? null,
+        r.planTokens?.cachedInput ?? null,
+        r.planTokens?.output ?? null,
+        r.planAllowance ? Math.round(r.planAllowance.usedPercent) : null,
+        r.planAllowance?.resetsAtMs ?? null,
       );
     this.db
       .query(
@@ -182,6 +223,44 @@ export class SpendLedger {
       )
       .run(localDay(nowMs), r.sessionKey, r.subsystem, cost ?? 0, r.durMs ?? 0);
     return cost;
+  }
+
+  /**
+   * The plan's meter as last recorded by any process: a turn, a scheduled
+   * job or a sub-agent's runner. Null when nothing has read it since `sinceMs`.
+   */
+  latestAllowance(sinceMs = 0): (PlanAllowance & { atMs: number }) | null {
+    const row = this.db
+      .query(
+        `SELECT allowance_pct AS pct, allowance_resets_ms AS resets, ts FROM turns
+          WHERE allowance_pct IS NOT NULL ORDER BY id DESC LIMIT 1`,
+      )
+      .get() as { pct: number; resets: number | null; ts: number } | null;
+    if (!row || row.ts < sinceMs) return null;
+    return { usedPercent: row.pct, resetsAtMs: row.resets, atMs: row.ts };
+  }
+
+  /**
+   * The newest run on a plan, when it has no reading of the meter: a
+   * background call's thread is not kept, so nothing of it says how full the
+   * plan is. Null when the newest plan run has one, or is older than `sinceMs`.
+   */
+  planRunWithoutAllowance(sinceMs = 0): { id: number; atMs: number } | null {
+    const row = this.db
+      .query(
+        `SELECT id, ts, allowance_pct AS pct FROM turns
+          WHERE in_tokens IS NOT NULL ORDER BY id DESC LIMIT 1`,
+      )
+      .get() as { id: number; ts: number; pct: number | null } | null;
+    if (!row || row.pct !== null || row.ts < sinceMs) return null;
+    return { id: row.id, atMs: row.ts };
+  }
+
+  /** Book a reading taken after a run against that run. */
+  setAllowance(id: number, reading: PlanAllowance): void {
+    this.db
+      .query("UPDATE turns SET allowance_pct = ?, allowance_resets_ms = ? WHERE id = ?")
+      .run(reading.usedPercent, reading.resetsAtMs, id);
   }
 
   /** One compaction and how it went (counted by the daily cost line). */
@@ -320,24 +399,60 @@ export function resumedRunSpend(result: {
   claudeSessionId?: string;
   resumedProcess?: boolean;
   usage?: { cache_creation_input_tokens?: number };
+  planTokens?: PlanTokens;
+  planAllowance?: PlanAllowance;
 }): Pick<
   SpendRecord,
-  "sessionTotalUsd" | "modelSessionId" | "resumedProcess" | "cacheWriteTokens"
+  | "sessionTotalUsd"
+  | "modelSessionId"
+  | "resumedProcess"
+  | "cacheWriteTokens"
+  | "planTokens"
+  | "planAllowance"
 > {
   const cacheWriteTokens =
     result.ok && typeof result.usage?.cache_creation_input_tokens === "number"
       ? result.usage.cache_creation_input_tokens
       : null;
+  // A run on a plan (Codex) reports tokens and the plan's meter, no dollars.
+  const plan = {
+    ...(result.ok && result.planTokens ? { planTokens: result.planTokens } : {}),
+    ...(result.ok && result.planAllowance ? { planAllowance: result.planAllowance } : {}),
+  };
   if (!result.ok || typeof result.totalCostUsd !== "number") {
-    return { sessionTotalUsd: null, cacheWriteTokens };
+    return { sessionTotalUsd: null, cacheWriteTokens, ...plan };
   }
   return {
     sessionTotalUsd: result.totalCostUsd,
     modelSessionId: result.claudeSessionId ?? null,
     resumedProcess: result.resumedProcess === true,
     cacheWriteTokens,
+    ...plan,
   };
 }
+
+/**
+ * A run's own tokens from its thread's running totals: the rise from
+ * `before` to `after`. Codex reports a thread's whole life at the end of
+ * every turn (measured 2026-12-18: 18,406 then 27,775 on a thread resumed
+ * once), which is the shape that made dollars 4 to 11 times too large here
+ * (see the top of this file). Null when it cannot be known: no total from
+ * before a resumed run, or a total that went down.
+ */
+export function planTokensSince(
+  before: PlanTokens | null,
+  after: PlanTokens | null,
+): PlanTokens | null {
+  if (!before || !after) return null;
+  const rise = {
+    input: after.input - before.input,
+    cachedInput: after.cachedInput - before.cachedInput,
+    output: after.output - before.output,
+  };
+  return rise.input >= 0 && rise.cachedInput >= 0 && rise.output >= 0 ? rise : null;
+}
+
+export const NO_PLAN_TOKENS: PlanTokens = { input: 0, cachedInput: 0, output: 0 };
 
 /** Best-effort, like recordSpend. */
 export function recordCompaction(

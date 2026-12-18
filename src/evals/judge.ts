@@ -145,6 +145,7 @@ export async function judgeSample(
         subsystem: "eval-judge",
         model: config.evals.judge_model,
         costUsd: r.costUsd,
+        planTokens: r.planTokens,
         durMs: r.durationMs,
       });
     }

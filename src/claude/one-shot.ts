@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { ISOLATED_SETTINGS_ARGS, directClaudeEnv } from "../model/direct-env.ts";
+import type { PlanTokens } from "../spend/ledger.ts";
 import { log } from "../util/log.ts";
 
 /**
@@ -36,6 +37,9 @@ export type OneShotResult = {
   stderr: string;
   costUsd: number | null;
   usage: OneShotUsage | null;
+  /** A call on a plan (Codex): its tokens, which are what it cost. Passed to
+   *  the spend ledger beside `costUsd`, which such a call does not have. */
+  planTokens?: PlanTokens | null;
   model: string | null;
   numTurns: number | null;
   durationMs: number;

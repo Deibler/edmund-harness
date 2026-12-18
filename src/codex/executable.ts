@@ -1,7 +1,13 @@
 import { spawnSync } from "node:child_process";
 import { findBins } from "../model/mcp-config.ts";
 
-export const MIN_CODEX_CLI_VERSION = "0.147.0";
+/**
+ * The oldest CLI the runner's flags are known to work on. `--no-subagents`,
+ * `features.goals` and `sandbox_mode` on `exec resume` were checked against
+ * 0.179.0 (2026-12-18) and against nothing older; an older CLI that lacks
+ * one refuses every turn, and this turns that into one line at boot.
+ */
+export const MIN_CODEX_CLI_VERSION = "0.179.0";
 
 type Version = readonly [major: number, minor: number, patch: number];
 
