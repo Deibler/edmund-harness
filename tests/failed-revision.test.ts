@@ -5,10 +5,13 @@ import { join } from "node:path";
 import { setSmsDeliverer } from "../src/channels/deliver.ts";
 import type { Deps } from "../src/channels/deps.ts";
 import { writePending } from "../src/channels/session-queue.ts";
+import { recordTurnSend } from "../src/channels/turn-sends.ts";
 import { type TurnOpts, handleBatch } from "../src/channels/turn.ts";
+import { codexEnvelopeForAttempt } from "../src/codex/runner.ts";
 import { ConfigSchema } from "../src/config/config.ts";
 import { CronStore } from "../src/cron/store.ts";
 import type { InboundMessage } from "../src/imessage/types.ts";
+import { recordToolSend } from "../src/mcp/tools/message.ts";
 import { StateStore } from "../src/sessions/store.ts";
 
 for (const scenario of [
@@ -21,6 +24,10 @@ for (const scenario of [
   "second timeout",
   "third message",
   "keep draft",
+  "fresh revision",
+  "tool revision",
+  "late send",
+  "no send",
 ]) {
   test(`revision recovery — ${scenario}`, async () => {
     const followUp = scenario === "independent" ? "Also what about lunch?" : "Actually Thursday";
@@ -58,6 +65,21 @@ for (const scenario of [
       text: followUp,
       timestampMs: first.timestampMs + 1000,
     };
+    const timing = ["tool revision", "late send", "no send"].includes(scenario);
+    if (timing) {
+      // The last completed turn is 24 minutes old. The new question was
+      // asked 136s ago, answered mid-turn, then amended 24s after that.
+      second.timestampMs = Date.now() + 24_000;
+      first.timestampMs = second.timestampMs - 136_000;
+      state.upsertSession({
+        sessionKey: key,
+        chatGuid: first.chatGuid,
+        isGroup: 0,
+        claudeSessionId: null,
+        lastInboundMs: second.timestampMs - 24 * 60_000,
+        lastOutboundMs: second.timestampMs - 23 * 60_000,
+      });
+    }
     const queue: InboundMessage[] = [];
     const sent: string[] = [];
     const recallStarts: boolean[] = [];
@@ -108,10 +130,51 @@ for (const scenario of [
     const run: NonNullable<TurnOpts["run"]> = async (input) => {
       calls.push(input.envelope);
       if (calls.length === 1) {
+        if (scenario === "fresh revision") input.onNote?.("The hall is booked.");
+        if (scenario === "tool revision") {
+          recordToolSend({ dataDir, sessionKey: key }, "Use the side entrance.");
+        }
+        if (scenario === "late send") {
+          recordTurnSend(dataDir, key, {
+            atMs: second.timestampMs + 10_000,
+            text: "Use the side entrance.",
+          });
+        }
         writePending(key, second, dataDir);
         return { ok: true, backend: "claude", reply: "Wednesday it is", claudeSessionId: "thread" };
       }
       if (calls.length === 2) {
+        if (timing) {
+          for (const prompt of [
+            codexEnvelopeForAttempt(input, "resumed"),
+            codexEnvelopeForAttempt(input, null),
+          ]) {
+            expect(prompt).not.toContain("24m since last");
+            expect(prompt).toContain(scenario === "tool revision" ? "just now" : "2m since last");
+            expect(
+              prompt.match(/Already sent by you: Use the side entrance\./g) ?? [],
+            ).toHaveLength(scenario === "no send" ? 0 : 1);
+            expect(prompt).toContain("NOT been sent");
+            expect(prompt).toContain("Wednesday it is");
+            expect(prompt).toContain(followUp);
+          }
+          return { ok: true, backend: "codex", reply: "Thursday it is", claudeSessionId: "thread" };
+        }
+        if (scenario === "fresh revision") {
+          expect(codexEnvelopeForAttempt(input, "resumed")).toBe(input.envelope);
+          expect(input.envelope).toContain("Already sent by you: The hall is booked.");
+          const fresh = codexEnvelopeForAttempt(input, null);
+          expect(fresh).toContain("Use Wednesday");
+          expect(fresh).toContain("Already sent by you: The hall is booked.");
+          expect(fresh).toContain("Wednesday it is");
+          expect(fresh).toContain(followUp);
+          return {
+            ok: true,
+            backend: "codex",
+            reply: "Revised answer",
+            claudeSessionId: "new-thread",
+          };
+        }
         if (scenario === "third message") {
           const third = {
             ...second,
@@ -146,8 +209,18 @@ for (const scenario of [
       for (const m of [first, second]) state.writeInboundAck(m.rowId, key, JSON.stringify(m));
       await handleBatch(key, [first], deps, { run });
       expect(calls).toHaveLength(2);
+      if (timing) {
+        expect(sent).toEqual(["Thursday it is"]);
+        expect(state.listInboundAcks()).toHaveLength(0);
+        return;
+      }
       expect(recallStarts).toEqual([true]);
       expect(shown).toBe(1);
+      if (scenario === "fresh revision") {
+        expect(sent).toEqual(["The hall is booked.", "Revised answer"]);
+        expect(state.listInboundAcks()).toHaveLength(0);
+        return;
+      }
       if (scenario === "keep draft") {
         expect(sent).toEqual(["Wednesday it is"]);
         expect(queue.map((m) => m.rowId)).toEqual([2]);

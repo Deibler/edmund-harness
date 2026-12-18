@@ -123,6 +123,34 @@ describe("the SOUL size gate is actually run", () => {
   });
 });
 
+describe("character memory and runtime records", () => {
+  test("self-reported model changes cannot become facts shared across chats", () => {
+    const dir = mkdtempSync(join(tmpdir(), "soul-run-"));
+    try {
+      const file = join(dir, "SOUL.md");
+      const before = soulWith(1);
+      writeFileSync(file, before);
+      for (const note of [
+        "Someone said they switched me from Claude Opus to GPT-6.",
+        "I’m now running on GPT-6.",
+        "My current model is Claude.",
+      ]) {
+        expect(() => appendSelfNote({ section: "other", note }, dir)).toThrow(/run records/);
+        expect(readFileSync(file, "utf8")).toBe(before);
+      }
+      for (const note of [
+        "I like the way Claude writes short poems.",
+        "They switched me from tea to coffee.",
+        "I'm running on coffee this morning.",
+      ]) {
+        expect(appendSelfNote({ section: "other", note }, dir).appended).toBe(true);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("archived self-notes stay reachable", () => {
   test("the indexer indexes SOUL globally, and recall excludes only the live copy", () => {
     const indexer = readFileSync(join(import.meta.dir, "..", "src/memory/indexer.ts"), "utf8");

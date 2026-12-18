@@ -379,6 +379,7 @@ const MESSAGE_READS = new Set([
   `${HARNESS}check_incoming`,
   `${HARNESS}catch_me_up`,
   `${HARNESS}list_attachments`,
+  `${HARNESS}find_sent_files`,
 ]);
 
 /** Where files that came from other people or from the network are kept. */

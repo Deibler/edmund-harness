@@ -90,6 +90,7 @@ import * as intSettings from "./integrations/settings.ts";
 import { backendForModel } from "./model/backend.ts";
 import { cliModelRoles } from "./model/roles.ts";
 import { activeFreshRun } from "./model/runner.ts";
+import { snapshotPathFor, subjectCoverage } from "./model/subject-freeze.ts";
 import { subjectPathForSession } from "./persona/after-compaction.ts";
 import { sweepAllArchives } from "./persona/archive.ts";
 import { PersonMaintainer } from "./persona/maintainer-observer.ts";
@@ -125,6 +126,7 @@ import { startWatch } from "./watch/runtime.ts";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const execAsync = promisify(exec);
+import { clearAbandonedTurnSends } from "./channels/turn-sends.ts";
 import { startIntegrationRuntimes, stopIntegrationRuntimes } from "./integrations/host.ts";
 import { integrationExport } from "./integrations/optional.ts";
 import { initRegistryFromConfig } from "./integrations/registry.ts";
@@ -211,6 +213,7 @@ async function main() {
   // Before the control socket is served and before catch-up replays anything:
   // a worker the last daemon left running would deliver the same turn again.
   await guardTurnWorkers(config.paths.data_dir);
+  clearAbandonedTurnSends(config.paths.data_dir);
 
   // Export keys into the daemon's own env so modules (transcribe-inbound,
   // etc.) that use openai-http can read them. MCP subprocesses still get
@@ -559,6 +562,11 @@ async function main() {
   const settledBeside = new SettledBeside({
     pathFor: subjectPathForSession,
     lastCompactAtMs: (sessionKey) => state.getLastCompactAtMs(sessionKey as SessionKey),
+    coverage: (sessionKey) =>
+      subjectCoverage(
+        snapshotPathFor(config.paths.data_dir, sessionKey),
+        state.getLastCompactAtMs(sessionKey),
+      ),
   });
 
   // The security watch (src/watch/): started before any worker can be, so

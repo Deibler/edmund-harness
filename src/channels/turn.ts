@@ -66,7 +66,7 @@ import { lateSuggestion, takeSuggestion } from "../skills/suggest.ts";
 import { localDay, recordCompaction, recordSpend, resumedRunSpend } from "../spend/ledger.ts";
 import { genId } from "../util/ids.ts";
 import { beginTurn, endTurn, withLogContext } from "../util/log-context.ts";
-import { humanCount, log, shortSession } from "../util/log.ts";
+import { humanCount, log, shortSession, snippet } from "../util/log.ts";
 import { prefetchLinks } from "../web/link-prefetch.ts";
 import { clearCompact, registerCompact } from "./compact-gate.ts";
 import { deliverReply } from "./deliver.ts";
@@ -88,6 +88,8 @@ import {
   pendingToInbound,
   splitSeenMidTurn,
 } from "./session-queue.ts";
+import { type TurnSend, openTurnSends } from "./turn-sends.ts";
+import { needsWorkAck, workAck } from "./work-ack.ts";
 
 /** Per-turn options. `catchUp` marks a single coalesced turn produced on recovery after the
  *  daemon was down — it carries the missed-message count + downtime so the model is told it
@@ -274,6 +276,9 @@ export async function handleBatch(
     tier: tierForSessionKey(deps.config, key),
     label: (asker && deps.contacts.displayName(asker)) || undefined,
   });
+  const sends = deps.config.behavior.coalesce_pending
+    ? openTurnSends(deps.config.paths.data_dir, key)
+    : undefined;
   try {
     return await withLogContext({ session: key, turn: turnId }, () =>
       handleBatchInner(
@@ -285,11 +290,13 @@ export async function handleBatch(
         {
           id: turnId,
           signal: turnController.signal,
+          sends,
         },
         compactPlan,
       ),
     );
   } finally {
+    sends?.close();
     log.event("model", "turn", "turn end", {
       session: key,
       turn: turnId,
@@ -462,9 +469,16 @@ const MAX_COALESCE_ITERS = 3;
 /** The system note prepended to a coalesce-iteration envelope: shows the
  * model the reply it just drafted (not yet sent) and asks it to either
  * synthesize everything into one reply or keep the draft with KEEP_DRAFT. */
-function coalesceNote(draft: string): string {
+function coalesceNote(draft: string, sent: TurnSend[]): string {
   return [
     "[SYSTEM — a follow-up arrived while you were replying]",
+    ...(sent.length
+      ? [
+          "These texts already reached this chat. Treat them as history. Answer what changed and avoid repeating advice unless asked or safety requires it.",
+          ...sent.slice(-8).map(({ text }) => `  | Already sent by you: ${snippet(text, 1200)}`),
+          "",
+        ]
+      : []),
     "You had just drafted this reply (it has NOT been sent to the chat yet):",
     "",
     draft
@@ -512,7 +526,7 @@ async function handleBatchInner(
   opts: TurnOpts | undefined,
   // See handleBatch: highest rowId this turn definitively disposed of.
   ackCover: { max: number },
-  modelTurn: { id: string; signal: AbortSignal },
+  modelTurn: { id: string; signal: AbortSignal; sends: ReturnType<typeof openTurnSends> },
   // See handleBatch: flipped when usage trips the auto-compact threshold;
   // the compact itself runs after this locked section releases.
   compactPlan: CompactPlan,
@@ -815,11 +829,14 @@ async function handleBatchInner(
   // same turn is not offered it again.
   let heldPage: { id: string; block: string } | null = null;
 
-  // What a Codex model says to the person ahead of its reply (RunInput.onNote),
-  // sent as it is written and in order. A reply waits for the notes before
-  // it: a note still on its way would land after the answer it announced.
+  // Serialize explicit CLI messages with the final answer, including a
+  // follow-up that needs a new thread after a persona edit.
+  const revisionHistory: string[] = [];
+  const interimTexts: TurnSend[] = [];
   let notesOnTheWay: Promise<void> = Promise.resolve();
+  let acknowledgment: ReturnType<typeof workAck> | undefined;
   const sendNote = (text: string): void => {
+    acknowledgment?.close();
     notesOnTheWay = notesOnTheWay.then(async () => {
       try {
         typing?.stop();
@@ -834,6 +851,8 @@ async function handleBatchInner(
           config,
           echoes,
         );
+        const atMs = Date.now();
+        for (const text of delivery.sentChunks) interimTexts.push({ atMs, text });
         log.info("send", "note sent ahead of the reply", {
           session: key,
           chars: text.length,
@@ -1286,12 +1305,21 @@ async function handleBatchInner(
       }
     }
 
+    // The session we read at entry predates every pass of this turn.
+    // A later send can be visible now but cannot predate the follow-up.
+    const sent = isCoalesce
+      ? [...interimTexts, ...(modelTurn.sends?.read() ?? [])].sort((a, b) => a.atMs - b.atMs)
+      : [];
+    let previousMs = isCoalesce ? draftThroughMs : (session?.lastInboundMs ?? null);
+    for (const { atMs } of sent) {
+      if (atMs <= cleaned[0]!.timestampMs) previousMs = Math.max(previousMs ?? 0, atMs);
+    }
     const baseEnvelope = buildEnvelope({
       messages: cleaned,
       // This iteration's writers: a folded follow-up in a group is often
       // someone else, and was labelled as the turn's first sender.
       senderLabel: senderLabelFor(cleaned, contacts),
-      lastInboundMs: session?.lastInboundMs ?? null,
+      lastInboundMs: previousMs,
       isGroup,
       pendingAttachments: pendingAttachments.length,
       participants: isGroup ? groupRoster(key, first.chatGuid, deps) : undefined,
@@ -1368,7 +1396,7 @@ async function handleBatchInner(
     const withFreshFires = freshFires ? `${freshFires}\n\n${withGuestBuffer}` : withGuestBuffer;
     const envelope =
       isCoalesce && prevDraft
-        ? `${coalesceNote(prevDraft)}\n\n---\n\n${withFreshFires}`
+        ? `${coalesceNote(prevDraft, sent)}\n\n---\n\n${withFreshFires}`
         : retryingDraft
           ? `[SYSTEM — revision failed before the draft was sent. Reconsider these messages together, applying any corrections. Check completed tool actions and do not repeat them.]\n\n${withFreshFires}`
           : withFreshFires;
@@ -1435,10 +1463,34 @@ async function handleBatchInner(
     }
     armLivenessTyping();
     const turnStartedAt = Date.now();
+    // One safety net per live request, shared by any folded follow-ups.
+    // Tool sends and attachments bypass sendNote and mark the session instead.
+    if (
+      iter === 0 &&
+      !retryingDraft &&
+      !opts?.catchUp &&
+      !guest &&
+      !isGroup &&
+      !mirrorTurn &&
+      !callVoice &&
+      !grokTurn &&
+      first.service === "iMessage" &&
+      needsWorkAck(cleaned.map((m) => m.text).join(" "))
+    ) {
+      acknowledgment = workAck(
+        modelTurn.signal,
+        () =>
+          (state.getSession(key)?.lastOutboundMs ?? 0) >= turnStartedAt ||
+          !!modelTurn.sends?.read().length ||
+          peekPending(key, config.paths.data_dir).length > 0,
+        sendNote,
+      );
+    }
     const modelRun: Promise<ModelRunResult> = (opts?.run ?? runModel)(
       {
         sessionKey: key,
         envelope,
+        revisionHistory: isCoalesce ? [...revisionHistory] : undefined,
         senderLabel,
         senderHandle: first.fromHandle || null,
         sandboxPath,
@@ -1475,6 +1527,7 @@ async function handleBatchInner(
           }
         },
         onActivity: (activity, detail) => {
+          if (activity === "working") acknowledgment?.working();
           lateSkills?.poke();
           if (mirrorTurn) void deps.mirrorLifecycle?.onActivity(modelTurn.id, activity, detail);
         },
@@ -1515,6 +1568,7 @@ async function handleBatchInner(
     // suggestion must never reach the next turn.
     const endLateSkills = () => lateSkills?.end();
     modelRun.then(endLateSkills, endLateSkills);
+    if (acknowledgment) modelRun.then(acknowledgment.close, acknowledgment.close);
     const result = await modelRun;
     const seenNow = takeSeenMidTurn(key);
     if (result.ok) for (const u of seenNow) seenMidTurn.add(u);
@@ -1660,6 +1714,7 @@ async function handleBatchInner(
     // after their bursts — the model silenced on recovery, lastOutbound
     // never advanced, sweep kept re-firing).
     if (!result.reply) {
+      await notesOnTheWay;
       state.upsertSession({
         sessionKey: key,
         claudeSessionId: result.claudeSessionId,
@@ -1716,6 +1771,8 @@ async function handleBatchInner(
     if (config.behavior.coalesce_pending && iter + 1 < MAX_COALESCE_ITERS) {
       const parked = drainUnanswered();
       if (parked.length > 0) {
+        await notesOnTheWay;
+        revisionHistory.push(baseEnvelope);
         prevDraft = replyText;
         prevFoldedMax = foldedMax;
         draftThroughMs = lastInboundMs;

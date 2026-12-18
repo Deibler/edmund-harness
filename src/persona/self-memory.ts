@@ -56,6 +56,15 @@ function stripLeadingDate(note: string): string {
   return note.replace(/^\(?\d{4}-\d{2}-\d{2}\)?\s*[—–-]\s*/, "").trim();
 }
 
+// SOUL is shared even when different chats run different models. A model
+// can remember a past migration but cannot infer the previous run from it.
+// Require a first-person runtime claim, not a bare mention or preference.
+function isRuntimeClaim(note: string): boolean {
+  const text = note.replaceAll("’", "'").replace(/\s+/g, " ");
+  const switchOrRun = /\b(?:my (?:current |new )?(?:language model|model|model provider|llm backend) (?:is|was|changed to)|(?:switched|moved|migrated|upgraded|changed) me (?:over )?(?:from|to|onto)|i(?:'m| am| was) (?:now )?(?:running on|powered by|switched to)) ([^.!?\n]{1,100})/i.exec(text);
+  return !!switchOrRun && /\b(?:claude|gpt[- ]?\d+|codex|anthropic|openai|opus|sonnet|haiku|fable|astra|gemini|grok|llm)\b/i.test(switchOrRun[1]!);
+}
+
 /**
  * Append a dated bullet under one of the five evolving-character sections
  * in SOUL.md. Creates the section if it's missing. Idempotent: if a bullet
@@ -78,6 +87,11 @@ export function appendSelfNote(
   const heading = SECTION_HEADINGS[params.section];
   const trimmed = stripLeadingDate(params.note.trim());
   if (!trimmed) throw new Error("note must not be empty");
+  if (isRuntimeClaim(trimmed)) {
+    throw new Error(
+      "Keep model and provider changes in run records. Check the actual session before attributing a switch. No self-note was written.",
+    );
+  }
   if (trimmed.length > MAX_SELF_NOTE_CHARS) {
     // Refused rather than truncated: silently cutting a note loses the half
     // the model thought mattered, and it has already shown it will retry.

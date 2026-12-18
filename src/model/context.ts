@@ -1,6 +1,7 @@
 import type { Config } from "../config/config.ts";
 import { collectIntegrationInstructions } from "../integrations/host.ts";
 import * as intSettings from "../integrations/settings.ts";
+import { hostAccess, isOperatorDm } from "../security/policy.ts";
 import {
   type SessionKey,
   isGroupSession,
@@ -52,6 +53,8 @@ export function buildRunSystemPrompt(input: PromptInput, config: Config): string
     senderLabel: input.senderHandle ? input.senderLabel : (handle ?? input.senderLabel),
     senderHandle: handle,
     ownerName: config.owner.name,
+    operatorAccess:
+      !input.guest && isOperatorDm(config, input.sessionKey) ? hostAccess(config) : undefined,
     isGroup,
     isMirror: isMirrorSession(input.sessionKey),
     chatGuid: isGroup ? profileIdFromKey(input.sessionKey) : null,

@@ -21,7 +21,7 @@ import {
   postCompactHookSettings,
 } from "../src/model/direct-env.ts";
 import { personFilePath } from "../src/model/persona.ts";
-import { snapshotPathFor, subjectForTurn } from "../src/model/subject-freeze.ts";
+import { snapshotPathFor, subjectCoverage, subjectForTurn } from "../src/model/subject-freeze.ts";
 import {
   NOTES_AFTER_COMPACTION_CHARS,
   buildNotes,
@@ -87,6 +87,7 @@ describe("beside a tool result", () => {
     new SettledBeside({
       pathFor: (s) => (s === SESSION ? path : null),
       lastCompactAtMs: () => compactedAt,
+      coverage: (key) => subjectCoverage(snapshotPathFor(dir, key), compactedAt),
       now: () => clock,
     });
   beforeEach(() => {
@@ -97,6 +98,75 @@ describe("beside a tool result", () => {
       { status: "ruled-out", about: "harbour crane", note: "It is the fishing quest's prop." },
       "2026-03-04",
     );
+  });
+
+  const prepare = () =>
+    subjectForTurn({
+      snapshotPath: snapshotPathFor(dir, SESSION),
+      liveBody: readFileSync(path, "utf8"),
+      livePath: path,
+      budgetBytes: 4096,
+      readHint: "read file",
+      warm: false,
+      personaChanged: false,
+      now: clock,
+    });
+
+  test("a clinic page does not inject advice already in view or hide decisions and corrections", () => {
+    const b = beside();
+    settleInFile(path, {
+      status: "told",
+      about: "back pain advice",
+      note: "Already suggested a ride.",
+    });
+    settleInFile(path, {
+      status: "decided",
+      about: "clinic choice",
+      note: "They chose the nearer one.",
+    });
+    expect(prepare().text).toContain("Already suggested a ride.");
+    const page = "Back pain advice, clinic choice and harbour crane";
+    const shown = b.note(SESSION, "web_fetch", {}, page);
+    expect(shown?.note).not.toContain("Already suggested a ride.");
+    expect(shown?.note).toContain("nearer one");
+    expect(shown?.note).toContain("fishing quest");
+    expect(b.note(SESSION, "web_fetch", {}, page)).toBeNull();
+    expect(b.forMessage(SESSION, "What was your back pain advice?")?.note).toContain(
+      "Already suggested a ride.",
+    );
+    expect(b.note(SESSION, "web_fetch", {}, page, {})?.note).toContain("Already suggested a ride.");
+  });
+
+  test("only exact advice that fit into the prompt or a subsequent envelope is covered", () => {
+    prepare();
+    const b = beside();
+    settleInFile(path, { status: "told", about: "network status", note: "Plan details sent." });
+    expect(prepare().notesBlock).toContain("Plan details sent.");
+    expect(b.note(SESSION, "web_fetch", {}, "network status")).toBeNull();
+    compactedAt = clock + 1;
+    expect(beside().note(SESSION, "web_fetch", {}, "network status")?.note).toContain(
+      "Plan details sent.",
+    );
+    settleInFile(path, {
+      status: "told",
+      about: "network status",
+      note: "Revised after confirmation.",
+    });
+    expect(b.note(SESSION, "web_fetch", {}, "network status")?.note).toContain(
+      "Revised after confirmation.",
+    );
+  });
+
+  test("an addition that overflowed the notes block can still be recalled by a lookup", () => {
+    prepare();
+    settleInFile(path, { status: "told", about: "orchard parking", note: "Use the east gate." });
+    for (let i = 0; i < 6; i++) {
+      settleInFile(path, { status: "told", about: `other topic ${i}`, note: "x".repeat(200) });
+    }
+    const notes = prepare().notesBlock;
+    expect(notes).toContain("more not shown");
+    expect(notes).not.toContain("east gate");
+    expect(beside().note(SESSION, "web_fetch", {}, "orchard parking")?.note).toContain("east gate");
   });
 
   test("a result that names a settled thing carries the entry, as a fact", () => {

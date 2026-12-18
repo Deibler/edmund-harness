@@ -11,12 +11,13 @@
  * in this conversation, so the model is the gatekeeper.
  */
 
-import { resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { basename, dirname, resolve } from "node:path";
 import { z } from "zod";
 import { type EmbedProvider, embedQuery, makeProvider } from "../../memory/embed-provider.ts";
 import { recallSnapshotPath } from "../../memory/vector-snapshot.ts";
 import { type SearchScope, VectorStore, normalize } from "../../memory/vector-store.ts";
-import type { SessionTier } from "../../security/policy.ts";
+import { type SessionTier, hostAccess, isOperatorDm } from "../../security/policy.ts";
 import { relatedChatGuids } from "../../sessions/session-scope.ts";
 import type { ToolContext } from "../context.ts";
 import type { ToolDef } from "./types.ts";
@@ -98,6 +99,33 @@ function resolveScope(
   return { error: `unknown scope: ${raw}` };
 }
 
+/** The indexer runs from the checkout. The shell runs from a chat directory.
+ * Keep the stable index ref (including its chunk number) separate from the
+ * file the model can actually open. Never derive a path from message text. */
+export function artifactReadPath(
+  ctx: ToolContext,
+  ref: string,
+  scope?: string,
+): string | undefined {
+  const match = /^artifact:sandbox\/((?:dm|group)_[^/]+)\/(.+)#\d+$/.exec(ref);
+  if (!match || !ctx.sandboxPath || ctx.guestTier) return;
+  const [, folder, file] = match;
+  if (!folder || !file || file.split("/").some((part) => !part || part === "." || part === ".."))
+    return;
+  if (folder !== basename(ctx.sandboxPath)) {
+    if (
+      scope !== "artifacts" ||
+      ctx.sessionTier !== "operator" ||
+      !isOperatorDm(ctx.config, ctx.sessionKey) ||
+      hostAccess(ctx.config) !== "full" ||
+      file.startsWith("received-")
+    )
+      return;
+  }
+  const path = resolve(dirname(ctx.sandboxPath), folder, file);
+  return existsSync(path) ? path : undefined;
+}
+
 // Module singletons: the MCP server process handles many tool calls per
 // session; rebuilding the transformers pipeline (model load) and the
 // store cache per call was pure waste.
@@ -174,7 +202,8 @@ export function semanticRecallTools(ctx: ToolContext): ToolDef[] {
           const who = h.sender ?? "—";
           const when = new Date(h.ts).toISOString();
           const preview = h.text.length > 180 ? `${h.text.slice(0, 180)}…` : h.text;
-          return `${h.ref}  ${when}  ${who}  (${h.score.toFixed(3)}): ${preview}`;
+          const path = h.kind === "artifact" ? artifactReadPath(ctx, h.ref, args.scope) : undefined;
+          return `${h.ref}  ${when}  ${who}  (${h.score.toFixed(3)}): ${preview}${path ? `\n  File: ${path}` : ""}`;
         });
         return text(lines.join("\n"));
       },

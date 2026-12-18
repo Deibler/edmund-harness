@@ -48,6 +48,8 @@ export type SettledBesideDeps = {
   pathFor: (session: string) => string | null;
   /** When the session's context was last compacted, in ms; 0 for never. */
   lastCompactAtMs: (session: string) => number;
+  /** Loaded only for a tool match on advice already given. */
+  coverage?: (session: string) => (line: string) => boolean;
   now?: () => number;
 };
 
@@ -71,14 +73,25 @@ export class SettledBeside {
     if (freshRun) {
       let reader = this.isolated.get(freshRun);
       if (!reader) {
-        reader = new SettledBeside(this.deps);
+        // A separate job doesn't inherit the conversation's frozen prompt.
+        reader = new SettledBeside({ ...this.deps, coverage: undefined });
         this.isolated.set(freshRun, reader);
       }
       return reader.note(session, tool, input, response);
     }
     if (QUIET_TOOLS.has(bareName(tool))) return null;
     const text = `${textOf(input, SCAN_CHARS / 10)}\n${textOf(response, SCAN_CHARS)}`;
-    return this.named(session, text, "this", worthShowingBesideWork);
+    // An incidental mention on a web page should not prompt a second
+    // telling of advice already present. Keep corrections and decisions
+    // beside the work, and let a direct question recall any matching note.
+    let covered: ((line: string) => boolean) | undefined;
+    return this.named(session, text, "this", entry => {
+      if (entry.status === "told" && this.deps.coverage) {
+        covered ??= this.deps.coverage(session);
+        if (covered(entry.line)) return false;
+      }
+      return worthShowingBesideWork(entry);
+    });
   }
 
   /**

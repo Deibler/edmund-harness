@@ -9,7 +9,7 @@
  */
 
 import type { Config } from "../config/config.ts";
-import { normalizeHandle } from "../sessions/key.ts";
+import { chatIdFromKey, isDmSession, normalizeHandle } from "../sessions/key.ts";
 import { isLockedDown } from "./watch/state.ts";
 
 export type HostAccess = Config["security"]["model_host_access"];
@@ -29,9 +29,11 @@ export function hostAccess(config: Config): HostAccess {
 
 /** Operator handles, normalised. Falls back to [alerts].operator_handle. */
 export function operatorHandles(config: Config): string[] {
-  const explicit = config.security.operator_handles.map((h) => normalizeHandle(h)).filter(Boolean);
+  const explicit = (config.security?.operator_handles ?? [])
+    .map((h) => normalizeHandle(h))
+    .filter(Boolean);
   if (explicit.length > 0) return explicit;
-  const fallback = config.alerts.operator_handle
+  const fallback = config.alerts?.operator_handle
     ? normalizeHandle(config.alerts.operator_handle)
     : "";
   return fallback ? [fallback] : [];
@@ -41,6 +43,12 @@ export function isOperatorHandle(config: Config, handle: string | null | undefin
   if (!handle) return false;
   const norm = normalizeHandle(handle);
   return operatorHandles(config).some((h) => h === norm);
+}
+
+/** A configured operator's own iMessage DM. A deployment can give every
+ * contact the operator tool tier, which says nothing about who is texting. */
+export function isOperatorDm(config: Config, key: string): boolean {
+  return isDmSession(key) && isOperatorHandle(config, chatIdFromKey(key));
 }
 
 /**

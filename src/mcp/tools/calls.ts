@@ -63,7 +63,7 @@ export function callTools(
     {
       name: "facetime_call",
       description:
-        "Call someone on FaceTime (audio). The call runs inside your conversation with them: what you say there and here is one conversation. End your turn after calling; you are told when they pick up (and why you called), or that they did not.",
+        "Call someone on FaceTime (audio) in their own conversation. This cannot summon emergency services. Get permission before sharing another person's private health details. End your turn after calling. You are told when they pick up (and why you called), or that they did not.",
       inputSchema: CallInput,
       handler: async (args) => {
         // One call at a time, and said here, at once. Left to the daemon, a

@@ -258,6 +258,8 @@ export type RunInput = {
   sessionKey: SessionKey;
   /** Already-built envelope text to feed as the user turn. */
   envelope: string;
+  /** Earlier passes of this same inbound turn, for a revision that loses its Codex thread. */
+  revisionHistory?: readonly string[];
   /** Pretty sender label used in system prompt ("Alex", "+15551234"). */
   senderLabel: string;
   /** Raw sender handle (for per-contact persona lookup). */
@@ -324,13 +326,9 @@ export type RunInput = {
    */
   gapUntilMs?: number;
   /**
-   * Codex only. Something the model said to the person before its reply: a
-   * working note ("commentary"), or a message it sent with the CLI's own
-   * message-the-user tool. Codex's instructions tell the model such text is
-   * read by the user, and it acknowledges there instead of calling
-   * `send_message` (12 of 12, 2026-12-18), so a caller that leaves this out
-   * loses every mid-turn "on it". Called in the order written, before the
-   * turn's result. A Claude model says these things with `send_message`.
+   * Codex only. Explicit immediate texts and messages from the CLI's message and
+   * question tools, in order. Routine commentary stays out of this channel.
+   * Both backends also support the harness's send_message tool.
    */
   onNote?: (text: string) => void;
   /** Liveness heartbeat — fired on every stream event from the subprocess.
