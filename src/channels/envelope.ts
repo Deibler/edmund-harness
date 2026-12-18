@@ -24,7 +24,7 @@ export type EnvelopeContext = {
   messages: InboundMessage[];
   /** Display name if known; handle otherwise. */
   senderLabel: string;
-  /** Unix ms of the session's previous inbound, if any. */
+  /** Previous inbound in ms, or the most recent prior send during a draft revision. */
   lastInboundMs: number | null;
   /** true if group chat */
   isGroup: boolean;

@@ -181,6 +181,11 @@ export const DATA_LAYOUT: DataEntry[] = [
     "src/model/turn-workers.ts",
     "Which model processes belong to this daemon.",
   ),
+  folder(
+    "run/turn-sends",
+    "src/channels/turn-sends.ts",
+    "Temporary receipts for same-chat texts sent while a reply is being drafted.",
+  ),
   folder("run/typing-heartbeats", "src/mcp/tools/typing.ts", "Typing indicators in flight."),
   folder(
     "run/facetime",

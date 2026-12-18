@@ -835,15 +835,16 @@ call's effort wins over `[codex] effort`.
 
 Six more were built the same day, each measured on the real CLI first:
 
-- **A working note is a text.** Codex's own instructions tell the model its
-  commentary is read by the user, so it says "on it" there and not through
-  `send_message` (12 of 12; two prompt wordings moved nothing). The runner
-  hands each note on as it is written (`RunInput.onNote`, `codexNotes`), the
-  inbound pipeline sends it and holds the reply until it has gone, and every
-  Codex prompt says what a note does (`CODEX_NOTES_RULE`). With that rule, in
-  four runs each: a quick question wrote none, a request to say "on it" wrote
-  one 3 to 4 s in, and a task of several steps wrote one. Not on a call (every
-  message is already spoken there), and not on a scheduled turn.
+- **Commentary stays off the phone.** Codex may write a working note
+  before every tool run. Sending each one created extra notifications
+  even for a quick lookup. A live request for substantial work gets one
+  brief acknowledgment before starting via `send_message` or an explicitly
+  marked note. A time-critical or explicitly requested
+  text can also opt in with a leading `[TEXT_NOW]` in commentary. The CLI's
+  own message and question
+  tools also emit earlier final answers. `codexNotes` hands those to
+  `RunInput.onNote` exactly once, in order, ahead of the final reply.
+  Calls use the speech stream. Scheduled turns have no note callback.
 - **The watch sees a Codex worker through a command hook.** Codex runs a
   hook only as a command, so `codexWatchHookArgs` relays each call to the
   watch with `curl`. A hook given on the command line does not run at all

@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { basename } from "node:path";
 import { z } from "zod";
 import { runCatchUp } from "../../channels/catch-up.ts";
 import { formatHistoryLines } from "../../imessage/history-format.ts";
@@ -5,6 +7,9 @@ import { countBefore, getRecentMessages, resolveBeforeRowId } from "../../imessa
 import { getMessage, listAttachments, searchMessages } from "../../imessage/search.ts";
 import { findTopicShifts } from "../../imessage/segment.ts";
 import { persistEpisodicSummary } from "../../memory/summary-writer.ts";
+import { isOperatorDm } from "../../security/policy.ts";
+import { dmKeyFor, normalizeHandle } from "../../sessions/key.ts";
+import { chatGuidsForSession } from "../../sessions/session-scope.ts";
 import { StateStore } from "../../sessions/store.ts";
 import type { ToolContext } from "../context.ts";
 import {
@@ -78,8 +83,70 @@ const ListAttachmentsInput = z.object({
   limit: z.number().int().positive().max(200).default(50),
 });
 
+const SentFileInput = z.object({
+  recipient: z
+    .string()
+    .trim()
+    .min(1)
+    .describe("One contact's name or exact phone number/email from list_contacts."),
+  keyword: z
+    .string()
+    .trim()
+    .min(2)
+    .max(100)
+    .regex(/[\p{L}\p{N}]{2}/u)
+    .describe("A distinctive word in the project filename, e.g. poster. Try one word at a time."),
+});
+
+/** Only a named recipient's successful outgoing files. Never return message
+ * text, lookup identifiers, other people's uploads, or a whole chat. */
+function sentFileTools(ctx: ToolContext): ToolDef[] {
+  if (ctx.sessionTier !== "operator" || ctx.guestTier || !isOperatorDm(ctx.config, ctx.sessionKey))
+    return [];
+  return [
+    {
+      name: "find_sent_files",
+      description:
+        "In the operator's DM, find project files you already sent to one person when the operator asks to reuse your work. Inspect the matching file before asking for a resend. This reads only and grants no permission to forward anything.",
+      inputSchema: SentFileInput,
+      handler: ({ recipient, keyword }: z.infer<typeof SentFileInput>) => {
+        const address = normalizeHandle(recipient);
+        const exact = /^\+?\d{7,}$/.test(address) || /^[^\s@]+@[^\s@]+$/.test(address);
+        const cards = exact ? [{ handles: [address] }] : ctx.contacts.peopleNamed(recipient);
+        if (cards.length !== 1)
+          return errResult("No unique recipient. Check list_contacts for an exact address first.");
+        const keys = new Set(cards[0]!.handles.map((h) => dmKeyFor(ctx.contacts.canon(h))));
+        const chatGuids = [
+          ...new Set(
+            [...keys].flatMap((key) => chatGuidsForSession(key, ctx.chatDb, ctx.contacts)),
+          ),
+        ];
+        const hits = listAttachments(ctx.chatDb, {
+          chatGuids,
+          sentFileKeyword: keyword,
+          limit: 100,
+        });
+        const matches = hits.filter((h) =>
+          basename(h.filePath).toLowerCase().includes(keyword.toLowerCase()),
+        );
+        const lines = matches
+          .filter((h) => existsSync(h.filePath))
+          .slice(0, 12)
+          .map((h) => `${new Date(h.timestampMs).toISOString()}  ${h.filePath}`);
+        if (lines.length) return textResult(lines.join("\n"));
+        return textResult(
+          matches.length
+            ? "Matching sent files are no longer on disk."
+            : "No sent filename matched. Try another project word or check your design notes.",
+        );
+      },
+    },
+  ];
+}
+
 export function historyTools(ctx: ToolContext): ToolDef[] {
   return [
+    ...sentFileTools(ctx),
     {
       name: "search_history",
       description:

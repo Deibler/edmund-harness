@@ -29,6 +29,7 @@ const ROOT = join(import.meta.dir, "..");
 /** Every core tool's argument names; null where the input is not one plain object. */
 function toolArguments(): Map<string, string[] | null> {
   const config = ConfigSchema.parse({
+    security: { operator_handles: ["+15559990000"] },
     self: { handles: [] },
     allowlist: { dm: [], groups: [] },
     identity: {},

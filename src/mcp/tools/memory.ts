@@ -320,6 +320,8 @@ export function memoryTools(ctx: ToolContext): ToolDef[] {
         "",
         "NOT for how to do a job: recipes, tool or API quirks, workarounds, or the write-up of a mistake and the check that prevents it. SOUL.md is read on every turn of every conversation, so a note about ffmpeg there is paid for in every chat that never touches video. Those go in `remember_about_subject` (or a skill), where recall brings them back when the job comes up.",
         "",
+        "Only store what you know first-hand. Check the speaker's words before attributing a statement. Leave the current model, provider and model switches in the run records. A previous character note cannot verify what ran on a later turn.",
+        "",
         "The bullet is dated automatically. Re-running with the same text under the same section is a no-op (idempotent), so it's safe to restate if you're not sure. Hot-read: takes effect on the next turn, no restart needed.",
       ].join("\n"),
       inputSchema: RememberSelfInput,

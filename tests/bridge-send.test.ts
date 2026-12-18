@@ -1,4 +1,9 @@
 import { afterEach, expect, mock, test } from "bun:test";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { clearAbandonedTurnSends, openTurnSends } from "../src/channels/turn-sends.ts";
+import type { ToolContext } from "../src/mcp/context.ts";
 
 import { isPermanentSendError, isTransient } from "../src/imessage/actions/classify.ts";
 import { chatTarget } from "../src/imessage/actions/target.ts";
@@ -32,6 +37,42 @@ function permanent(): Error {
     code: "chat_not_found",
   });
 }
+
+test("a revision sees only successful, cleaned send_message texts in its chat and turn", async () => {
+  const { messageTools } = await import("../src/mcp/tools/message.ts");
+  const dataDir = mkdtempSync(join(tmpdir(), "turn-sends-"));
+  const sessionKey = "imessage:dm:+15550100001";
+  const ctx = {
+    dataDir,
+    sessionKey,
+    config: { imessage_actions: {} },
+    chatGuids: [],
+  } as unknown as ToolContext;
+  const tool = messageTools(ctx).find((t) => t.name === "send_message")!;
+  const first = openTurnSends(dataDir, sessionKey)!;
+  const other = openTurnSends(dataDir, "imessage:dm:+15550100002")!;
+  try {
+    await tool.handler({ text: "**West entrance**" });
+    invoke.mockRejectedValueOnce(permanent());
+    const fail = await tool.handler({ text: "Never delivered" });
+    expect(fail.isError).toBe(true);
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(first.read().map((s) => s.text)).toEqual(["West entrance"]);
+    expect(other.read()).toEqual([]);
+    first.close();
+    other.close();
+    await tool.handler({ text: "Outside an inbound turn" });
+    expect(readdirSync(join(dataDir, "run", "turn-sends"))).toEqual([]);
+    const next = openTurnSends(dataDir, sessionKey)!;
+    expect(next.read()).toEqual([]);
+    await tool.handler({ text: "Interrupted turn" });
+    expect(next.read().length).toBe(1);
+    clearAbandonedTurnSends(dataDir);
+    expect(readdirSync(join(dataDir, "run", "turn-sends"))).toEqual([]);
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
 
 test("text and attachments travel as one message", async () => {
   await sendMessage({

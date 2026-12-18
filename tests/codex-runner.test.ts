@@ -47,6 +47,21 @@ describe("Codex exec arguments", () => {
     expect(args.join("\n")).toContain("Be Edmund");
   });
 
+  test("keeps Standard speed independent of reasoning effort, including on resume", () => {
+    for (const mode of [
+      {},
+      { resumeSessionId: "prior-thread" },
+      { guest: true, ephemeral: true },
+    ]) {
+      const args = buildCodexExecArgs({ ...BASE, ...mode, effort: "xhigh" });
+      const overrides = args.filter((_, i) => args[i - 1] === "-c");
+      expect(args).toContain("--ignore-user-config");
+      expect(overrides).toContain("features.fast_mode=false");
+      expect(overrides).toContain("features.ultrafast_mode=false");
+      expect(overrides).toContain('model_reasoning_effort="xhigh"');
+    }
+  });
+
   test("non-guest turns get the same trust as Claude's bypassPermissions", () => {
     // The first live day ran workspace-write here; every session was confined
     // to its own sandbox directory and mirror pushes / skills failed. The two
@@ -212,6 +227,15 @@ function agentMessages(stream: string[]): CodexAgentMessage[] {
   return messages;
 }
 
+const BUILT_IN_MESSAGES = [
+  '{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"I\u2019ll run both probes in order.","phase":"commentary"}}',
+  '{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"ASYNC-PROBE-1","phase":"final_answer"}}',
+  '{"type":"item.completed","item":{"id":"item_2","type":"tool_call","tool":"send_message_to_user_async"}}',
+  '{"type":"item.completed","item":{"id":"item_3","type":"agent_message","text":"ASYNC-PROBE-2: red or blue?","phase":"final_answer"}}',
+  '{"type":"item.completed","item":{"id":"item_4","type":"tool_call","tool":"request_user_input_async"}}',
+  '{"type":"item.completed","item":{"id":"item_5","type":"agent_message","text":"done","phase":"final_answer"}}',
+];
+
 describe("Codex turn reply", () => {
   // Streams captured from `codex exec --json` 0.179 on gpt-6.3-astra,
   // 2026-12-18, with the texts shortened.
@@ -221,14 +245,6 @@ describe("Codex turn reply", () => {
     '{"type":"item.completed","item":{"id":"item_3","type":"mcp_tool_call","server":"edmund-harness","tool":"echo_env","arguments":{},"result":null,"error":null,"status":"completed"}}',
     '{"type":"item.completed","item":{"id":"item_1","type":"tool_call","tool":"exec"}}',
     '{"type":"item.completed","item":{"id":"item_5","type":"agent_message","text":"PROBE-OK","phase":"final_answer"}}',
-  ];
-  const BUILT_IN_MESSAGES = [
-    '{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"I\u2019ll run both probes in order.","phase":"commentary"}}',
-    '{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"ASYNC-PROBE-1","phase":"final_answer"}}',
-    '{"type":"item.completed","item":{"id":"item_2","type":"tool_call","tool":"send_message_to_user_async"}}',
-    '{"type":"item.completed","item":{"id":"item_3","type":"agent_message","text":"ASYNC-PROBE-2: red or blue?","phase":"final_answer"}}',
-    '{"type":"item.completed","item":{"id":"item_4","type":"tool_call","tool":"request_user_input_async"}}',
-    '{"type":"item.completed","item":{"id":"item_5","type":"agent_message","text":"done","phase":"final_answer"}}',
   ];
 
   test("the reply is the final answer, and commentary is counted", () => {
@@ -398,30 +414,91 @@ describe("Codex turn effort", () => {
 });
 
 describe("what a Codex turn says ahead of its reply", () => {
-  // Measured on the real CLI with the real prompt, 2026-12-18, four runs of
-  // each: a quick question wrote no note; asked to say it was on it, the
-  // model wrote one, 3 to 4 s in and 7 to 14 s ahead of the answer; a task
-  // of several steps wrote one and never more.
   const heard = () => {
     const out: string[] = [];
     return { out, notes: codexNotes((text) => out.push(text)) };
   };
 
-  test("a working note is handed on as it is written, the reply is not", () => {
+  test("tool chatter stays off the phone, even with several steps and no final answer yet", () => {
     const { out, notes } = heard();
-    notes.said("On it.", "commentary");
-    expect(out).toEqual(["On it."]);
+    notes.said("I'll look up the recipe.", "commentary");
     notes.toolStep();
-    notes.said("4 files, 1,411 lines.", "final_answer");
-    expect(out).toEqual(["On it."]);
+    notes.said("Checking the pantry now.", "commentary");
+    notes.toolStep();
+    expect(notes.result()).toEqual({ reply: "", undelivered: [], commentary: 2 });
+    notes.said("How about shrimp udon?", "final_answer");
+    expect(out).toEqual([]);
+    expect(notes.sent()).toBe(0);
+    expect(notes.result().reply).toBe("How about shrimp udon?");
+  });
+
+  test("a short acknowledgment arrives before the work and later commentary stays private", () => {
+    const { out, notes } = heard();
+    notes.said("[TEXT_NOW] Yep, I'll size them to fit the house.", "commentary");
+    expect(out).toEqual(["Yep, I'll size them to fit the house."]);
+    for (const text of [
+      "Checking the original dimensions.",
+      "I made a preview.",
+      "I'm checking the print size.",
+    ]) {
+      notes.toolStep();
+      notes.said(text, "commentary");
+    }
+    notes.said("Here are the printables.", "final_answer");
+    expect(notes.result().reply).toBe("Here are the printables.");
     expect(notes.sent()).toBe(1);
-    // The reply the caller sends is the same last answer.
-    expect(
-      codexTurnReply([
-        { text: "On it.", phase: "commentary" },
-        { text: "4 files, 1,411 lines.", phase: "final_answer" },
-      ]).reply,
-    ).toBe("4 files, 1,411 lines.");
+    expect(out).toHaveLength(1);
+  });
+
+  test("deliberate urgent texts arrive now without the marker or a second send", () => {
+    const { out, notes } = heard();
+    notes.said("I'll look at the warning.", "commentary");
+    notes.said("The sign says [TEXT_NOW] pass this on.", "commentary");
+    notes.said("[TEXT_NOW]  ", "commentary");
+    expect(out).toEqual([]);
+    notes.said("[TEXT_NOW] The trail is closed. Turn back now.", "commentary");
+    expect(out).toEqual(["The trail is closed. Turn back now."]);
+    notes.toolStep();
+    notes.said("The east detour is open.", "final_answer");
+    expect(notes.result().reply).toBe("The east detour is open.");
+    expect(notes.sent()).toBe(1);
+  });
+
+  test("only an explicit prefix on commentary triggers immediate delivery", () => {
+    const { out, notes } = heard();
+    notes.said("[TEXT_NOW]ish", "commentary");
+    notes.said("[TEXT_NOW]", "commentary");
+    notes.said("[TEXT_NOW]\nI'm here.", "commentary");
+    notes.said("[TEXT_NOW] Last line.", "final_answer");
+    expect(out).toEqual(["I'm here."]);
+    expect(notes.result().reply).toBe("Last line.");
+  });
+
+  test("a trailing working note cannot send the final answer twice", () => {
+    const { out, notes } = heard();
+    notes.said("Here's the answer.", "final_answer");
+    notes.said("Wrapping up.", "commentary");
+    expect(out).toEqual([]);
+    expect(notes.result().reply).toBe("Here's the answer.");
+  });
+
+  test("a CLI question already sent before a tool step is never repeated as the final reply", () => {
+    const { out, notes } = heard();
+    notes.said("Which color?", "final_answer");
+    notes.toolStep();
+    notes.toolStep();
+    notes.said("Checking the options.", "commentary");
+    expect(out).toEqual(["Which color?"]);
+    expect(notes.result()).toEqual({ reply: "", undelivered: [], commentary: 1 });
+    expect(notes.sent()).toBe(1);
+  });
+
+  test("the CLI's explicit message and question still precede the answer", () => {
+    const { out, notes } = heard();
+    for (const m of agentMessages(BUILT_IN_MESSAGES)) notes.said(m.text, m.phase);
+    expect(out).toEqual(["ASYNC-PROBE-1", "ASYNC-PROBE-2: red or blue?"]);
+    expect(notes.result().reply).toBe("done");
+    expect(notes.result().undelivered).toEqual([]);
   });
 
   test("an answer that something follows was a message, and is handed on then", () => {
@@ -433,7 +510,8 @@ describe("what a Codex turn says ahead of its reply", () => {
     notes.said("Half way.", "final_answer");
     notes.said("Tidying up.", "commentary");
     notes.said("Done.", "final_answer");
-    expect(out).toEqual(["Starting the build now.", "Half way.", "Tidying up."]);
+    expect(out).toEqual(["Starting the build now.", "Half way."]);
+    expect(notes.result().reply).toBe("Done.");
   });
 
   test("an older model's unphased messages are never handed on", () => {
@@ -446,17 +524,23 @@ describe("what a Codex turn says ahead of its reply", () => {
 
   test("with nobody to hand them to, nothing is sent and nothing throws", () => {
     const notes = codexNotes(undefined);
-    notes.said("On it.", "commentary");
+    notes.said("[TEXT_NOW] On it.", "commentary");
     expect(notes.sent()).toBe(0);
     const failing = codexNotes(() => {
       throw new Error("send failed");
     });
-    expect(() => failing.said("On it.", "commentary")).not.toThrow();
+    failing.said("A question?", "final_answer");
+    expect(() => failing.toolStep()).not.toThrow();
+    expect(failing.result().reply).toBe("A question?");
+    expect(failing.sent()).toBe(0);
   });
 
   test("the model is told what a note does, the same in every Codex prompt", () => {
-    expect(CODEX_NOTES_RULE).toContain("is sent to them as a text the moment you write it");
-    expect(CODEX_NOTES_RULE).toContain("For a quick answer write none");
+    expect(CODEX_NOTES_RULE).toContain("Commentary stays off the phone");
+    expect(CODEX_NOTES_RULE).toContain("once before the first work step");
+    expect(CODEX_NOTES_RULE).toContain("send_message");
+    expect(CODEX_NOTES_RULE).toContain("requested update");
+    expect(CODEX_NOTES_RULE).toContain("[TEXT_NOW]");
     const runner = readFileSync(join(import.meta.dir, "..", "src/codex/runner.ts"), "utf8");
     expect(runner).toMatch(/\)\}\\n\\n\$\{CODEX_NOTES_RULE\}`;/);
   });

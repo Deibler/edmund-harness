@@ -7,17 +7,9 @@
  * tool text and the skill index each added a little. Now growth is a failed
  * test, and raising a ceiling is a decision made in a diff.
  *
- * Ceilings, measured 2026-12-05 with no person or group file in the prompt:
- *   - the whole prompt, where this deployment's persona/ exists: 94,914 bytes
- *     for a DM and 100,375 for a group;
- *   - the part built by code (everything not read from persona/), checked
- *     everywhere, CI included: 61,657 and 56,927 here, 54,740 and 55,947 with
- *     the example config.
- *
- * Raised 2026-12-08 for the Grok integration's section
- * (integrations/grok-cli/instructions.md), trimmed to about 440 bytes:
- * DM whole 95,000 to 95,500 and code 62,000 to 62,250, group whole 100,500
- * to 101,000. Without the integration the prompt is back under the old ones.
+ * After the Dec 18 consolidation, leave about 2 KB for growth. Count the
+ * rendered DM venue under persona even when it contains the sender token.
+ * A fresh checkout with no persona still counts the legacy fallback as code.
  */
 import { describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
@@ -28,14 +20,19 @@ import { readPersonaFile } from "../src/model/persona.ts";
 import { skillIndexFor } from "../src/skills/index-text.ts";
 
 const CEILING = {
-  dm: { whole: 95_500, code: 62_250 },
-  group: { whole: 101_000, code: 57_500 },
+  dm: { whole: 75_000, code: 37_000 },
+  group: { whole: 81_000, code: 38_000 },
 };
-const PERSONA_FILES = ["IDENTITY.md", "SOUL.md", "HOME.md", "VENUE_DM.md", "VENUE_GROUP.md"];
+const SENDER = "Nobody";
+const PERSONA_FILES = ["IDENTITY.md", "SOUL.md", "HOME.md"];
 const hasPersona = existsSync(join(import.meta.dir, "..", "persona", "IDENTITY.md"));
 
-function measure(kind: "dm" | "group"): { whole: number; code: number } {
+function measure(kind: "dm" | "group", operator = false): { whole: number; code: number } {
   const config = loadConfig();
+  if (operator) {
+    config.security.operator_handles = ["+15550100009"];
+    config.security.model_host_access = "full";
+  }
   const sessionKey = (
     kind === "dm" ? "imessage:dm:+15550100009" : "imessage:group:any;+;chat000000000000"
   ) as never;
@@ -48,7 +45,7 @@ function measure(kind: "dm" | "group"): { whole: number; code: number } {
   const prompt = buildRunSystemPrompt(
     {
       sessionKey,
-      senderLabel: "Nobody",
+      senderLabel: SENDER,
       senderHandle: kind === "dm" ? "+15550100009" : null,
       sandboxPath: "/tmp/none",
       skillIndex,
@@ -60,11 +57,22 @@ function measure(kind: "dm" | "group"): { whole: number; code: number } {
     const text = readPersonaFile(f);
     if (text && prompt.includes(text)) persona += Buffer.byteLength(text);
   }
+  const venue = readPersonaFile(kind === "dm" ? "VENUE_DM.md" : "VENUE_GROUP.md");
+  if (venue && config.behavior.separate_group_prompts !== false) {
+    const rendered = kind === "dm" ? venue.replaceAll("{{senderLabel}}", SENDER) : venue;
+    expect(prompt.includes(`# Venue\n\n${rendered}`)).toBe(true);
+    persona += Buffer.byteLength(rendered);
+  }
   const whole = Buffer.byteLength(prompt);
   return { whole, code: whole - persona };
 }
 
 describe("the shared system prompt's size", () => {
+  test("the operator instructions fit the same DM budget", () => {
+    const size = measure("dm", true);
+    expect(size.code).toBeLessThanOrEqual(CEILING.dm.code);
+    if (hasPersona) expect(size.whole).toBeLessThanOrEqual(CEILING.dm.whole);
+  });
   for (const kind of ["dm", "group"] as const) {
     test(`the ${kind} prompt's code-built part is within its ceiling`, () => {
       expect(measure(kind).code).toBeLessThanOrEqual(CEILING[kind].code);

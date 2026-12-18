@@ -3,6 +3,7 @@ import { basename, join } from "node:path";
 import { z } from "zod";
 import { markdownToPlaintext, sanitizeOutbound } from "../../channels/sanitize-outbound.ts";
 import { peekPending } from "../../channels/session-queue.ts";
+import { recordTurnSend } from "../../channels/turn-sends.ts";
 import { appleMapsLink } from "../../imessage/maps-link.ts";
 import {
   type ResolvedMessage,
@@ -374,11 +375,18 @@ const SendLocationInput = z.object({
     ),
 });
 
-export function recordToolSend(deps: Pick<ToolContext, "dataDir" | "sessionKey">): void {
+export function recordToolSend(
+  deps: Pick<ToolContext, "dataDir" | "sessionKey">,
+  text?: string,
+): void {
+  const atMs = Date.now();
+  if (text && !process.env.EDMUND_FRESH_RUN) {
+    recordTurnSend(deps.dataDir, deps.sessionKey, { text, atMs });
+  }
   let state: StateStore | null = null;
   try {
     state = new StateStore(deps.dataDir);
-    state.noteToolSend(deps.sessionKey);
+    state.noteToolSend(deps.sessionKey, atMs);
   } catch (err) {
     console.warn(
       `[send] outbound bookkeeping failed (message already sent): ${String(err).slice(0, 200)}`,
@@ -421,11 +429,8 @@ export function messageTools(ctx: ToolContext): ToolDef[] {
     {
       name: "send_message",
       description:
-        "Send a text iMessage to THIS conversation right now. Three uses: " +
-        "(1) a mid-turn heads-up before a slow task ('on it, gimme a sec') so the user sees life on the other end — then let your FINAL reply be the actual result; " +
-        "(2) reply inline to a specific earlier message in a busy thread (pass `reply_to`); " +
-        "(3) a standalone message with a send `effect` (confetti for a real congrats, etc.) — note the auto-sent final reply can't carry an effect, so if you want flair, send it here and then return no text (tool-only turn). " +
-        "Don't double up: if you send the whole reply here, end the turn with no text reply. Keep it short and in-character; never meta-commentary about tooling.",
+        "Send a text to THIS conversation immediately. Acknowledge substantial work once, in one short sentence before starting. Skip quick lookups and plans. Use for an urgent warning, requested update, necessary question, genuine delay or useful answer before continuing. " +
+        "Pass `reply_to` to target an earlier message, or `effect` for a message effect. If this was the whole answer, finish with exactly `KEEP_QUIET`.",
       inputSchema: MessageInput,
       handler: async (args) => {
         // Mid-turn sends bypass deliverReply, so run the same sanitation here
@@ -464,7 +469,7 @@ export function messageTools(ctx: ToolContext): ToolDef[] {
           } finally {
             store.close();
           }
-          recordToolSend(ctx);
+          recordToolSend(ctx, cleaned);
           return {
             content: [
               {
@@ -492,7 +497,7 @@ export function messageTools(ctx: ToolContext): ToolDef[] {
             console.error(`[send_message] ${ctx.sessionKey} FAILED: ${res.error}`);
             return { content: [{ type: "text", text: `send error: ${res.error}` }], isError: true };
           }
-          recordToolSend(ctx);
+          recordToolSend(ctx, cleaned);
           return {
             content: [
               {
@@ -553,7 +558,7 @@ export function messageTools(ctx: ToolContext): ToolDef[] {
           console.error(`[send_message] ${ctx.sessionKey} FAILED: ${res.error}`);
           return { content: [{ type: "text", text: `send error: ${res.error}` }], isError: true };
         }
-        recordToolSend(ctx);
+        recordToolSend(ctx, cleaned);
         return { content: [{ type: "text", text: sendCountNote(ctx) }] };
       },
     },

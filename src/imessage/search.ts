@@ -106,7 +106,7 @@ export function searchMessages(chatDb: ChatDb, f: SearchFilters): SearchOutcome 
 /** List attachments (images, audio, files) in this session. */
 export function listAttachments(
   chatDb: ChatDb,
-  f: SearchFilters & { mimePrefix?: string },
+  f: SearchFilters & { mimePrefix?: string; sentFileKeyword?: string },
 ): AttachmentHit[] {
   if (f.chatGuids.length === 0) return [];
   const placeholders = f.chatGuids.map(() => "?").join(",");
@@ -127,6 +127,18 @@ export function listAttachments(
   if (f.mimePrefix) {
     clauses.push("a.mime_type LIKE ?");
     params.push(`${f.mimePrefix}%`);
+  }
+  if (f.sentFileKeyword !== undefined) {
+    // Apply direction, successful send and literal keyword before LIMIT.
+    // Neither a recent upload nor a failed draft is a prior delivery.
+    clauses.push(
+      "c.style = 45",
+      "m.is_from_me = 1",
+      "m.is_sent = 1",
+      "m.error = 0",
+      "instr(lower(a.filename), lower(?)) > 0",
+    );
+    params.push(f.sentFileKeyword);
   }
   params.push(f.limit);
   const sql = `

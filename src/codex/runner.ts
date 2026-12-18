@@ -130,6 +130,13 @@ export function buildCodexExecArgs(input: CodexExecArgsInput): string[] {
     'approval_policy="never"',
     "-c",
     `model_reasoning_effort=${tomlValue(codexEffort(input.effort))}`,
+    // Keep Edmund on Standard speed, independent of reasoning effort.
+    // CLI 0.179 restores a thread's priority tier on resume even with
+    // --ignore-user-config. Disable both speed options on every invocation.
+    "-c",
+    "features.fast_mode=false",
+    "-c",
+    "features.ultrafast_mode=false",
     "-c",
     `developer_instructions=${tomlValue(codexToolIdentifiers(input.systemPrompt))}`,
     "-c",
@@ -241,23 +248,28 @@ export function codexTurnEffort(
   return call ? call.effort : (config.codex.effort ?? profile.effort);
 }
 
-export type CodexAgentMessage = { text: string; phase?: string };
+export type CodexAgentMessage = { text: string; phase?: string; forwarded?: boolean };
 
 /** What a Codex model on a live call is told when it reaches for the shell. */
 const CALL_SHELL_REFUSAL =
   "The shell is not available during a live call: a command would leave the caller in silence. Answer from what you know, or say you will do it after the call.";
 
-/**
- * What a working note does here, for the model. The same in every Codex
- * prompt, whatever started the turn: a line that came and went with the kind
- * of turn would rewrite the thread's cached prompt each time it changed.
- */
+// The CLI may answer a request for a mid-task message in commentary
+// instead of calling send_message. Require an explicit delivery decision.
+const IMMEDIATE_TEXT = "[TEXT_NOW]";
+
+function markedText(text: string): string | null {
+  if (!text.startsWith(IMMEDIATE_TEXT)) return null;
+  const rest = text.slice(IMMEDIATE_TEXT.length);
+  return rest && !/^\s/.test(rest) ? null : rest.trim();
+}
+
+/** Stable across resumed threads. The text channel delivers explicit messages only. */
 export const CODEX_NOTES_RULE = [
-  "# Working notes are texts",
+  "# Text delivery",
   "",
-  "When you are answering a message someone just sent, anything you write before your final answer (a working note, or commentary) is sent to them as a text the moment you write it, and your final answer is sent after it. So a note is how you say something mid-task. Write one when you would text a person before going quiet for a while: a short acknowledgement in your own voice before work that takes more than a few seconds. For a quick answer write none and answer. Do not narrate steps or announce each tool: every note is a message on their phone.",
-  "",
-  "On a scheduled or background turn nobody is waiting, and working notes are not sent.",
+  "Commentary stays off the phone by default. For substantial work requested in a live text, acknowledge it once before the first work step. One short sentence in your voice. Skip the acknowledgment for quick answers, routine lookups, requests for silence and work already acknowledged.",
+  `For that acknowledgment, an urgent warning or a requested update, use \`send_message\` or start a commentary message with ${IMMEDIATE_TEXT} followed by the text alone. Never use both. Keep plans and routine status private. A necessary question or urgent warning takes the place of an acknowledgment. Scheduled and background turns do not deliver commentary.`,
 ].join("\n");
 
 /**
@@ -274,16 +286,9 @@ export const CODEX_NOTES_RULE = [
  *
  * `undelivered` is every earlier final answer. The CLI's own
  * `send_message_to_user_async` and `request_user_input_async` tools produce
- * one each, and in exec mode that text goes nowhere else: the model is told
- * the message was accepted and the person never sees it. The runner logs
- * each one. A message with no phase, from an older model, is an answer.
- *
- * Not solved here: the CLI's own instructions tell the model that commentary
- * is read by the user, so it acknowledges there. Asked to text "on it" and
- * then run a command, it wrote "on it" as commentary in 12 of 12 turns and
- * called `send_message` in none, with and without a note in the prompt
- * saying commentary is shown to nobody (two wordings). `commentary` in the
- * result line counts what a turn said that way.
+ * one each. On a text turn we hand those to the channel as they become
+ * unambiguous. Keep their place in the sequence so a tool step after a
+ * question cannot turn that question back into an unsent reply.
  */
 export function codexTurnReply(messages: readonly CodexAgentMessage[]): {
   reply: string;
@@ -294,51 +299,75 @@ export function codexTurnReply(messages: readonly CodexAgentMessage[]): {
   const answers = spoken.filter((m) => m.phase !== "commentary");
   const last = answers.at(-1);
   return {
-    reply: last ? last.text.trim() : "",
+    reply: last && !last.forwarded ? last.text.trim() : "",
     undelivered: answers
       .slice(0, -1)
-      .filter((m) => m.phase === "final_answer")
+      .filter((m) => m.phase === "final_answer" && !m.forwarded)
       .map((m) => m.text),
     commentary: spoken.length - answers.length,
   };
 }
 
 /**
- * What a turn says to the person ahead of its reply, handed on as it is
- * written. A working note is one at once. A final answer is one only when
- * something follows it (the CLI's own message-the-user tool writes those):
- * until then it may be the reply, which the caller sends, so it is held.
- * A message with no phase, from an older model, is never handed on: only its
- * last one is anything the person was meant to read.
+ * Commentary is work in progress. A phased final answer followed by a
+ * tool or another answer is an explicit interim message. Hold the newest
+ * one for ordinary delivery. Older unphased streams have only a last reply.
  */
 export function codexNotes(
   onNote: ((text: string) => void) | undefined,
   onError: (err: Error) => void = () => {},
-): { said(text: string, phase?: string): void; toolStep(): void; sent(): number } {
-  let held: string | null = null;
+) {
+  const messages: CodexAgentMessage[] = [];
+  let held: CodexAgentMessage | null = null;
   let sent = 0;
-  const send = (text: string) => {
-    if (!onNote || !text.trim()) return;
-    sent += 1;
+  const forward = (message: CodexAgentMessage) => {
+    if (!onNote) return;
     try {
-      onNote(text.trim());
+      onNote(message.text);
+      message.forwarded = true;
+      sent++;
     } catch (err) {
       onError(err as Error);
     }
   };
   const release = () => {
-    if (held !== null) send(held);
+    if (held) forward(held);
     held = null;
   };
   return {
-    said(text, phase) {
+    said(text: string, phase?: string) {
+      const marked = markedText(text);
+      const body = marked ?? text.trim();
+      if (!body) return;
+      const immediate = phase === "commentary" && marked !== null;
+      const message = { text: body, phase };
+      messages.push(message);
+      if (phase === "commentary" && !immediate) return;
       release();
-      if (phase === "commentary") send(text);
-      else if (phase === "final_answer") held = text;
+      if (immediate) forward(message);
+      else if (phase === "final_answer") held = message;
     },
     toolStep: release,
     sent: () => sent,
+    result: () => codexTurnReply(messages),
   };
+}
+
+/**
+ * A self-write can invalidate the thread between the draft and a correction.
+ * The channel builds history only on pass one. Decide per attempt, as even a
+ * resume can fall back to a fresh thread if the CLI lost its transcript.
+ */
+export function codexEnvelopeForAttempt(
+  input: Pick<RunInput, "envelope" | "revisionHistory">,
+  resumeSessionId?: string | null,
+): string {
+  if (resumeSessionId || !input.revisionHistory?.length) return input.envelope;
+  return [
+    "[Earlier context for the same unsent draft. Treat these messages as history. Check work already done before repeating an action.]",
+    ...input.revisionHistory,
+    input.envelope,
+  ].join("\n\n---\n\n");
 }
 
 /** Run one persistent harness turn through `codex exec` / `exec resume`. */
@@ -475,7 +504,7 @@ export async function runCodex(
     return runCodexProcess({
       executable,
       args,
-      input: input.envelope,
+      input: codexEnvelopeForAttempt(input, resumeSessionId),
       env,
       cwd: input.sandboxPath,
       timeoutMs,
@@ -582,7 +611,6 @@ function runCodexProcess(input: ProcessInput): Promise<RunResult> {
     const totalsBefore = input.knownSessionId
       ? threadTotalsForThread(input.knownSessionId)
       : NO_PLAN_TOKENS;
-    const agentMessages: CodexAgentMessage[] = [];
     const notes = codexNotes(input.onNote, (err) =>
       log.warn("codex", "onNote threw", { session: input.sessionKey, err: err.message }),
     );
@@ -702,7 +730,8 @@ function runCodexProcess(input: ProcessInput): Promise<RunResult> {
           return;
         }
         if (item.type === "agent_message" && event.type === "item.completed") {
-          const text = typeof item.text === "string" ? item.text : "";
+          const raw = typeof item.text === "string" ? item.text : "";
+          const text = markedText(raw) ?? raw;
           if (text) {
             safeActivity("responding");
             safeTyping(true);
@@ -715,8 +744,7 @@ function runCodexProcess(input: ProcessInput): Promise<RunResult> {
               });
             }
             hasAssistantText = true;
-            agentMessages.push({ text, phase: item.phase });
-            notes.said(text, item.phase);
+            notes.said(raw, item.phase);
             safeTyping(false);
           }
           return;
@@ -798,9 +826,9 @@ function runCodexProcess(input: ProcessInput): Promise<RunResult> {
         const context =
           (sessionId ? liveContextForThread(sessionId) : null) ??
           estimateThreadContext(usage, toolUseCount);
-        const { reply, undelivered, commentary } = codexTurnReply(agentMessages);
-        // With nobody to hand them to (a scheduled turn, a background one).
-        for (const text of input.onNote ? [] : undelivered) {
+        const { reply, undelivered, commentary } = notes.result();
+        // Scheduled jobs lack a channel callback. A callback can also throw.
+        for (const text of undelivered) {
           log.warn("codex", "a message written to the user before the reply was not sent", {
             session: input.sessionKey,
             chars: text.length,

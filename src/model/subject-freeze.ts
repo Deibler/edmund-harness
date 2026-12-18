@@ -161,6 +161,20 @@ export function addedSincePrompt(
   return contentLines(liveBody).filter((l) => !known.has(hashOf(l.text)));
 }
 
+/** Exact lines visible in the conversation's kept prompt or its additions.
+ * Neither fileLines nor shown proves visibility: both include overflow.
+ * After compaction only the kept prompt is guaranteed to remain. */
+export function subjectCoverage(
+  snapshotPath: string,
+  compactedAtMs: number,
+): (line: string) => boolean {
+  const snap = readSnapshot(snapshotPath);
+  if (!snap) return () => false;
+  const kept = new Set(snap.text.split("\n").map((line) => line.trim()));
+  const added = new Set(compactedAtMs <= snap.takenAtMs ? snap.enveloped : []);
+  return (line) => kept.has(line.trim()) || added.has(hashOf(line.trim()));
+}
+
 /** Where a conversation's kept text lives. */
 export function snapshotPathFor(dataDir: string, sessionKey: string): string {
   const safe = sessionKey.replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 80);

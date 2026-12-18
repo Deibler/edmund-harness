@@ -18,7 +18,7 @@ import type { ToolDef } from "./types.ts";
  *
  * `list_contacts` — what the model can see (DM contacts, groupchats the
  * caller is in with Edmund).
- * `send_message`  — relay a text to one of those targets. Routes through
+ * `message_contact`  — relay a text to one of those targets. Routes through
  * the recipient's session via cron-fire; see relay/relay.ts.
  *
  * Both lines are in scope: iMessage (chat.db) and the text-message line
@@ -79,7 +79,7 @@ export function contactsTools(ctx: ToolContext): ToolDef[] {
     {
       name: "list_contacts",
       description:
-        "List the contacts and group chats you can message via send_message, on iMessage and on the text-message (SMS) line. Sections: (1) DMs — every person who has their own session with the assistant, with name, phone, optional email, and last interaction time; one on the SMS line says so; (2) Group chats — only groups where YOU (the calling user) and the assistant are both members, with the group id, name (if any), participant list, and last interaction time; (3) Group texts on the SMS line, the same way, with ids that start 'sms:CH'. Use this BEFORE calling send_message to find the right phone number or group_chat_id; if a name the user mentioned isn't here, ask the user for the number rather than guessing.",
+        "List the contacts and group chats you can message via message_contact, on iMessage and on the text-message (SMS) line. Sections: (1) DMs — every person who has their own session with the assistant, with name, phone, optional email, and last interaction time; one on the SMS line says so; (2) Group chats — only groups where YOU (the calling user) and the assistant are both members, with the group id, name (if any), participant list, and last interaction time; (3) Group texts on the SMS line, the same way, with ids that start 'sms:CH'. Use this BEFORE calling message_contact to find the right phone number or group_chat_id; if a name the user mentioned isn't here, ask the user for the number rather than guessing.",
       inputSchema: z.object({}),
       handler: async () => {
         const text = renderContactList(ctx);
@@ -89,6 +89,7 @@ export function contactsTools(ctx: ToolContext): ToolDef[] {
     {
       name: "message_contact",
       description:
+        "Get permission for this recipient before sharing private health information. A relay does not authorize forwarding to others. " +
         "Reach out to one of your contacts (DM) or post to a group chat you're in. Uses iMessage, or the text-message (SMS) line for a group text on it (a group_chat_id that starts 'sms:CH') and for a person reached there (channel 'sms'). The recipient receives it as a normal message and may respond — when they do, their response comes back to you as a regular message you can continue the conversation with. Pick the target type explicitly: is_group_chat=true with group_chat_id for groups, is_group_chat=false with phone_number for DMs. The recipient must already exist in message history; new numbers are not accepted. Use list_contacts first to confirm the right id/number. It works from a group chat too: the message is passed along for whoever in the room just asked. Note: this is for messaging *other* contacts — for a mid-turn 'on it' heads-up to whoever you are currently talking to, use `send_message` instead. To hand off media along with the message (PDF, image, video, voice memo, etc.) pass absolute paths in `media_paths` — each file is copied into the recipient's sandbox, images surface to them inline, and non-image files are listed for them to forward via `send_attachment`. Caps: ≤10 files, ≤100 MB each, ≤250 MB total.",
       inputSchema: SendMessageInput,
       handler: async (args) => {
