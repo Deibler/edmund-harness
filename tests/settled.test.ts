@@ -57,6 +57,66 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
+test("explicit corrections address the exact revision even when the status stays the same", () => {
+  const original = {
+    status: "decided" as const,
+    about: "venue booking",
+    note: "Use the west hall.",
+  };
+  const { entry } = settleInFile(path, original);
+  const keep = { keepSameStatus: true };
+  expect(
+    settleInFile(path, { ...original, note: "Book the west hall." }, undefined, keep).written,
+  ).toBe(false);
+  const edited = parseSettledInputs([
+    { ...original, note: "Use the east hall.", replaces: entry.line },
+  ]).entries[0]!;
+  expect(settleInFile(path, edited, undefined, keep).written).toBe(true);
+  expect(() => settleInFile(path, { ...edited, note: "Use the lobby." }, undefined, keep)).toThrow(
+    "changed",
+  );
+  expect(allSettled(path).map((e) => e.note)).toEqual(["Use the east hall."]);
+});
+
+test("variants and numbers identify decisions while a descriptor can be left off", () => {
+  for (const about of ["Plan A", "Plan D", "Orion launch phase 2"]) {
+    settleInFile(path, { status: "decided", about, note: "Proceed." });
+  }
+  const entries = allSettled(path);
+  expect(entries).toHaveLength(3);
+  const names = (text: string) => matchSettled(entries, text).map((e) => e.about);
+  expect(names("plan A")).toEqual(["Plan A"]);
+  expect(names("we should plan a trip")).toEqual([]);
+  expect(names("Orion launch phase number 2")).toEqual(["Orion launch phase 2"]);
+  expect(names("a change to plan D")).toEqual(["Plan D"]);
+  expect(names("Orion launch phase 3")).toEqual([]);
+  expect(names("Orion launch phase 3 in 2 days")).toEqual([]);
+  expect(names("Orion phase 2")).toEqual(["Orion launch phase 2"]);
+});
+
+test("possessives and articles do not become variants", () => {
+  expect(keyTerms("the project’s deadline")).toEqual(["project", "deadline"]);
+  expect(keyTerms("plan a trip")).toEqual(["plan", "trip"]);
+  expect(aboutKey("plan a trip")).toBe(aboutKey("trip plan"));
+  expect(aboutKey("plan a")).toBe(aboutKey("Plan A"));
+  expect(aboutKey("Plan A launch")).not.toBe(aboutKey("Plan D launch"));
+});
+
+test("two numbered labels keep their own numbers, even in a reordered name", () => {
+  const name = "Phase 2 stage 3";
+  expect(aboutKey(name)).toBe(aboutKey("stage 3 phase 2"));
+  expect(aboutKey(name)).not.toBe(aboutKey("phase 3 stage 2"));
+  for (const about of [name, "Phase 3 stage 2"]) {
+    settleInFile(path, { status: "decided", about, note: "Proceed." });
+  }
+  const entries = allSettled(path);
+  expect(entries).toHaveLength(2);
+  expect(matchSettled(entries, "stage 3 phase 2").map((e) => e.about)).toEqual([name]);
+  const repeated = { ...entries[0]!, about: "Phase 2 and Phase 3" };
+  expect(matchSettled([repeated], "phase 2 in 3 days")).toEqual([]);
+  expect(matchSettled([repeated], repeated.about)).toEqual([repeated]);
+});
+
 const entry = (line: string) => {
   const e = parseSettledLine(line);
   if (!e) throw new Error(`not an entry: ${line}`);

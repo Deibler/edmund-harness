@@ -13,16 +13,13 @@
 import { humanAge } from "../util/clock.ts";
 import { log } from "../util/log.ts";
 import { type EmbedProvider, embedQuery } from "./embed-provider.ts";
+import type { ProfileChunks } from "./profile-recall.ts";
 import { hasRetrievableIntent } from "./query-intent.ts";
 import { timeWindowsIn } from "./time-scope.ts";
 import { type SearchHit, type VectorStore, normalize } from "./vector-store.ts";
 
 /**
- * Row kinds surfaced by auto-recall. Person/group-file chunks and
- * episodic summaries joined messages/artifacts once they gained chat
- * guids — but LIVE profile chunks are excluded post-search (the whole
- * live file is already in the session's system prompt; only `archive/`
- * chunks add anything the model can't already see).
+ * Only unseen lines of this conversation's live profile are eligible.
  */
 const RECALL_KINDS: Array<"message" | "artifact" | "person-file" | "summary"> = [
   "message",
@@ -77,7 +74,14 @@ export function isLiveProfileChunk(ref: string): boolean {
   );
 }
 
+/** A profile can be re-chunked under the same ref. Suppress only the
+ * actual text shown to the conversation, not its replacement. */
+export function recallVisibilityRef(ref: string, text: string): string {
+  return isLiveProfileChunk(ref) ? `${ref}:${Bun.hash(text)}` : ref;
+}
+
 export type AutoRecallOptions = {
+  profile?: ProfileChunks;
   /** Chat guid for scope filter. */
   chatGuid: string;
   /** Other chats that are this same conversation (SearchScope `also`):
@@ -101,9 +105,9 @@ export type AutoRecallOptions = {
    * "Edmund hi" has as little to look up as "hi" does.
    */
   selfNames?: readonly string[];
-  /** Drop hits younger than this many ms (already in recent-thread window). */
+  /** Exclude messages in this chat already shown in recent history. */
   excludeRecentMs: number;
-  /** Absolute boundary that takes the place of `excludeRecentMs`: hits at
+  /** Absolute boundary that takes the place of `excludeRecentMs`: this chat’s messages at
    *  or after it are left out. A group turn passes where its shown thread
    *  starts. Absolute, because a duration measured before the embed lands
    *  later by the embed's latency and lets the first shown line back in. */
@@ -168,6 +172,8 @@ export type AutoRecallOptions = {
 const RECALL_WARM_WAIT_MS = 8_000;
 
 export type AutoRecallResult = {
+  /** Commit visibility only once this model turn has succeeded. */
+  onShown?: () => void;
   /** Group-only: hits scoped to the current sender within this chat. */
   senderInChat: SearchHit[];
   /** Hits within the last `deepSplitDays`, ordered by recency-boosted score. */
@@ -293,33 +299,62 @@ export async function autoRecall(
   const splitMs =
     opts.deepSplitDays && opts.deepSplitDays > 0 ? now - opts.deepSplitDays * 86_400_000 : 0;
   const deepLimit = opts.deepLimit ?? 0;
-  // Over-fetch allowance for the excludeRefs post-filter, bounded: the
-  // caller's already-surfaced set can grow to hundreds over a long
-  // session, and feeding that straight into the search limit makes MMR
-  // selection quadratic-expensive. If every over-fetched candidate is
-  // excluded, the block under-fills — fine: the strongest matches are
-  // by definition already in the model's context, and padding the block
-  // with weaker matches would be noise, not recall.
-  const excludeAllowance = Math.min(opts.excludeRefs?.size ?? 0, 3 * opts.limit);
-
-  // Recent block: scoped to (excludeCutoff..splitMs], recency-boosted.
-  // We over-fetch then filter excludeRefs in code.
+  // Verify sequence numbers against the live file before applying top-k.
+  // A changed file can move a different memory into the same chunk number.
+  const ownProfileRefs = new Set<string>();
+  if (opts.profile?.size) {
+    try {
+      const indexed = store.textsForRefs([...opts.profile.keys()]);
+      for (const [ref, chunk] of opts.profile) {
+        if (indexed.get(ref) === chunk.source) ownProfileRefs.add(ref);
+      }
+    } catch {
+      /* The rest of recall is still useful. */
+    }
+  }
+  const scope = {
+    kind: "this-chat" as const,
+    chatGuid: opts.chatGuid,
+    also: opts.alsoChatGuids,
+    ownProfileRefs,
+  };
+  // A history window covers only messages from the line we showed.
+  // Restrict visibility before ranking so already visible material cannot
+  // displace useful hits. Explicit time requests may repeat an earlier hit.
+  const visibleCandidate = (row: Pick<SearchHit, "ref" | "kind" | "ts" | "chatGuid">) =>
+    !(
+      row.kind === "message" &&
+      row.chatGuid === opts.chatGuid &&
+      excludeCutoff > 0 &&
+      row.ts >= excludeCutoff
+    ) &&
+    (!isLiveProfileChunk(row.ref) || ownProfileRefs.has(row.ref));
+  const includeRow = (row: Parameters<typeof visibleCandidate>[0]) => {
+    if (!visibleCandidate(row) || opts.excludeRefs?.has(row.ref)) return false;
+    const chunk = opts.profile?.get(row.ref);
+    return !chunk || !opts.excludeRefs?.has(recallVisibilityRef(row.ref, chunk.hidden));
+  };
+  const unseen = (hit: SearchHit): SearchHit[] => {
+    if (
+      hit.kind === "person-file" &&
+      /\(superseded by a later conversation [^)]+\)\n/.test(hit.text)
+    )
+      return [];
+    if (!isLiveProfileChunk(hit.ref)) return [hit];
+    const chunk = opts.profile?.get(hit.ref);
+    return chunk && chunk.source === hit.text ? [{ ...hit, text: chunk.hidden }] : [];
+  };
   let recent: SearchHit[];
   try {
     recent = store.search(qvec, {
-      scope: { kind: "this-chat", chatGuid: opts.chatGuid, also: opts.alsoChatGuids },
+      scope,
       rowKinds: RECALL_KINDS,
       queryText: text,
       sparseRescue: false,
       sparseRefsRanked: sparse,
-      // Over-fetch so excludeRefs / senderInChat dedup post-filters
-      // can't starve the block below `limit`.
-      limit: opts.limit + excludeAllowance + (opts.senderLimit ?? 0),
+      includeRow,
+      limit: opts.limit + (opts.senderLimit ?? 0),
       minScore: opts.minScore,
-      // Upper bound = excludeCutoff (drop hits younger than this);
-      // lower bound = splitMs (drop hits older than the deep boundary,
-      // they go to the deep block instead).
-      untilMs: excludeCutoff > 0 ? excludeCutoff : undefined,
       sinceMs: splitMs > 0 ? splitMs : undefined,
       recencyHalfLifeMs: opts.recencyHalfLifeMs,
       recencyBoost: opts.recencyBoost,
@@ -337,9 +372,7 @@ export async function autoRecall(
       error: `search: ${describeError(error)}`,
     };
   }
-  recent = recent
-    .filter((h) => !opts.excludeRefs?.has(h.ref) && !isLiveProfileChunk(h.ref))
-    .slice(0, opts.limit);
+  recent = recent.filter(includeRow).flatMap(unseen).slice(0, opts.limit);
 
   // Deep block: older than splitMs. Pure cosine ranking — no recency
   // boost, since by definition everything is "old". Skipped entirely
@@ -348,24 +381,20 @@ export async function autoRecall(
   if (deepLimit > 0 && splitMs > 0) {
     try {
       deep = store.search(qvec, {
-        scope: { kind: "this-chat", chatGuid: opts.chatGuid, also: opts.alsoChatGuids },
+        scope,
         rowKinds: RECALL_KINDS,
         queryText: text,
         sparseRescue: false,
         sparseRefsRanked: sparse,
-        limit:
-          deepLimit +
-          Math.min(opts.excludeRefs?.size ?? 0, 3 * deepLimit) +
-          (opts.senderLimit ?? 0),
+        includeRow,
+        limit: deepLimit + (opts.senderLimit ?? 0),
         minScore: opts.minScore,
         untilMs: splitMs,
         nowMs: now,
         mmrLambda: opts.mmrLambda,
         dedupThreshold: opts.dedupThreshold,
       });
-      deep = deep
-        .filter((h) => !opts.excludeRefs?.has(h.ref) && !isLiveProfileChunk(h.ref))
-        .slice(0, deepLimit);
+      deep = deep.filter(includeRow).flatMap(unseen).slice(0, deepLimit);
     } catch {
       deep = [];
     }
@@ -389,13 +418,15 @@ export async function autoRecall(
           queryText: text,
           sparseRescue: false,
           sparseRefsRanked: sparse,
-          limit: SELF_RECALL_LIMIT + Math.min(opts.excludeRefs?.size ?? 0, 3 * SELF_RECALL_LIMIT),
+          includeRow,
+          limit: SELF_RECALL_LIMIT,
           minScore: opts.minScore,
           nowMs: now,
           mmrLambda: opts.mmrLambda,
           dedupThreshold: opts.dedupThreshold,
         })
-        .filter((h) => !opts.excludeRefs?.has(h.ref) && !isLiveProfileChunk(h.ref))
+        .filter(includeRow)
+        .flatMap(unseen)
         .slice(0, SELF_RECALL_LIMIT);
       if (selfHits.length > 0) deep = [...deep, ...selfHits];
     } catch {
@@ -414,12 +445,12 @@ export async function autoRecall(
     const seen = new Set<string>();
     for (const w of windows) {
       // Never inside what the model can already read verbatim.
-      const untilMs = excludeCutoff > 0 ? Math.min(w.untilMs, excludeCutoff) : w.untilMs;
+      const untilMs = w.untilMs;
       if (untilMs <= w.sinceMs) continue;
       try {
         const hits = store
           .search(qvec, {
-            scope: { kind: "this-chat", chatGuid: opts.chatGuid, also: opts.alsoChatGuids },
+            scope,
             rowKinds: RECALL_KINDS,
             queryText: text,
             sparseRescue: false,
@@ -428,11 +459,13 @@ export async function autoRecall(
             minScore: opts.timeScopedMinScore ?? TIME_SCOPED_MIN_SCORE,
             sinceMs: w.sinceMs,
             untilMs,
+            includeRow: (row) => !seen.has(row.ref) && visibleCandidate(row),
             nowMs: now,
             mmrLambda: opts.mmrLambda,
             dedupThreshold: opts.dedupThreshold,
           })
-          .filter((h) => !seen.has(h.ref) && !isLiveProfileChunk(h.ref))
+          .filter((h) => !seen.has(h.ref) && visibleCandidate(h))
+          .flatMap(unseen)
           .slice(0, opts.timeScopedLimit ?? TIME_SCOPED_LIMIT);
         for (const h of hits) seen.add(h.ref);
         if (hits.length > 0) {
@@ -460,24 +493,22 @@ export async function autoRecall(
   if (opts.senderHandle && senderLimit > 0) {
     try {
       senderInChat = store.search(qvec, {
-        scope: { kind: "this-chat", chatGuid: opts.chatGuid, also: opts.alsoChatGuids },
+        scope,
         senderFilter: opts.senderHandle,
         rowKinds: ["message"],
         queryText: text,
         sparseRescue: false,
         sparseRefsRanked: sparse,
-        limit: senderLimit + Math.min(opts.excludeRefs?.size ?? 0, 3 * senderLimit),
+        includeRow,
+        limit: senderLimit,
         minScore: opts.minScore,
-        untilMs: excludeCutoff > 0 ? excludeCutoff : undefined,
         nowMs: now,
         mmrLambda: opts.mmrLambda,
         dedupThreshold: opts.dedupThreshold,
         contextCutoffMs: opts.contextCutoffMs,
         outsideContextBoost: opts.outsideContextBoost,
       });
-      senderInChat = senderInChat
-        .filter((h) => !opts.excludeRefs?.has(h.ref))
-        .slice(0, senderLimit);
+      senderInChat = senderInChat.filter(includeRow).slice(0, senderLimit);
     } catch {
       senderInChat = [];
     }
@@ -573,9 +604,11 @@ function formatLine(h: SearchHit, speakerLabel?: (sender: string) => string): st
   // though it were live.
   const age = humanAge(h.ts);
   const body = h.ref.startsWith("msg:") ? h.text.replace(MESSAGE_ROW_HEADER, "") : h.text;
-  const preview = isLessonRef(h.ref)
-    ? wholeLesson(body)
-    : (body.length > 200 ? `${body.slice(0, 200)}…` : body).replace(/\n+/g, " ");
+  const preview = isLiveProfileChunk(h.ref)
+    ? body.replace(/\n+/g, " ")
+    : isLessonRef(h.ref)
+      ? wholeLesson(body)
+      : (body.length > 200 ? `${body.slice(0, 200)}…` : body).replace(/\n+/g, " ");
   // Show the raw cosine score so the model can judge match quality
   // without recency confusing it.
   return `  ${when} (${age}) ${who} (${h.score.toFixed(2)}): ${preview}`;

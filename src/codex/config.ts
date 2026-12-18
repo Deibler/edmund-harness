@@ -32,6 +32,7 @@ type JsonMcpConfig = { mcpServers?: Record<string, JsonMcpServer> };
 export const HARNESS_MCP_ENV_VARS = [
   "EDMUND_CONFIG_PATH",
   "EDMUND_SESSION_KEY",
+  "EDMUND_FRESH_RUN",
   "EDMUND_SESSION_TIER",
   // What a sub-agent's runner reads. Without the host-access line a Claude
   // sub-agent started from a Codex turn ran as "sandboxed" whatever
@@ -45,7 +46,7 @@ export const HARNESS_MCP_ENV_VARS = [
   // What a model call made from inside a tool reads (blind_check, the plate
   // check, the research planner).
   "EDMUND_BACKGROUND_EFFORT",
-  "EDMUND_CONTEXT_WINDOW_TOKENS",
+  "EDMUND_CODEX_CONTEXT_WINDOW_TOKENS",
   "EDMUND_AGENT",
   "EDMUND_SENDER_HANDLE",
   "EDMUND_BRIDGE_SOCK",

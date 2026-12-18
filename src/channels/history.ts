@@ -73,7 +73,7 @@ export function buildReplyContext(
   for (const m of batch) {
     if (!m.replyToGuid) continue;
     if (out.has(m.replyToGuid)) continue;
-    const parent = lookupReplyContext(chatDb, m.replyToGuid);
+    const parent = lookupReplyContext(chatDb, m.replyToGuid, m.chatGuid);
     if (!parent) continue;
     const senderLabel = parent.fromMe
       ? "You"

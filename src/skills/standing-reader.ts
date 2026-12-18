@@ -56,6 +56,7 @@ export function standingReader(deps: StandingDeps): SkillStandingReader {
     const standing = skillStanding({
       events,
       session: deps.sessionKey,
+      freshRun: process.env.EDMUND_FRESH_RUN,
       skill: skill.name,
       current: { v: version.v, sinceMs },
       restartMs,

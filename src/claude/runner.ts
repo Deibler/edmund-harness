@@ -115,7 +115,7 @@ export function injectIntoRunningTurnAndConfirm(
 
 /** Probe: is a worker currently bound to this session? Used by compaction
  *  to defer JSONL rewrites while a live worker has the file open. */
-function hasResidentWorker(sessionKey: SessionKey): boolean {
+export function hasResidentWorker(sessionKey: SessionKey): boolean {
   return workerPool?.hasWorker(sessionKey) ?? false;
 }
 
@@ -637,6 +637,7 @@ export async function runClaude(
     input.sandboxPath,
     isGuest ? (input.guest?.tier ?? null) : null,
   );
+  if (own) env.EDMUND_FRESH_RUN = crypto.randomUUID();
   const timeoutMs = config.claude.timeout_seconds * 1000;
   const stdinPayload = useStreamJsonInput
     ? buildStreamJsonInput(input.envelope, inlineImages)

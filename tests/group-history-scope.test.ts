@@ -181,7 +181,7 @@ describe("recall around a group's shown thread", () => {
     expect(turn.indexOf("const historyBundle =")).toBeLessThan(
       turn.indexOf("const autoRecallPromise"),
     );
-    expect(turn).toMatch(/autoRecallFn\([^)]*historyBundle\.shownSinceMs,?\s*\)/);
+    expect(turn).toMatch(/autoRecallFn\([^)]*historyBundle\.shownSinceMs,\s*coldStart,?\s*\)/);
     const wire = readFileSync(join(import.meta.dir, "../src/boot/wire-recall.ts"), "utf8");
     // The shown boundary wins; a warm DM falls back to its compaction edge.
     expect(wire).toMatch(/recallSightSince\([^;]*shownSinceMs,?\s*\)/);

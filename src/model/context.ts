@@ -3,9 +3,9 @@ import { collectIntegrationInstructions } from "../integrations/host.ts";
 import * as intSettings from "../integrations/settings.ts";
 import {
   type SessionKey,
-  chatIdFromKey,
   isGroupSession,
   isMirrorSession,
+  profileIdFromKey,
 } from "../sessions/key.ts";
 import { groupFilePath, loadPersona, readOptional } from "./persona.ts";
 import { type SubjectForTurn, snapshotPathFor, subjectForTurn } from "./subject-freeze.ts";
@@ -27,17 +27,34 @@ type PromptInput = {
   };
 };
 
+/** Wake-ups have an event label but no sender. The conversation still has
+ * a person. Never infer a person from a mirror, agent or guest key. */
+export function profileHandle(
+  input: Pick<PromptInput, "sessionKey" | "senderHandle" | "guest">,
+): string | null {
+  if (
+    input.guest ||
+    isGroupSession(input.sessionKey) ||
+    isMirrorSession(input.sessionKey) ||
+    input.sessionKey.startsWith("agent:")
+  )
+    return null;
+  const id = profileIdFromKey(input.sessionKey);
+  return id && id !== input.sessionKey ? id : input.senderHandle;
+}
+
 /** Build the provider-neutral prompt shared by Claude Code and Codex. */
 export function buildRunSystemPrompt(input: PromptInput, config: Config): string {
   const isGroup = isGroupSession(input.sessionKey);
   const isGuest = input.guest != null && input.guest.loadout !== "allowlisted";
+  const handle = profileHandle(input);
   return buildSystemPrompt({
-    senderLabel: input.senderLabel,
-    senderHandle: input.senderHandle,
+    senderLabel: input.senderHandle ? input.senderLabel : (handle ?? input.senderLabel),
+    senderHandle: handle,
     ownerName: config.owner.name,
     isGroup,
     isMirror: isMirrorSession(input.sessionKey),
-    chatGuid: isGroup ? chatIdFromKey(input.sessionKey) : null,
+    chatGuid: isGroup ? profileIdFromKey(input.sessionKey) : null,
     sandboxPath: input.sandboxPath,
     subjectText: input.subjectText,
     subjectBudgetBytes: subjectBudgetBytes(isGroup, config),
@@ -80,10 +97,10 @@ export function prepareSubject(
   let livePath: string | null = null;
   let liveBody = "";
   if (isGroup) {
-    livePath = groupFilePath(chatIdFromKey(input.sessionKey));
+    livePath = groupFilePath(profileIdFromKey(input.sessionKey));
     liveBody = readOptional(livePath) ?? "";
   } else {
-    const person = loadPersona(input.senderLabel, input.senderHandle).person;
+    const person = loadPersona(input.senderLabel, profileHandle(input)).person;
     livePath = person?.path ?? null;
     liveBody = person?.body ?? "";
   }

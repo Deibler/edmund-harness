@@ -31,6 +31,7 @@ export type Standing =
 export function skillStanding(input: {
   /** Reads from the usage log; any conversations and skills, they are filtered here. */
   events: readonly UsageEvent[];
+  freshRun?: string;
   session: string;
   skill: string;
   /** The skill's text on disk, and since when it has been that (`versionSince`). */
@@ -40,7 +41,8 @@ export function skillStanding(input: {
 }): Standing {
   let last: UsageEvent | null = null;
   for (const e of input.events) {
-    if (e.session !== input.session || e.skill !== input.skill) continue;
+    if (e.freshRun !== input.freshRun || e.session !== input.session || e.skill !== input.skill)
+      continue;
     if (!last || e.at_ms >= last.at_ms) last = e;
   }
   if (!last) return { state: "never" };

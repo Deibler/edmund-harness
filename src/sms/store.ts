@@ -161,6 +161,7 @@ type TranscriptRow = {
 function toHistoryLine(r: TranscriptRow): HistoryLine {
   return {
     rowId: r.id,
+    ...(r.message_sid ? { msgGuid: `sms-${r.message_sid}` } : {}),
     timestampMs: r.at_ms,
     fromHandle: r.from_handle,
     fromMe: r.direction === "out",

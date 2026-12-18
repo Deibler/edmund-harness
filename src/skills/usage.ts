@@ -27,6 +27,8 @@ export type UsageEvent = {
   skill: string;
   /** Session that read it. Chat identity, for "used in N different rooms". */
   session: string;
+  /** Separate visibility for a fresh job without changing usage attribution. */
+  freshRun?: string;
   at_ms: number;
   /**
    * Which text of the skill was read (`skillVersion`). Absent on reads
@@ -56,7 +58,13 @@ export function recordSkillRead(dataDir: string, skill: string, session: string,
   try {
     const p = usageLogPath(dataDir);
     mkdirSync(dirname(p), { recursive: true });
-    const event: UsageEvent = { skill, session, at_ms: Date.now(), ...(v ? { v } : {}) };
+    const event: UsageEvent = {
+      skill,
+      session,
+      freshRun: process.env.EDMUND_FRESH_RUN,
+      at_ms: Date.now(),
+      ...(v ? { v } : {}),
+    };
     appendFileSync(p, `${JSON.stringify(event)}\n`);
   } catch {
     // Telemetry is never load-bearing.

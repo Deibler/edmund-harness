@@ -42,6 +42,7 @@ import type { ModelBackend } from "../model/backend.ts";
 import { envelopeNeedsBrowser } from "../model/mcp-config.ts";
 import { planModelName } from "../model/roles.ts";
 import {
+  type ModelRunResult,
   compactConfigFor,
   dropRefusedThread,
   enterModelThread,
@@ -57,7 +58,7 @@ import { pipeline as watchPipeline } from "../security/watch/bus.ts";
 import { isVoiceLive, spokenSessionFor, voiceBindingFor } from "../sessions/call-binding.ts";
 import type { ContactBook } from "../sessions/contacts.ts";
 import type { EchoCache } from "../sessions/echo-cache.ts";
-import { type SessionKey, chatIdFromKey } from "../sessions/key.ts";
+import { type SessionKey, chatIdFromKey, profileIdFromKey } from "../sessions/key.ts";
 import { isMirrorSession, isSmsSession } from "../sessions/key.ts";
 import { isSessionStale } from "../sessions/staleness.ts";
 import { skillIndexFor } from "../skills/index-text.ts";
@@ -91,7 +92,7 @@ import {
 /** Per-turn options. `catchUp` marks a single coalesced turn produced on recovery after the
  *  daemon was down — it carries the missed-message count + downtime so the model is told it
  *  was offline and replies once (or stays silent) instead of answering each missed message. */
-export type TurnOpts = { catchUp?: { count: number; downtimeMs: number } };
+export type TurnOpts = { catchUp?: { count: number; downtimeMs: number }; run?: typeof runModel };
 
 export function shouldAccept(
   msg: InboundMessage,
@@ -543,7 +544,7 @@ async function handleBatchInner(
   // has one that can be shown what it missed (enterModelThread). With none,
   // the id is empty and the turn is cold, so history-on-cold seeds the new
   // thread with the recent conversation on its very first turn.
-  const { transition, backend: selectedBackend } = await enterModelThread(key, config, state);
+  const { transition, backend: selectedBackend, cold } = await enterModelThread(key, config, state);
   const session = transition.switched ? state.getSession(key) : sessionBefore;
   if (stale && session?.claudeSessionId) {
     console.log(`[session] ${key} idle >${config.behavior.session_idle_hours}h, cold-starting`);
@@ -610,7 +611,10 @@ async function handleBatchInner(
     // and the campaign's daily ceiling. Stamped with processing time, not
     // message time — a replayed backlog must not dodge the window.
     const processedAt = Date.now();
-    for (const _ of batch) {
+    for (const message of batch) {
+      // The first pass already counted the original batch. Parked
+      // follow-ups have not passed this point yet.
+      if (message.retryingDraft === "original") continue;
       deps.guests.recordGuestMessage(
         first.fromHandle,
         guest.campaign?.key ?? null,
@@ -627,10 +631,11 @@ async function handleBatchInner(
   // Skipped for guest tiers: their memory is conversation-scoped only — no
   // person profile is created or maintained for them.
   if (first.fromHandle && !guest) {
-    ensurePersonFile(first.fromHandle, contacts.displayName(first.fromHandle));
+    const handle = isGroup ? contacts.canon(first.fromHandle) : profileIdFromKey(key);
+    if (handle !== key) ensurePersonFile(handle, contacts.displayName(handle));
   }
   if (isGroup) {
-    ensureGroupFile(first.chatGuid, getChatDisplayName(chatDb, first.chatGuid));
+    ensureGroupFile(profileIdFromKey(key), getChatDisplayName(chatDb, first.chatGuid));
   }
 
   // Per-session sandbox for file-based scratch work (webpages, notes, etc.).
@@ -965,8 +970,8 @@ async function handleBatchInner(
       // follow-up lands first. Guest/vouched conversations are never
       // ghost-outreach targets (the observer also excludes them; this is
       // the cheap first line).
-      // Both read the exchange from chat.db, where a spoken reply never lands;
-      // a call reaches them through its own end-of-call path instead.
+      // The text transcript does not contain a spoken reply.
+      // A call reaches them through its own end-of-call path.
       const texted = delivery.medium !== "voice";
       if (!guest && texted) deps.ghostObserver?.onMainReplied(key);
       // Persona-file maintainer: same trigger shape (60-120s deferred,
@@ -992,6 +997,9 @@ async function handleBatchInner(
   // everything into a single coherent answer. Bounded by MAX_COALESCE_ITERS.
   let messages: InboundMessage[] = batch;
   let prevDraft: string | null = null;
+  const folded = [...batch];
+  const retryingDraft = batch.some((message) => message.retryingDraft);
+  let draftThroughMs = batch[batch.length - 1]!.timestampMs;
 
   // Durable-ack bookkeeping: `foldedMax` = highest rowId folded into this
   // turn so far (batch + every coalesce iteration); `prevFoldedMax` = the
@@ -1020,7 +1028,7 @@ async function handleBatchInner(
     const last = messages[messages.length - 1]!;
     const lastInboundMs = last.timestampMs;
     if (last.msgGuid) replyAnchor = last.msgGuid;
-    const coldStart = iter === 0 && !claudeSessionId;
+    const coldStart = iter === 0 && (cold || !claudeSessionId);
 
     // Names to strip / re-gate against.
     const sessionNames = config.identity.names;
@@ -1098,38 +1106,37 @@ async function handleBatchInner(
           )
         : { lines: [], scope: undefined, invocation: undefined, catchUpNudge: undefined };
 
-    const autoRecallFn = wantsAutoRecall({
-      iter,
-      guest: Boolean(guest),
-      onCall: Boolean(callVoice),
-    })
-      ? deps.autoRecall
-      : undefined;
-    // Which skill this message is a job for, if any (src/skills/suggest.ts).
-    // Asked beside recall, under the same conditions, and it answers within
-    // its own deadline whatever happens to the request.
+    const eligible = wantsAutoRecall({ iter, guest: Boolean(guest), onCall: Boolean(callVoice) });
+    const autoRecallFn = eligible ? deps.autoRecall : undefined;
+    // Typed messages start both lookups immediately. Only missing speech
+    // waits for the same transcription already needed by the envelope.
+    const preparedMedia = mediaEnrichPromise.then((media) => {
+      const transcripts = new Map(media.transcripts);
+      // Apple's transcription wins when both sources have the same recording.
+      for (const m of cleaned) {
+        for (const [path, t] of Object.entries(m.attachmentTranscripts)) {
+          if (t.trim()) transcripts.set(path, t);
+        }
+      }
+      // Do not look up or mark memories for speech addressed to someone else.
+      const addressed =
+        !isGroup ||
+        passesGroupRegate(messages, transcripts.values(), sessionNames, media.failed.length);
+      const queryText = eligible && addressed ? inboundQueryText(cleaned, transcripts) : "";
+      return { ...media, transcripts, addressed, queryText };
+    });
+    const query = preparedMedia.then((media) => media.queryText).catch(() => "");
     const suggestPromise: Promise<string[]> =
-      deps.suggestSkills &&
-      wantsAutoRecall({ iter, guest: Boolean(guest), onCall: Boolean(callVoice) })
-        ? deps
-            .suggestSkills(
-              key,
-              cleaned
-                .map((m) => m.text)
-                .filter(Boolean)
-                .join(" ")
-                .trim(),
-              historyBundle.lines.slice(-2),
+      deps.suggestSkills && eligible
+        ? query
+            .then((text) =>
+              text ? deps.suggestSkills!(key, text, historyBundle.lines.slice(-2)) : [],
             )
             .catch(() => [])
         : Promise.resolve([]);
     const autoRecallPromise: Promise<AutoRecallResult> = autoRecallFn
       ? (async () => {
-          const queryText = cleaned
-            .map((m) => m.text)
-            .filter(Boolean)
-            .join(" ")
-            .trim();
+          const queryText = await query;
           if (queryText.length === 0) return EMPTY_RECALL;
           try {
             const senderForRecall = isGroup ? (first.fromHandle ?? null) : null;
@@ -1139,6 +1146,7 @@ async function handleBatchInner(
               senderForRecall,
               key,
               historyBundle.shownSinceMs,
+              coldStart,
             );
           } catch (err) {
             console.warn(`[recall] auto-recall failed: ${(err as Error).message}`);
@@ -1152,7 +1160,7 @@ async function handleBatchInner(
       linkContext,
     ] = await Promise.all([
       copyReceivedAttachments(sandboxPath, cleaned),
-      mediaEnrichPromise,
+      preparedMedia,
       prefetchLinks(cleaned.map((m) => m.text)),
     ]);
 
@@ -1172,17 +1180,7 @@ async function handleBatchInner(
       }
     }
 
-    // Apple's on-device transcripts (free, instant) shadow Whisper output for
-    // the same path. Whisper fills in anything Apple hadn't already covered.
-    const transcripts = new Map<string, string>();
-    for (const m of cleaned) {
-      for (const [path, t] of Object.entries(m.attachmentTranscripts)) {
-        transcripts.set(path, t);
-      }
-    }
-    for (const [k, v] of mediaEnrichment.transcripts) {
-      if (!transcripts.has(k)) transcripts.set(k, v);
-    }
+    const { transcripts } = mediaEnrichment;
 
     // Video annotations for the envelope's Attachments line: metadata from
     // ffprobe plus the speech transcript — so a video arrives as substance
@@ -1226,30 +1224,14 @@ async function handleBatchInner(
     }
     const inboundImagePaths = [...imagePathSet];
 
-    // Post-transcription re-gate for groups: if no mention appears in any of
-    // the ORIGINAL text OR transcripts, this was an audio voice note not
-    // addressed to the bot. (We paid for the prefetch even if we skip — small
-    // cost vs. the latency win of parallelism, and the prefetch cache makes
-    // it a freebie next time anyway.)
-    if (isGroup) {
-      if (
-        !passesGroupRegate(
-          messages,
-          transcripts.values(),
-          sessionNames,
-          mediaEnrichment.failed.length,
-        )
-      ) {
-        if (process.env.DEBUG) {
-          console.log(`[gate] post-transcribe skip ${key}: no mention in text or transcripts`);
-        }
-        if (isCoalesce && prevDraft) {
-          await sendDeliver(prevDraft, lastInboundMs);
-        }
-        // Intentional skip: no mention, not addressed to us. Dispose definitively.
-        ackCover.max = foldedMax;
-        return;
+    if (!mediaEnrichment.addressed) {
+      if (process.env.DEBUG) {
+        console.log(`[gate] post-transcribe skip ${key}: no mention in text or transcripts`);
       }
+      if (isCoalesce && prevDraft) await sendDeliver(prevDraft, draftThroughMs);
+      // Intentional skip. No mention, not addressed to us.
+      ackCover.max = foldedMax;
+      return;
     }
 
     // Auto-recall results: awaited here but kicked off in parallel with the
@@ -1273,16 +1255,13 @@ async function handleBatchInner(
     if (recallResult.deepLines.length > 0) autoRecallDeepLines = recallResult.deepLines;
     // By name, where recall is by likeness. Only on a message that just came
     // in (the same condition as recall), and never for a guest.
-    const settledNote = autoRecallFn
-      ? settledNamedIn(
-          deps,
-          key,
-          cleaned
-            .map((m) => m.text)
-            .filter(Boolean)
-            .join(" "),
-        )
-      : undefined;
+    const settledNote = eligible ? settledNamedIn(deps, key, mediaEnrichment.queryText) : undefined;
+    if (!guest && !callVoice && transcripts.size) {
+      for (const m of cleaned) {
+        const voice = inboundQueryText([{ ...m, text: "" }], transcripts);
+        if (voice) deps.personMaintainer?.rememberVoice(m.msgGuid, voice);
+      }
+    }
     // Only on the first model iteration: a tool-using turn loops through here
     // several times, and re-suggesting the same skill on each pass would read
     // as nagging to a model that has already decided against it.
@@ -1390,7 +1369,9 @@ async function handleBatchInner(
     const envelope =
       isCoalesce && prevDraft
         ? `${coalesceNote(prevDraft)}\n\n---\n\n${withFreshFires}`
-        : withFreshFires;
+        : retryingDraft
+          ? `[SYSTEM — revision failed before the draft was sent. Reconsider these messages together, applying any corrections. Check completed tool actions and do not repeat them.]\n\n${withFreshFires}`
+          : withFreshFires;
 
     // Unified context summary: what's actually going into this turn. One
     // line covers the model invocation so the operator doesn't need to
@@ -1454,7 +1435,7 @@ async function handleBatchInner(
     }
     armLivenessTyping();
     const turnStartedAt = Date.now();
-    const modelRun = runModel(
+    const modelRun: Promise<ModelRunResult> = (opts?.run ?? runModel)(
       {
         sessionKey: key,
         envelope,
@@ -1523,7 +1504,13 @@ async function handleBatchInner(
       },
       config,
       state,
-    );
+    ).catch((err): ModelRunResult => {
+      // A follow-up has already left the pending queue. Give a transient
+      // rejection the same recovery as a returned runner error.
+      const error = err instanceof Error ? err.message : String(err);
+      if ((!isCoalesce && !retryingDraft) || !isRetryable(error)) throw err;
+      return { ok: false, backend: selectedBackend, error };
+    });
     // Ended before anything after the turn runs, thrown or not: a late
     // suggestion must never reach the next turn.
     const endLateSkills = () => lateSkills?.end();
@@ -1576,30 +1563,47 @@ async function handleBatchInner(
         return;
       }
       console.error(`[model] error for ${key}: ${result.error}`);
-      if (isOperatorActionable(result.error)) {
+      const actionable = isOperatorActionable(result.error);
+      if (actionable) {
         await deps.alert.notify({
           category: "model runner error (user won't get a reply)",
           error: result.error,
           context: { session: key, sender: senderLabel },
         });
       }
-      if (isRetryable(result.error)) {
+      // No revised answer exists. A correction can invalidate the entire
+      // draft. Retry all uncovered rows together, including media, through
+      // the regular pipeline. A failure on that first pass uses the normal
+      // bounded retry below. Never settle or send for the failed revision.
+      // A validation failure must not run again. Quota or configuration
+      // failures need time for the operator to act, so use the delayed retry.
+      const retryable = isRetryable(result.error);
+      if (isCoalesce && deps.pipeline && !retryingDraft && retryable && !actionable) {
+        reEnqueue(
+          folded.map((message, i) => ({
+            ...message,
+            retryingDraft: i < batch.length ? "original" : "follow-up",
+          })),
+        );
+      } else if (retryable) {
         scheduleInboundRetry(deps.crons, key, {
           senderLabel,
           lastMessage: cleaned[cleaned.length - 1]?.text ?? "",
           error: result.error,
         });
       }
-      // A coalesce iteration blew up — at least send the draft we already
-      // had so the user isn't left hanging. The retry cron covers the
-      // current burst; acks survive so the retry turn can clear them.
-      if (isCoalesce && prevDraft) await sendDeliver(prevDraft, lastInboundMs);
-      else if (mirrorTurn) await deps.mirrorLifecycle?.onSettled(modelTurn.id, "error");
+      if (mirrorTurn) await deps.mirrorLifecycle?.onSettled(modelTurn.id, "error");
       callVoice?.onTurnSettled(modelTurn.id, "error");
       return;
     }
     claudeSessionId = result.claudeSessionId;
     state.setClaudeSessionId(key, result.claudeSessionId);
+    // A failed attempt must not hide its recall results from a retry.
+    try {
+      recallResult.onShown?.();
+    } catch (err) {
+      console.warn(`[recall] failed to record shown items: ${String(err)}`);
+    }
 
     // Auto-compact: if the resumed session's prefix is past threshold,
     // inject Claude Code's built-in `/compact` slash command into the
@@ -1698,7 +1702,7 @@ async function handleBatchInner(
     if (isCoalesce && prevDraft && sentinelAt(replyText, "KEEP_DRAFT")) {
       const leftovers = drainUnanswered().map((e) => pendingToInbound(e, first));
       reEnqueue([...messages, ...leftovers]);
-      await sendDeliver(prevDraft, lastInboundMs);
+      await sendDeliver(prevDraft, draftThroughMs);
       // No compact trip here on purpose: this path ALWAYS re-enqueues at
       // least `messages`, so a turn is already queued behind us — the
       // deferred compact would just see queuedCount > 0 and skip anyway.
@@ -1714,7 +1718,9 @@ async function handleBatchInner(
       if (parked.length > 0) {
         prevDraft = replyText;
         prevFoldedMax = foldedMax;
+        draftThroughMs = lastInboundMs;
         messages = parked.map((e) => pendingToInbound(e, first));
+        folded.push(...messages);
         foldedMax = Math.max(foldedMax, ...messages.map((m) => m.rowId));
         // A parked text is a real iMessage: the reply now answers it too.
         if (grokTurn && messages.some((m) => !isGrokAnyInbound(m))) grokTurn.alsoText = true;
@@ -1826,6 +1832,21 @@ function scheduleInboundRetry(
   } catch (err) {
     console.error(`[claude] failed to schedule inbound retry: ${String(err).slice(0, 200)}`);
   }
+}
+
+/** Use the same caption and one transcript per attachment across all lookups. */
+export function inboundQueryText(
+  messages: Pick<InboundMessage, "text" | "attachments" | "attachmentTranscripts">[],
+  generated: ReadonlyMap<string, string>,
+): string {
+  return messages
+    .flatMap((m) => [
+      m.text,
+      ...m.attachments.map((p) => m.attachmentTranscripts[p] || generated.get(p)),
+    ])
+    .filter(Boolean)
+    .join(" ")
+    .trim();
 }
 
 /** `deps.settledNamed`, which must never cost a turn. */

@@ -17,7 +17,12 @@ import {
   subjectForTurn,
 } from "../src/model/subject-freeze.ts";
 import { buildSystemPrompt } from "../src/model/system-prompt.ts";
-import { archivePathFor } from "../src/persona/archive.ts";
+import {
+  archivePathFor,
+  archiveSectionLines,
+  archiveSupersededLines,
+  archivedObservationsSince,
+} from "../src/persona/archive.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "subject-freeze-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -55,6 +60,7 @@ function conversation() {
     });
   return {
     livePath,
+    snapshotPath,
     turn,
     edit: (next: string) => {
       body = next;
@@ -63,6 +69,49 @@ function conversation() {
 }
 
 describe("the subject text while the cache is alive", () => {
+  test("an empty snapshot is repaired on a warm worker without repeating additions", () => {
+    const c = conversation();
+    c.edit("");
+    expect(c.turn(T0).text).toBe("");
+    c.edit(FILE);
+    expect(c.turn(T0 + MIN, { warm: true })).toMatchObject({
+      reason: "populated",
+      text: FILE,
+      notesBlock: null,
+    });
+    c.edit(`${FILE}- another item\n`);
+    expect(c.turn(T0 + 2 * MIN).notesBlock).toContain("another item");
+    expect(c.turn(T0 + 3 * MIN).notesBlock).toBeNull();
+  });
+
+  test("an addition that was withdrawn and reinstated reaches the envelope again", () => {
+    const c = conversation();
+    c.turn(T0);
+    c.edit(`${FILE}- use the north entrance\n`);
+    expect(c.turn(T0 + MIN).notesBlock).toContain("north entrance");
+    c.edit(FILE);
+    expect(c.turn(T0 + 2 * MIN).notesBlock).toBeNull();
+    c.edit(`${FILE}- use the north entrance\n`);
+    expect(c.turn(T0 + 3 * MIN).notesBlock).toContain("north entrance");
+    expect(c.turn(T0 + 4 * MIN).notesBlock).toBeNull();
+  });
+
+  test("a retracted line is neither frozen nor evidence, an ordinary move remains evidence", () => {
+    const c = conversation();
+    const old = "- **2026-12-01** — uses the west door";
+    const valid = "- **2026-12-02** — prefers morning deliveries";
+    const body = `${FILE + old}\n${valid}\n`;
+    c.edit(body);
+    expect(c.turn(T0).text).toContain(old);
+    archiveSectionLines(c.livePath, body, "Open Items", [valid]);
+    archiveSupersededLines(c.livePath, body, [old]);
+    c.edit(FILE);
+    const next = c.turn(T0 + MIN, { warm: true });
+    expect(next.reason).toBe("removed");
+    expect(next.text).not.toContain(old);
+    expect(archivedObservationsSince(c.livePath, null, 8192)).toEqual([valid]);
+  });
+
   test("inside the hour the text stays as it was and a new line reaches the envelope once", () => {
     const c = conversation();
     const first = c.turn(T0);
@@ -117,6 +166,20 @@ describe("the subject text while the cache is alive", () => {
     expect(next.text).not.toContain("- a teacher");
   });
 
+  test("a later retraction wins over an earlier move of the very same bullet", () => {
+    const c = conversation();
+    const old = "- **2026-11-30** — keep using the side entrance";
+    const body = `${FILE}${old}\n`;
+    c.edit(body);
+    c.turn(T0);
+    archiveSectionLines(c.livePath, body, "Open Items", [old]);
+    expect(archiveSupersededLines(c.livePath, body, [old])).toBe(1);
+    expect(archiveSupersededLines(c.livePath, body, [old])).toBe(0);
+    c.edit(FILE);
+    expect(c.turn(T0 + MIN).reason).toBe("removed");
+    expect(archivedObservationsSince(c.livePath, null, 8192)).toEqual([]);
+  });
+
   test("a line moved to the archive is not a correction", () => {
     const c = conversation();
     c.turn(T0);
@@ -143,6 +206,21 @@ describe("the subject text while the cache is alive", () => {
     expect(block).not.toContain("- new note 1 ");
     expect(block).toMatch(/\(\d+ more not shown here\. The whole file: `read_person_file`\.\)$/);
     expect(c.turn(T0 + 2 * MIN).notesBlock).toBeNull();
+    const preview = subjectForTurn({
+      snapshotPath: c.snapshotPath,
+      livePath: c.livePath,
+      liveBody: `${FILE}${extra}\n`,
+      budgetBytes: 12 * 1024,
+      readHint: "Read the file",
+      warm: true,
+      personaChanged: false,
+      preview: true,
+      resumedSinceMs: 0,
+      now: T0 + 3 * MIN,
+    });
+    const previous = preview.previousNotes?.join("\n");
+    expect(previous).toContain("- new note 60 ");
+    expect(previous).not.toContain("- new note 1 ");
   });
 
   test("the archive path agrees with the archiver's", () => {

@@ -71,12 +71,17 @@ export type SearchScope =
        * the text-message line are separate sessions with one person in them).
        */
       also?: string[];
+      /** Verified live chunks only. The index has no chat GUID for
+       * email slugs and may have a bare SID for older SMS groups. */
+      ownProfileRefs?: ReadonlySet<string>;
     }
   | { kind: "global" }
   | { kind: "person"; sender: string }
   | { kind: "kind"; rowKind: RowKind };
 
 export type SearchOptions = {
+  /** Additional visibility test after scope checks, before ranking and limits. */
+  includeRow?: (row: Pick<IndexRow, "ref" | "kind" | "chatGuid" | "ts">) => boolean;
   scope: SearchScope;
   /** Inclusive lower bound on ts (unix ms). */
   sinceMs?: number;
@@ -953,14 +958,19 @@ export class VectorStore {
   /** The hits a search returns, with their text read from disk. A row
    *  another process deleted since the cache loaded it is dropped. */
   private withText(hits: SearchHit[]): SearchHit[] {
-    if (hits.length === 0) return hits;
+    const text = this.textsForRefs(hits.map((h) => h.ref));
+    return hits.filter((h) => text.has(h.ref)).map((h) => ({ ...h, text: text.get(h.ref)! }));
+  }
+
+  /** Read just these texts without loading their vectors. */
+  textsForRefs(refs: string[]): Map<string, string> {
+    if (!refs.length) return new Map();
     const rows = this.db
       .prepare<{ ref: string; text: string }, string[]>(
-        `SELECT ref, text FROM rows WHERE ref IN (${hits.map(() => "?").join(",")})`,
+        `SELECT ref, text FROM rows WHERE ref IN (${refs.map(() => "?").join(",")})`,
       )
-      .all(...hits.map((h) => h.ref));
-    const text = new Map(rows.map((r) => [r.ref, r.text]));
-    return hits.filter((h) => text.has(h.ref)).map((h) => ({ ...h, text: text.get(h.ref)! }));
+      .all(...refs);
+    return new Map(rows.map((r) => [r.ref, r.text]));
   }
 
   /**
@@ -1349,7 +1359,15 @@ function passesFilters(r: CacheRow, opts: SearchOptions, rowKindSet: Set<RowKind
     case "this-chat":
       if (
         r.chatGuid !== opts.scope.chatGuid &&
-        !(r.chatGuid !== null && opts.scope.also?.includes(r.chatGuid))
+        !(r.chatGuid !== null && opts.scope.also?.includes(r.chatGuid)) &&
+        !(
+          r.kind === "person-file" &&
+          opts.scope.ownProfileRefs?.has(r.ref) &&
+          (r.chatGuid === null ||
+            (r.ref.startsWith("group:") &&
+              r.chatGuid.startsWith("CH") &&
+              opts.scope.chatGuid === `sms:${r.chatGuid}`))
+        )
       ) {
         return false;
       }
@@ -1366,7 +1384,7 @@ function passesFilters(r: CacheRow, opts: SearchOptions, rowKindSet: Set<RowKind
   if (opts.senderFilter && r.sender !== opts.senderFilter) return false;
   if (typeof opts.sinceMs === "number" && r.ts < opts.sinceMs) return false;
   if (typeof opts.untilMs === "number" && r.ts >= opts.untilMs) return false;
-  return true;
+  return opts.includeRow?.(r) ?? true;
 }
 
 /** Reciprocal Rank Fusion constant (Cormack et al. 2009 default). */

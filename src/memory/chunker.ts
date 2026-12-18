@@ -13,6 +13,12 @@
  *   - Never split a dated bullet: a bullet is one timestamped fact.
  */
 
+/** First H1 of a markdown doc, else the filename without its extension. */
+export function docTitle(body: string, fallback: string): string {
+  const m = body.match(/^#\s+(.+?)\s*$/m);
+  return m ? m[1]! : fallback.replace(/^archive\//, "").replace(/\.md$/, "");
+}
+
 export type DocChunk = {
   seq: number;
   /** Chunk text WITH the breadcrumb header as its first line. */

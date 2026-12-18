@@ -14,6 +14,7 @@
  * worked out by cutting the file the way the prompt does.
  */
 import { renderSubject } from "../model/subject.ts";
+import { GROUP_READ_HINT, PERSON_READ_HINT } from "../model/system-prompt.ts";
 
 export type InView = {
   /** The file is over the budget, so the prompt's copy is a cut one. */
@@ -25,9 +26,9 @@ export type InView = {
   sectionTotal: number;
 };
 
-export function lineInView(body: string, line: string, budgetBytes: number): InView {
-  const copy = renderSubject(body, budgetBytes, "");
-  const cut = copy !== body;
+export function lineInView(body: string, line: string, budgetBytes: number, group = false): InView {
+  const copy = renderSubject(body.trim(), budgetBytes, group ? GROUP_READ_HINT : PERSON_READ_HINT);
+  const cut = copy !== body.trim();
   const heading = headingOf(body, line);
   const inFile = heading ? bulletsUnder(body, heading) : [];
   const inCopy = heading ? bulletsUnder(copy, heading) : [];
@@ -47,8 +48,9 @@ export function lineInView(body: string, line: string, budgetBytes: number): InV
 export function coverageBySection(
   body: string,
   budgetBytes: number,
+  group = false,
 ): { section: string; shown: number; total: number }[] {
-  const copy = renderSubject(body, budgetBytes, "");
+  const copy = renderSubject(body.trim(), budgetBytes, group ? GROUP_READ_HINT : PERSON_READ_HINT);
   const out: { section: string; shown: number; total: number }[] = [];
   for (const line of body.split("\n")) {
     if (!/^##\s/.test(line)) continue;
@@ -85,13 +87,12 @@ function bulletsUnder(body: string, heading: string): string[] {
 /** The sentence a tool adds to its receipt about a note saved to the conversation's own file. */
 export function inViewSentence(view: InView): string {
   if (!view.cut) {
-    return "It is in your notes for this conversation: shown once at the top of the next turn, then in the prompt.";
+    return "It is in your notes for this conversation. It fits the next prompt rebuild. The current prompt may still be frozen.";
   }
-  const share = `the prompt's copy of this file is cut to fit and shows ${view.sectionShown} of this section's ${view.sectionTotal} entries`;
   if (view.shown) {
-    return `It is in view for now: ${share}, this one among them. Newer notes will push it out; it stays in the file and in recall.`;
+    return `It fits the next prompt rebuild. A fresh render includes this entry (${view.sectionShown} of ${view.sectionTotal} in its section). The current prompt may still be frozen.`;
   }
-  return `It is NOT in view: ${share}, and not this one. It is in the file (\`read_person_file\`) and in recall, and nowhere you will see it unprompted.`;
+  return `It does not fit the next prompt rebuild. A fresh render omits this entry (${view.sectionShown} of ${view.sectionTotal} in its section). Use \`read_person_file\` to read it.`;
 }
 
 /**

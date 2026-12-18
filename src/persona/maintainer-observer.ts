@@ -22,15 +22,45 @@ export class PersonMaintainer {
   private lastRunAtMs = new Map<SessionKey, number>();
   private stopped = false;
 
-  constructor(private readonly deps: MaintenanceDeps) {}
+  private running = new Set<SessionKey>();
+  private requested = new Set<SessionKey>();
+
+  constructor(
+    private readonly deps: MaintenanceDeps,
+    private readonly run = runMaintenance,
+    private readonly clock = {
+      now: () => Date.now(),
+      defer: (fn: () => void, ms: number) => setTimeout(fn, ms),
+    },
+  ) {}
+
+  // Generated speech isn't in chat.db. Retain just a bounded window in
+  // memory, keyed by message GUID, until the deferred reader gets to it.
+  private voice = new Map<string, string>();
+  rememberVoice(guid: string, text: string): void {
+    if (!guid || !this.deps.config.people_maintainer.enabled) return;
+    this.voice.set(guid, text.slice(0, 8000));
+    if (this.voice.size > 256) this.voice.delete(this.voice.keys().next().value!);
+  }
 
   onMainReplied(sessionKey: SessionKey): void {
     if (this.stopped || !this.deps.config.people_maintainer.enabled) return;
-    // Reset any existing pending timer for this session.
+    const interval = this.deps.config.people_maintainer.min_interval_minutes * 60_000;
+    const remaining =
+      (this.lastRunAtMs.get(sessionKey) ?? Number.NEGATIVE_INFINITY) + interval - this.clock.now();
+    // A final reply near the end of the cooldown cannot push a pending
+    // pass past its deadline. Outside a cooldown debounce as usual.
+    this.schedule(
+      sessionKey,
+      remaining > 0 ? remaining : 60_000 + Math.floor(Math.random() * 60_000),
+    );
+  }
+
+  private schedule(sessionKey: SessionKey, delayMs: number): void {
+    if (this.stopped) return;
     const existing = this.pending.get(sessionKey);
     if (existing) clearTimeout(existing);
-    const delayMs = 60_000 + Math.floor(Math.random() * 60_000); // 60-120s
-    const t = setTimeout(() => {
+    const t = this.clock.defer(() => {
       this.pending.delete(sessionKey);
       void this.runIfDue(sessionKey);
     }, delayMs);
@@ -52,19 +82,21 @@ export class PersonMaintainer {
     sessionKey: SessionKey,
     opts: { bypassMinInterval?: boolean } = {},
   ): Promise<void> {
-    const minIntervalMs = this.deps.config.people_maintainer.min_interval_minutes * 60_000;
-    const lastRun = this.lastRunAtMs.get(sessionKey) ?? 0;
-    const since = Date.now() - lastRun;
-    if (!opts.bypassMinInterval && since < minIntervalMs) {
-      log.debug?.("maintainer", "skipping — min interval not elapsed", {
-        session: sessionKey,
-        since_min: Math.round(since / 60_000),
-      });
+    if (this.running.has(sessionKey)) {
+      this.requested.add(sessionKey);
       return;
     }
+    const minIntervalMs = this.deps.config.people_maintainer.min_interval_minutes * 60_000;
+    const lastRun = this.lastRunAtMs.get(sessionKey) ?? Number.NEGATIVE_INFINITY;
+    const since = this.clock.now() - lastRun;
+    if (!opts.bypassMinInterval && since < minIntervalMs) {
+      this.schedule(sessionKey, minIntervalMs - since);
+      return;
+    }
+    this.running.add(sessionKey);
     try {
-      const result = await runMaintenance(sessionKey, this.deps);
-      this.lastRunAtMs.set(sessionKey, Date.now());
+      const result = await this.run(sessionKey, { ...this.deps, voice: this.voice });
+      this.lastRunAtMs.set(sessionKey, this.clock.now());
       if (!result.ok) {
         log.debug?.("maintainer", "no-op", { session: sessionKey, reason: result.reason });
       }
@@ -73,6 +105,9 @@ export class PersonMaintainer {
         session: sessionKey,
         err: (err as Error).message,
       });
+    } finally {
+      this.running.delete(sessionKey);
+      if (this.requested.delete(sessionKey)) this.schedule(sessionKey, minIntervalMs);
     }
   }
 }

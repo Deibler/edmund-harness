@@ -83,7 +83,7 @@ function now(config: ReturnType<typeof loadConfig>): void {
       standing += readStanding(body).length;
       if (Buffer.byteLength(body, "utf8") <= kind.budget) continue;
       over += 1;
-      for (const c of coverageBySection(body, kind.budget)) {
+      for (const c of coverageBySection(body, kind.budget, kind.dir === GROUPS_DIR)) {
         const t = totals.get(c.section) ?? { shown: 0, total: 0 };
         t.shown += c.shown;
         t.total += c.total;
@@ -118,6 +118,8 @@ function tally<T extends string>(): { add: (k: T, n?: number) => void; text: () 
 }
 
 function receiptKind(reply: string): string {
+  if (reply.includes("does not fit the next prompt rebuild")) return "omitted on rebuild";
+  if (reply.includes("fits the next prompt rebuild")) return "included on rebuild";
   if (reply.includes("NOT in view")) return "NOT in view";
   if (reply.includes("in view for now")) return "in view for now";
   if (reply.includes("in your notes for this conversation")) return "in view";

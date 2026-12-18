@@ -11,6 +11,7 @@ import { noteTurnStart } from "../sessions/turn-origin.ts";
 import { log } from "../util/log.ts";
 import { type ModelBackend, backendForModel } from "./backend.ts";
 import { classifyError } from "./failure-class.ts";
+import { codexPersonaChanged } from "./persona.ts";
 import { modelProfileForSession } from "./profile.ts";
 import {
   type ThreadPlan,
@@ -175,7 +176,11 @@ function sessionTransition(
         existing !== null && gapFits(readThreadGap(sessionKey, existing.chatGuid, sinceMs)),
     },
   );
-  return { profile, backend, transition };
+  const promptHash = transition.write ? transition.write.promptHash : existing?.systemPromptHash;
+  const cold =
+    transition.sessionId === null ||
+    (backend === "codex" && codexPersonaChanged(transition.sessionId, promptHash));
+  return { profile, backend, transition, cold };
 }
 
 /**
@@ -222,7 +227,7 @@ export async function enterModelThread(
  * start carries the recent thread instead of only the event text.
  */
 export function startsCold(sessionKey: SessionKey, config: Config, store: StateStore): boolean {
-  return sessionTransition(sessionKey, config, store).transition.sessionId === null;
+  return sessionTransition(sessionKey, config, store).cold;
 }
 
 /** What `showWhatThreadMissed` found, for `settleWhatThreadMissed`. */
@@ -286,6 +291,13 @@ export function settleWhatThreadMissed(
   store.setModelThreads(sessionKey, writeModelThreads({ ...threads, behindSinceMs: null }));
 }
 
+// Watch callbacks run outside the model call's async context. A fresh
+// turn owns this conversation's lock, but has separate visibility.
+const freshRuns = new Map<SessionKey, object>();
+export function activeFreshRun(sessionKey: SessionKey): object | undefined {
+  return freshRuns.get(sessionKey);
+}
+
 /**
  * Shared turn entry point. Model selection remains where it always was in
  * config; only the effective model name decides which installed CLI runs it.
@@ -317,12 +329,12 @@ export async function runModel(
   // A run in its own session (a fresh scheduled job) touches none of the
   // conversation's model session: no switch, no stored id, no marks.
   const own = rawInput.ownSession === true;
-  const { backend, transition } = own
+  const { backend, transition, cold } = own
     ? sessionTransition(rawInput.sessionKey, config, store)
     : await enterModelThread(rawInput.sessionKey, config, store);
 
   let input = rawInput;
-  if (transition.switched && !own && transition.sessionId === null) {
+  if (!own && cold && (transition.switched || transition.sessionId !== null)) {
     input = { ...rawInput, freshSession: true };
   }
   // A thread that was carried on is shown what it missed before anything
@@ -336,12 +348,14 @@ export async function runModel(
   store.setTurnDepth(rawInput.sessionKey, rawInput.inboundDepth ?? 0, rawInput.senderHandle);
   const startedAtMs = Date.now();
   let result: RunResult;
+  if (own) freshRuns.set(rawInput.sessionKey, {});
   try {
     result =
       backend === "codex"
         ? await runCodex(input, config, store)
         : await runClaude(input, config, store);
   } finally {
+    if (own) freshRuns.delete(rawInput.sessionKey);
     releaseScreen(config, rawInput.sessionKey);
   }
   if (own) return { ...result, backend };

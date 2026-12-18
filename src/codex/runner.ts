@@ -15,7 +15,7 @@ import {
   sessionMcpConfig,
   toolEnv,
 } from "../model/mcp-config.ts";
-import { personaFingerprint } from "../model/persona.ts";
+import { codexPersonaChanged, personaFingerprint } from "../model/persona.ts";
 import { type ModelEffort, type ModelProfile, modelProfileForSession } from "../model/profile.ts";
 import { trackTurnWorker } from "../model/turn-workers.ts";
 import { hostAccess, tierForSessionKey } from "../security/policy.ts";
@@ -360,14 +360,15 @@ export async function runCodex(
   const own = input.ownSession === true;
   const existing = own ? null : store.getSession(input.sessionKey);
   const currentFingerprint = personaFingerprint();
-  const personaChanged =
-    existing?.claudeSessionId != null &&
-    existing.systemPromptHash != null &&
-    existing.systemPromptHash !== currentFingerprint;
+  const personaChanged = codexPersonaChanged(
+    existing?.claudeSessionId,
+    existing?.systemPromptHash,
+    currentFingerprint,
+  );
   if (personaChanged) {
     log.info("codex", "persona edit detected → cold-spawn this turn", {
       session: input.sessionKey,
-      old_hash: existing.systemPromptHash?.slice(0, 8),
+      old_hash: existing?.systemPromptHash?.slice(0, 8),
       new_hash: currentFingerprint.slice(0, 8),
     });
     store.setClaudeSessionId(input.sessionKey, null);
@@ -429,6 +430,7 @@ export async function runCodex(
     input.sandboxPath,
     isGuest ? (input.guest?.tier ?? null) : null,
   );
+  if (own) env.EDMUND_FRESH_RUN = crypto.randomUUID();
   if (isGuest) scrubGuestSecrets(env);
   const timeoutMs = config.claude.timeout_seconds * 1000;
 

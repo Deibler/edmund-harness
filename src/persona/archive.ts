@@ -1,5 +1,14 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { archiveProvenance } from "../model/archive-lines.ts";
 import { GROUPS_DIR, PEOPLE_DIR, PERSONA_DIR } from "../model/persona.ts";
 import { easternDate } from "../util/clock.ts";
 import { log } from "../util/log.ts";
@@ -243,7 +252,11 @@ export function archivePersonFile(
   const bySectionMoved = new Map<string, string[]>();
   for (const sec of archivableSections) {
     const moved = [...movedLines].filter((i) => sectionOf[i] === sec).sort((a, b) => a - b);
-    if (moved.length > 0) bySectionMoved.set(sec, moved.map((i) => lines[i]!));
+    if (moved.length > 0)
+      bySectionMoved.set(
+        sec,
+        moved.map((i) => lines[i]!),
+      );
   }
   appendToArchive(livePath, raw, bySectionMoved, "archived");
 
@@ -309,7 +322,12 @@ export function archivedObservationsSince(
   since: string | null,
   maxBytes: number,
 ): string[] {
-  const dated = archivedBullets(livePath)
+  const path = archivePathFor(livePath);
+  if (!existsSync(path)) return [];
+  // Keep the lifetime count and append dedup independent of what still
+  // qualifies as positive evidence for a new principle.
+  const dated = [...archiveProvenance(readFileSync(path, "utf8"), true).kept]
+    .filter((line) => DATED_BULLET_RE.test(line))
     .map((line) => ({ line, date: line.match(DATED_BULLET_RE)![1]! }))
     .filter((b) => since === null || b.date >= since)
     .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
@@ -330,10 +348,13 @@ function appendToArchive(
   bySection: Map<string, string[]>,
   verb: string,
 ): number {
-  // Never the same line twice: a rewrite whose archive write landed but
-  // whose live write failed is retried, and would archive its drops again,
-  // inflating the observation count the consolidation trigger reads.
-  const already = new Set(archivedBullets(livePath));
+  // Retrying a partial write cannot add another copy. A retraction of
+  // something moved earlier must still be recorded under its new heading.
+  const path = archivePathFor(livePath);
+  const already =
+    verb === "superseded by a later conversation" && existsSync(path)
+      ? archiveProvenance(readFileSync(path, "utf8")).revoked
+      : new Set(archivedBullets(livePath));
   const fresh = new Map<string, string[]>();
   let count = 0;
   for (const [sec, bullets] of bySection) {
@@ -342,8 +363,7 @@ function appendToArchive(
     count += left.length;
   }
   if (fresh.size === 0) return 0;
-  const title =
-    liveBody.match(/^#\s+(.+?)\s*$/m)?.[1] ?? basename(livePath).replace(/\.md$/, "");
+  const title = liveBody.match(/^#\s+(.+?)\s*$/m)?.[1] ?? basename(livePath).replace(/\.md$/, "");
   const archivePath = archivePathFor(livePath);
   mkdirSync(dirname(archivePath), { recursive: true });
   const stamp = new Date().toISOString().slice(0, 10);
@@ -505,10 +525,7 @@ export function archiveGroupFile(
  * live file keeps the recent tail and a pointer, and the rest stays
  * searchable. Nothing is deleted.
  */
-export function archiveSelfFile(
-  liveName = "SOUL.md",
-  baseDir = PERSONA_DIR,
-): ArchiveResult | null {
+export function archiveSelfFile(liveName = "SOUL.md", baseDir = PERSONA_DIR): ArchiveResult | null {
   return archivePersonFile(liveName, baseDir, SELF_ARCHIVABLE_SECTIONS);
 }
 

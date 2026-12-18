@@ -23,6 +23,20 @@ const forwarded = new Set<string>(HARNESS_MCP_ENV_VARS);
 const OURS = /^(EDMUND_|INSTANT_SHARE_|ENABLE_TOOL_SEARCH$|CLAUDE_CODE_)/;
 
 describe("the environment Codex passes to a harness tool server", () => {
+  test("the Codex context limit only comes from the Codex setting", () => {
+    for (const tokens of [undefined, 196608]) {
+      const config = ConfigSchema.parse({
+        self: { handles: [] },
+        allowlist: {},
+        identity: {},
+        claude: { context_window_tokens: 1000000 },
+        codex: { context_window_tokens: tokens },
+      });
+      const env = toolEnv(config, "imessage:dm:+15550100000", "/tmp/none");
+      expect(env.EDMUND_CODEX_CONTEXT_WINDOW_TOKENS).toBe(tokens?.toString());
+      expect(forwarded.has("EDMUND_CODEX_CONTEXT_WINDOW_TOKENS")).toBe(true);
+    }
+  });
   test("carries everything the daemon sets for a turn's tools", () => {
     const config = ConfigSchema.parse({
       self: { handles: [] },

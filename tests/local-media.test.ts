@@ -184,7 +184,7 @@ describe("an untranscribable group voice note is not dropped", () => {
 
   test("turn.ts passes the failure count through", () => {
     const src = readFileSync(join(import.meta.dir, "..", "src/channels/turn.ts"), "utf8");
-    expect(src).toContain("mediaEnrichment.failed.length,");
+    expect(src).toMatch(/passesGroupRegate\([^;]*media\.failed\.length/);
     expect(src).toContain("sttBackend(config) !== null");
   });
 });

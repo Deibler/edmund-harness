@@ -68,6 +68,21 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 describe("beside a tool result", () => {
   let compactedAt = 0;
   let clock = 1_000;
+  test("an isolated job consumes only its own annotation, and a correction gets a new one", () => {
+    const b = beside();
+    const run = {};
+    expect(b.note(SESSION, "Read", {}, "harbour crane", run)?.note).toContain("fishing quest");
+    expect(b.note(SESSION, "Read", {}, "harbour crane", run)).toBeNull();
+    expect(b.forMessage(SESSION, "harbour crane")?.note).toContain("fishing quest");
+    expect(b.forMessage(SESSION, "harbour crane")).toBeNull();
+    settleInFile(path, {
+      status: "ruled-out",
+      about: "harbour crane",
+      note: "The permit was cancelled.",
+    });
+    expect(b.forMessage(SESSION, "harbour crane")?.note).toContain("permit was cancelled");
+  });
+
   const beside = () =>
     new SettledBeside({
       pathFor: (s) => (s === SESSION ? path : null),
@@ -374,15 +389,15 @@ describe("the receipt of a note", () => {
     expect(newest.shown).toBe(true);
     expect(newest.sectionTotal).toBe(300);
     expect(newest.sectionShown).toBeLessThan(300);
-    expect(inViewSentence(newest)).toContain(`shows ${newest.sectionShown} of this section's 300`);
-    expect(inViewSentence(newest)).toStartWith("It is in view for now");
+    expect(inViewSentence(newest)).toContain(`${newest.sectionShown} of 300 in its section`);
+    expect(inViewSentence(newest)).toStartWith("It fits the next prompt rebuild");
   });
 
   test("says so when the note is not in view", () => {
     const body = long(300);
     const oldest = lineInView(body, body.split("\n").find((l) => l.includes("learned 1 "))!, 8_000);
     expect(oldest.shown).toBe(false);
-    expect(inViewSentence(oldest)).toStartWith("It is NOT in view");
+    expect(inViewSentence(oldest)).toStartWith("It does not fit the next prompt rebuild");
   });
 
   test("a note about someone else is in their conversation's prompt, not this one", () => {
@@ -423,7 +438,7 @@ describe("the settle tool", () => {
     });
     expect(r.isError).toBe(false);
     expect(r.text).toStartWith("settled in their file: [ruled out] harbour crane.");
-    expect(r.text).toContain("in view from the next turn");
+    expect(r.text).toContain("fits the next prompt rebuild");
     const again = await call(SESSION, {
       status: "decided",
       about: "harbour crane",
@@ -559,7 +574,7 @@ describe("where it is wired", () => {
     expect(settledNamedIn({ settledNamed: thrower }, key, "the crane")).toBeUndefined();
     // And the turn hands the answer to its envelope.
     const turn = source("src/channels/turn.ts");
-    expect(turn).toMatch(/const settledNote = autoRecallFn\s*\?\s*settledNamedIn\(/);
+    expect(turn).toMatch(/const settledNote = eligible\s*\?\s*settledNamedIn\(/);
     expect(turn).toMatch(/\n\s+settledNote,\n/);
   });
 

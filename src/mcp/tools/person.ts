@@ -19,12 +19,12 @@ import {
 } from "../../persona/settled.ts";
 import { type PersonSection, appendPersonNote } from "../../persona/write-note.ts";
 import {
-  chatIdFromKey,
   isDmSession,
   isGrokSession,
   isGroupSession,
   isSubagentSession,
   normalizeHandle,
+  profileIdFromKey,
 } from "../../sessions/key.ts";
 import { LearnedNames, vetLearnedName } from "../../sessions/learned-names.ts";
 import type { ToolContext } from "../context.ts";
@@ -165,7 +165,7 @@ export function personTools(ctx: ToolContext): ToolDef[] {
       inputSchema: NoteInput,
       repair: repairPersonNote,
       handler: (args) => {
-        const handle = args.handle ?? deriveDmHandle(ctx);
+        const handle = targetHandle(ctx, args.handle);
         if (!handle) return errorResult("handle required in group sessions");
         const displayName = ctx.contacts.displayName(handle);
         const path = appendPersonNote({
@@ -237,7 +237,7 @@ export function personTools(ctx: ToolContext): ToolDef[] {
           const body = readOptional(groupFilePathFor(ctx));
           return textResult(body ?? "(no file yet for this group)");
         }
-        const handle = args.handle ?? deriveDmHandle(ctx);
+        const handle = targetHandle(ctx, args.handle);
         if (!handle) return errorResult("handle required in group sessions");
         const file = readPersonFile(handle);
         if (!file) return textResult(`(no file yet for ${handle})`);
@@ -258,7 +258,7 @@ export function personTools(ctx: ToolContext): ToolDef[] {
       ].join("\n"),
       inputSchema: WriteInput,
       handler: (args) => {
-        const handle = args.handle ?? deriveDmHandle(ctx);
+        const handle = targetHandle(ctx, args.handle);
         if (!handle) return errorResult("handle required in group sessions");
         const displayName = ctx.contacts.displayName(handle);
         const path = writePersonFile({ handle, displayName, body: args.body });
@@ -301,13 +301,14 @@ function settleTool(ctx: ToolContext): ToolDef<typeof SettleInput> {
         readFileSync(result.path, "utf8"),
         result.entry.line,
         subjectBudgetBytes(subject.kind === "group", ctx.config),
+        subject.kind === "group",
       );
       const replaced = result.replaced
         ? ` It replaces the entry of ${result.replaced.date} ([${SETTLED_STATUSES[result.replaced.status]}] ${result.replaced.note}).`
         : "";
       const seen = view.shown
-        ? "It is in view from the next turn, and is shown again wherever these words come up."
-        : `It is saved, but the settled list is past its room in the prompt (${view.sectionShown} of ${view.sectionTotal} shown): it will still be shown wherever these words come up.`;
+        ? "It fits the next prompt rebuild. The current prompt may still be frozen."
+        : `It is saved, but the settled list is past its room in the prompt (${view.sectionShown} of ${view.sectionTotal} shown): it can still be found by name.`;
       // A name the notes use week in, week out is a topic: say so, and let
       // the model decide whether it meant one thing.
       const { notes } = readForBackfill(result.path);
@@ -330,11 +331,11 @@ function settleTool(ctx: ToolContext): ToolDef<typeof SettleInput> {
 function settledSubjectFor(ctx: ToolContext): SettledSubject | null {
   const key = ctx.sessionKey;
   if (isSubagentSession(key)) return null;
-  const id = chatIdFromKey(key);
+  const id = profileIdFromKey(key);
   if (!id) return null;
   if (isGroupSession(key)) return { kind: "group", chatGuid: id, displayName: null };
   // Only a key whose chat id is a person's handle: any other kind of session
-  // comes back from chatIdFromKey whole, and is nobody's file.
+  // comes back from profileIdFromKey whole, and is nobody's file.
   if (!isDmSession(key) && !key.startsWith("sms:dm:") && !isGrokSession(key)) return null;
   return { kind: "person", handle: id, displayName: ctx.contacts.displayName(id) };
 }
@@ -345,14 +346,23 @@ function sameHandle(a: string, b: string | null): boolean {
 
 /** Where the session's group file is; a test's context may name another folder. */
 function groupFilePathFor(ctx: ToolContext): string {
-  const path = groupFilePath(chatIdFromKey(ctx.sessionKey));
   const dir = (ctx as { groupsDir?: string }).groupsDir;
-  return dir ? join(dir, basename(path)) : path;
+  return groupFilePath(profileIdFromKey(ctx.sessionKey), dir);
+}
+
+function targetHandle(ctx: ToolContext, handle?: string): string | null {
+  const own = deriveDmHandle(ctx);
+  if (!handle) return own;
+  const canonical = ctx.contacts.canon(handle);
+  // A phone number on the SMS line can be an alias of an email on
+  // iMessage. Explicitly naming this contact still targets this DM's file.
+  return own && ctx.contacts.canon(own) === canonical ? own : canonical;
 }
 
 function deriveDmHandle(ctx: ToolContext): string | null {
   if (isGroupSession(ctx.sessionKey)) return null;
-  return chatIdFromKey(ctx.sessionKey);
+  const id = profileIdFromKey(ctx.sessionKey);
+  return id === ctx.sessionKey ? null : id;
 }
 
 function textResult(text: string) {
