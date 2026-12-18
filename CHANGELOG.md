@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.1
+
+### Patch Changes
+
+- 7d47e19: Acknowledge longer tasks once, keep working notes private, track what was already sent during follow-ups, and help the operator find earlier project files.
+
 ## 2.0.0
 
 ### Major Changes
