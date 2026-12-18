@@ -62,6 +62,12 @@ function toolArguments(): Map<string, string[] | null> {
 
 const SIGNATURE = /`([a-z][a-z0-9_]+)\(([^`()]*)\)`/g;
 
+// A template literal escapes both backticks. Scan the example as the
+// model sees it, including the closing backtick after the arguments.
+function signaturesIn(source: string) {
+  return source.replaceAll("\\`", "`").matchAll(SIGNATURE);
+}
+
 /**
  * The argument names a written signature claims. A quoted value
  * (`read_skill("video")`) and `...` name nothing. `{a, b?}` is read as its
@@ -102,7 +108,7 @@ function promptFiles(): string[] {
 function writtenSignatures(args: Map<string, string[] | null>): Written[] {
   const found: Written[] = [];
   for (const path of promptFiles()) {
-    for (const m of readFileSync(path, "utf8").matchAll(SIGNATURE)) {
+    for (const m of signaturesIn(readFileSync(path, "utf8"))) {
       const shape = args.get(m[1]!);
       if (!shape) continue;
       found.push({
@@ -138,6 +144,12 @@ describe("a tool signature written for the model", () => {
     expect(byTool.has("generate_video")).toBe(true);
     expect(byTool.get("connect_mcp")).toBe("`connect_mcp(url, name?)`");
     expect(written.some((w) => w.file.startsWith("skills/"))).toBe(true);
+  });
+
+  test("also checks examples inside template literals", () => {
+    const [example] = signaturesIn("call \\`send_attachment(file_path, caption?)\\`");
+    expect(example?.[1]).toBe("send_attachment");
+    expect(namedArguments(example?.[2] ?? "")).toEqual(["file_path", "caption"]);
   });
 
   test("is read for its argument names, whatever the notation", () => {

@@ -27,6 +27,7 @@
  * that changes is one line, not two that disagree.
  */
 import { existsSync, readFileSync } from "node:fs";
+import { archiveProvenance } from "../model/archive-lines.ts";
 import { groupFilePath, personFilePath } from "../model/persona.ts";
 import { atomicWriteFileSync } from "../util/atomic-write.ts";
 import { easternDate } from "../util/clock.ts";
@@ -121,13 +122,14 @@ export function readSettled(body: string): SettledEntry[] {
  */
 export function readArchivedSettled(archiveBody: string): SettledEntry[] {
   const out: SettledEntry[] = [];
+  const { revoked } = archiveProvenance(archiveBody);
   let inside = false;
   for (const line of archiveBody.split("\n")) {
     if (/^##\s/.test(line)) {
       inside = /^##\s+Settled \(archived \d{4}-\d{2}-\d{2}\)\s*$/.test(line);
       continue;
     }
-    if (!inside) continue;
+    if (!inside || revoked.has(line.trim())) continue;
     const entry = parseSettledLine(line, true);
     if (entry) out.push(entry);
   }
@@ -206,12 +208,24 @@ export function parseSettledInputs(raw: unknown): { entries: SettledInput[]; dro
       dropped.push(problem);
       continue;
     }
-    entries.push({ status: status as SettledStatus, about, note });
+    const replaces = typeof o.replaces === "string" ? o.replaces.trim() : "";
+    entries.push({
+      status: status as SettledStatus,
+      about,
+      note,
+      ...(replaces ? { replaces } : {}),
+    });
   }
   return { entries, dropped };
 }
 
-export type SettledInput = { status: SettledStatus; about: string; note: string };
+export type SettledInput = {
+  status: SettledStatus;
+  about: string;
+  note: string;
+  /** Exact dated line explicitly corrected by a later exchange. */
+  replaces?: string;
+};
 
 /**
  * `settle`, on a file that exists. With `keepSameStatus`, an entry already
@@ -231,9 +245,16 @@ export function settleInFile(
   let body = readFileSync(path, "utf8");
   const key = aboutKey(input.about);
   const earlier = readSettled(body).filter((e) => aboutKey(e.about) === key);
+  // A maintainer may override its paraphrase guard only for the exact
+  // revision it read. A concurrent correction or removal wins.
+  if (input.replaces && !earlier.some((e) => e.line === input.replaces)) {
+    throw new Error("the settled entry to correct has changed");
+  }
   const same =
     earlier.find((e) => composeSettled(e.status, e.about, e.note) === text) ??
-    (opts.keepSameStatus ? earlier.find((e) => e.status === input.status) : undefined);
+    (opts.keepSameStatus && !input.replaces
+      ? earlier.find((e) => e.status === input.status)
+      : undefined);
   if (same) return { path, entry: same, replaced: null, written: false };
   if (earlier.length > 0) {
     const gone = new Set(earlier.map((e) => e.line));
@@ -297,12 +318,22 @@ const STOP = new Set(
 );
 
 /** Lowercase, with identifier separators opened up, so `prop_dead_crane01` reads as words. */
-function normalize(text: string): string {
-  return text
-    .toLowerCase()
-    .replace(/[_\-./\\]+/g, " ")
-    // `crane01` is a name and a number; `5th` and `3d` are one word.
-    .replace(/([a-z])(\d)/g, "$1 $2");
+function wordsOf(text: string): string[] {
+  return (
+    text
+      // A possessive does not name variant S. In "plan a trip" the
+      // lowercase article also cannot supply the identifier in Plan A.
+      .replace(/['’](?:s|t|d|ll|re|ve|m)\b/gi, "")
+      .replace(/\ba(?=\s+([a-zA-Z]+))/g, (a, next: string) =>
+        STOP.has(next.toLowerCase()) ? a : "an",
+      )
+      .toLowerCase()
+      .replace(/\b(?:number|no\.?)\s+(?=\d)/g, "")
+      .replace(/[_\-./\\]+/g, " ")
+      // `crane01` is a name and a number; `5th` and `3d` are one word.
+      .replace(/([a-z])(\d)/g, "$1 $2")
+      .match(/[a-z0-9]+/g) ?? []
+  );
 }
 
 function stem(word: string): string {
@@ -318,14 +349,33 @@ function stem(word: string): string {
  * character counts ("plan b", "phase 2"): dropping those made every numbered
  * thing one name.
  */
+const VARIANT_LABEL =
+  /^(?:plan|phase|option|version|variant|choice|route|room|part|step|stage|test|model|type|section|team|group|hall|gate|lot|lead|project)$/;
 export function keyTerms(about: string): string[] {
-  const words = normalize(about).match(/[a-z0-9]+/g) ?? [];
-  return [...new Set(words.filter((w) => !STOP.has(w)).map(stem))];
+  return nameTerms(about, false);
+}
+
+// Bind a number or letter to its label before deduplicating words.
+// "phase 2 stage 3" must stay distinct from "phase 3 stage 2", and
+// "phase 2 and phase 3" must require both phases.
+function nameTerms(about: string, bind: boolean): string[] {
+  const words = wordsOf(about);
+  const terms = new Set<string>();
+  for (const [i, word] of words.entries()) {
+    const pair = variant(words[i - 1], word);
+    if (pair && bind) terms.add(pair);
+    else if (pair || !STOP.has(word)) terms.add(stem(word));
+  }
+  return [...terms];
+}
+
+function variant(label: string | undefined, word: string): string | undefined {
+  return label && VARIANT_LABEL.test(label) && isIdentifier(word) ? `${label}:${word}` : undefined;
 }
 
 /** Two names are the same thing when their key terms are. */
 export function aboutKey(about: string): string {
-  return keyTerms(about).sort().join(" ");
+  return nameTerms(about, true).sort().join(" ");
 }
 
 /** How far apart, in words, the terms of a several-word name may sit. */
@@ -352,24 +402,37 @@ export function termsNeeded(terms: number): number {
  */
 export function matchSettled(entries: SettledEntry[], text: string): SettledEntry[] {
   if (entries.length === 0 || !text) return [];
-  const words = (normalize(text).match(/[a-z0-9]+/g) ?? []).map(stem);
+  const words = wordsOf(text);
   if (words.length === 0) return [];
   const positions = new Map<string, number[]>();
-  for (const [i, w] of words.entries()) {
-    const list = positions.get(w);
+  const add = (term: string, i: number) => {
+    const list = positions.get(term);
     if (list) list.push(i);
-    else positions.set(w, [i]);
+    else positions.set(term, [i]);
+  };
+  for (const [i, word] of words.entries()) {
+    add(stem(word), i);
+    const pair = variant(words[i - 1], word);
+    if (pair) add(pair, i);
   }
   const hits: SettledEntry[] = [];
   for (const entry of entries) {
-    const terms = keyTerms(entry.about);
+    const terms = nameTerms(entry.about, true);
     if (terms.length === 0) continue;
     const need = termsNeeded(terms.length);
     const found = terms.filter((t) => positions.has(t));
     if (found.length < need) continue;
-    if (need === 1 || closeTogether(found, positions, need, MATCH_WINDOW_WORDS)) hits.push(entry);
+    // Omission is for a descriptive word, never a version or variant.
+    const identifiers = terms.filter(isIdentifier);
+    if (identifiers.some((term) => !positions.has(term))) continue;
+    if (need === 1 || closeTogether(found, positions, need, MATCH_WINDOW_WORDS, identifiers.length))
+      hits.push(entry);
   }
   return hits.sort((a, b) => (a.date < b.date ? 1 : -1));
+}
+
+function isIdentifier(term: string): boolean {
+  return /[\d:]/.test(term) || term.length === 1 || term === "one" || term === "two";
 }
 
 /** Whether some stretch of `span` words holds `need` different terms. */
@@ -378,23 +441,32 @@ function closeTogether(
   positions: Map<string, number[]>,
   need: number,
   span: number,
+  requiredIds: number,
 ): boolean {
   const marks: [number, number][] = [];
-  for (const [t, term] of terms.entries()) for (const at of positions.get(term)!) marks.push([at, t]);
+  for (const [t, term] of terms.entries())
+    for (const at of positions.get(term)!) marks.push([at, t]);
   marks.sort((a, b) => a[0] - b[0]);
   const inWindow = new Array<number>(terms.length).fill(0);
   let distinct = 0;
+  let identifiers = 0;
   let from = 0;
   for (const [at, t] of marks) {
-    if (inWindow[t]! === 0) distinct += 1;
+    if (inWindow[t]! === 0) {
+      distinct += 1;
+      if (isIdentifier(terms[t]!)) identifiers++;
+    }
     inWindow[t]! += 1;
     while (at - marks[from]![0] > span) {
       const gone = marks[from]![1];
       inWindow[gone]! -= 1;
-      if (inWindow[gone] === 0) distinct -= 1;
+      if (inWindow[gone] === 0) {
+        distinct -= 1;
+        if (isIdentifier(terms[gone]!)) identifiers--;
+      }
       from += 1;
     }
-    if (distinct >= need) return true;
+    if (distinct >= need && identifiers === requiredIds) return true;
   }
   return false;
 }

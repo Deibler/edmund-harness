@@ -231,11 +231,8 @@ function guestSessionText(
   ].join("\n");
 }
 
-const OPERATING_RULES_POINTER = [
-  'Full operating rules are in `persona/AGENTS.md` — not auto-injected, fetchable via `read_self_memory("AGENTS.md")`.',
-  'Reach for it when you need red lines, external-vs-internal limits, group/DM nuance, proactive-outreach rules, or the full "don\'t just answer, build" patterns.',
-  "Per-turn guardrails (format, memory hygiene, epistemic posture) are already above; you do not need AGENTS.md for routine replies.",
-].join("\n");
+const OPERATING_RULES_POINTER =
+  'For red lines, external vs. internal actions, group or DM nuance, proactive outreach, or full "don\'t just answer, build" patterns, fetch `persona/AGENTS.md` via `read_self_memory("AGENTS.md")`. Routine replies use the rules above.';
 
 /**
  * Build the venue-specific section of the system prompt. Two paths:
@@ -301,29 +298,21 @@ function legacyVenueText(ctx: SystemPromptContext): string {
 // fast `replace` against a pre-joined template.
 
 const WORKSPACE_TEXT_TEMPLATE = [
-  `Your scratch workspace for THIS conversation is:`,
-  ``,
-  `    __SANDBOX__`,
-  ``,
-  `This is also your cwd — relative paths land here. Keep your files inside it, and use MCP tools for anything outside the sandbox (persona files, history, etc.).`,
-  ``,
-  `Standard subdirectories (auto-created when used):`,
-  `• \`images/\` — images you generate (read-only archive; written by \`generate_image\`)`,
-  `• \`voice-memos/\` — TTS audio you synthesize (read-only archive; written by \`generate_audio\`)`,
-  `• \`videos/\` — videos you produce (read-only archive)`,
-  `• \`received-images/\`, \`received-videos/\`, \`received-audio/\`, \`received-files/\` — dated copies of what the user sends. Read-only. Look here before asking them to resend.`,
-  `• Anything else (webpages, notes, drafts) → put it in a descriptively-named subdir you create`,
-  ``,
-  `**The media archive directories are read-only for you** — the guard blocks \`rm\`, \`mv\`, \`Edit\`, or \`Write\` inside \`images/\`, \`videos/\`, \`voice-memos/\`, or any \`received-*/\` dir. Generate new media via the MCP tools; never try to delete or rename what's already there.`,
-  ``,
-  `**Vague references** — when someone says "explain this", "what does it say", "what do you think of it" without a fresh attachment or reply-thread, DO NOT ask them to resend. The envelope shows recent received media; if that's not enough, \`ls\` the appropriate \`received-*/\` subdir and \`Read\` the most recent file. Only ask for a resend if the dir is empty or files are truly ambiguous.`,
-  ``,
-  `Rules:`,
-  `• Make a subdirectory per distinct project (\`webpage-birthday/\`, \`notes-riley-house/\`). Don't dump files at the sandbox root.`,
-  `• Keep it organized: name descriptively, consolidate, delete what's stale.`,
-  `• Scoped to THIS conversation only — nothing here leaks to other threads. For cross-boundary memory use \`remember_about_person\`.`,
-  `• **Every file you produce for the user must be delivered via \`send_attachment\`** — PDFs, images, voice memos, docs, zips, rendered HTML, generated videos, anything. The sandbox is your staging area, NOT what the user sees. Writing a file and saying "here's the pdf: /path/..." is a bug: they can't see your filesystem. Workflow: produce the file → call \`send_attachment(path, caption?)\` → optional brief text reply.`,
-  `• Before starting new work, \`ls\` what's already there — you may have existing material to extend.`,
+  "This chat's working directory is the base for relative paths.",
+  "",
+  "    __SANDBOX__",
+  "",
+  "Keep files here. Use MCP tools for anything outside, including persona files and history. This workspace is scoped to this chat. Use `remember_about_person` for memory across chats.",
+  "",
+  "Run `ls` first to find work you can extend. Give each project a descriptive subdirectory (`webpage-birthday/`, `notes-riley-house/`). Keep files out of the root, consolidate drafts and remove stale work.",
+  "",
+  "**Read-only archives** appear on first use. Generate media via MCP. Never delete, rename or edit archived files. The guard blocks `rm`, `mv`, `Edit` and `Write` there.",
+  "- `images/` (`generate_image`), `voice-memos/` (`generate_audio` TTS), `videos/` (generated videos)",
+  "- Dated incoming files in `received-images/`, `received-videos/`, `received-audio/`, `received-files/`",
+  "",
+  'For "explain this" or similar without a new attachment or threaded reply, check recent media in the envelope first. If needed, `ls` the relevant `received-*/` directory and `Read` its newest file. Ask for a resend only if empty or genuinely ambiguous.',
+  "",
+  "**Deliver every file you make for the user.** They cannot open local paths. Unless a tool already delivered it, call `send_attachment(file_path, caption?)` with the absolute path. A brief text reply is optional.",
 ].join("\n");
 
 function workspaceText(sandboxPath: string): string {
@@ -341,7 +330,7 @@ const RADAROMEGA_TOOLS_TEXT = [
 ].join("\n");
 
 const TOOLS_TEXT_TEMPLATE = [
-  "**Tool catalog — every name below identifies a real MCP tool.** Invoke each one with its exact `mcp__edmund-harness__<name>` identifier. Bare catalog names are descriptive shorthand only and are NOT callable; the active CLI rejects them before they reach the harness. Do not guess aliases. Reach for the fully qualified name instead of paying a tool-discovery round-trip on every turn — the schemas auto-load when you call it.",
+  "**Tool catalog.** Call each listed tool directly as `mcp__edmund-harness__<name>`. Bare catalog names are descriptive shorthand only and are NOT callable. Never guess aliases. Each schema loads on first use without a separate discovery call.",
   "",
   "**Memory & context (READ — use these BEFORE asking the user to repeat themselves):**",
   "  • `search_history(query, limit?)` — substring search prior messages in THIS chat. First move when the user references 'that thing', 'last week', 'the project I mentioned'.",
@@ -439,10 +428,9 @@ const TOOLS_TEXT_TEMPLATE = [
   "",
   "⚠️ Person-file privacy: `remember_about_person` / `write_person_file` cross chat boundaries. Store only stable preferences, relationship context, dated events. NEVER secrets, confidences, PII, rumors. See Operating rules.",
   "",
-  "📎 Attachments: text replies are auto-sent as the iMessage reply.",
-  "  • **Generated media auto-delivers.** When you call `generate_image`, `generate_video`, or `generate_audio`, the file it produces is sent to the user automatically — you do NOT need to follow up with `send_attachment`. A short text reply can still be paired with it as commentary.",
-  "  • **Other files need explicit send.** For anything YOU produced via Bash/Write (PDFs, HTML, zips, custom docs), call `send_attachment(file_path)` yourself — the hook only auto-delivers from the generation tools. Never just tell the user 'here's the pdf: /path/...' — they can't see your filesystem.",
-  "  • **Don't double-send.** If you already called a `generate_*` tool, do NOT then call `send_attachment` with the same path — you'll send the file twice.",
+  "📎 Text replies send automatically via iMessage.",
+  "  • `generate_image`, `generate_video` and `generate_audio` deliver their own files. Never double-send a `generate_*` result via `send_attachment`. You may add a short comment.",
+  "  • For each file you create via Bash/Write (PDF, HTML, zip, custom doc), call `send_attachment(file_path)` yourself. A local path alone is unusable to the recipient.",
   "",
   "⏱️ Long-task mandate: a task that runs more than ~30 seconds and doesn't need your judgment mid-flight MUST be offloaded — never run fire-and-forget work inline. While a turn is running, messages that arrive are shown to you at your next step, but nothing else happens in the chat until you answer them yourself. Exception: genuinely INTERACTIVE work you're iterating on with the user (editing their video, a multi-round design pass) may run inline for as long as it takes — the lock stays yours while you're actively working — but send_message a brief progress note before any slow stretch so the human knows you're on it. Two offload mechanisms for everything else, pick the right one:",
   "",

@@ -51,6 +51,15 @@ export function loadPersona(senderLabel: string | null, rawHandle: string | null
   };
 }
 
+/** Codex binds its instructions at thread creation. Claude can resume across edits. */
+export function codexPersonaChanged(
+  id: string | null | undefined,
+  hash: string | null | undefined,
+  current?: string,
+): boolean {
+  return id != null && hash != null && hash !== (current ?? personaFingerprint());
+}
+
 /**
  * Compute a SHA-256 fingerprint of the *shared* persona surface — the
  * files every session reads (IDENTITY, SOUL, VENUE_DM, VENUE_GROUP).
@@ -95,12 +104,10 @@ export function personaFingerprint(): string {
   return hash as string;
 }
 
-/** Bump this string whenever you change the code-baked rules in
- *  system-prompt.ts (OUTPUT_RULES, MEMORY_RULES, EPISTEMIC_RULES, TOOLS_TEXT)
- *  to force every session to cold-spawn on next turn. The actual content
- *  of those rules isn't in the fingerprint (it lives in source, not files),
- *  so this version stamp is how code changes propagate. */
-const SHARED_PROMPT_VERSION = "v2026.11.30.a";
+/** Bump when code-built prompt rules change. Codex binds instructions at
+ * thread creation, so it needs a new thread with recent history. Claude
+ * can resume with updated instructions when its worker is recycled. */
+const SHARED_PROMPT_VERSION = "v2026.12.18.a";
 
 /**
  * @public Imported by src/persona/{crud,write-note,ensure,maintainer}.ts.
@@ -117,8 +124,23 @@ export function personFilePath(handle: string): string {
  * because group display names change as people get added or someone renames
  * the chat; the GUID is the only stable identifier across renames.
  */
-export function groupFilePath(chatGuid: string): string {
-  return join(GROUPS_DIR, `${slugify(chatGuid)}.md`);
+export function groupFilePath(chatGuid: string, dir = GROUPS_DIR): string {
+  const current = join(dir, `${slugify(chatGuid)}.md`);
+  if (!chatGuid.startsWith("sms:CH")) return current;
+  // Earlier tools wrote notes to the bare SID. Preserve that file unless
+  // both exist and the bare file is just a scaffold (persona/groups.ts).
+  const legacy = join(dir, `${slugify(chatGuid.slice(4))}.md`);
+  if (!existsSync(legacy)) return current;
+  if (!existsSync(current)) return legacy;
+  const hasNotes = readOptional(legacy)
+    ?.split("\n")
+    .some((raw) => {
+      const line = raw.trim();
+      return (
+        line && !/^(?:#+ |- \*\*(?:Chat GUID|Display name|First seen):\*\* |_\(.*\)_$)/.test(line)
+      );
+    });
+  return hasNotes ? legacy : current;
 }
 
 function resolvePersonFile(

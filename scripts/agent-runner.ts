@@ -175,7 +175,7 @@ const codexArgs = (resumeSessionId?: string): string[] =>
   buildCodexExecArgs({
     model,
     effort,
-    contextWindowTokens: positiveInt(process.env.EDMUND_CONTEXT_WINDOW_TOKENS),
+    contextWindowTokens: positiveInt(process.env.EDMUND_CODEX_CONTEXT_WINDOW_TOKENS),
     systemPrompt,
     mcpConfig,
     guest: false,

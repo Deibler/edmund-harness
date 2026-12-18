@@ -21,7 +21,7 @@
  * happens anyway.
  */
 
-import type { InboundMessage } from "../imessage/types.ts";
+import type { InboundMessage, ReplyContext } from "../imessage/types.ts";
 import { envelopeStamp } from "../util/clock.ts";
 import { log, shortSession } from "../util/log.ts";
 
@@ -57,7 +57,13 @@ export function midTurnNote(
   msg: InboundMessage,
   senderLabel: string,
   isGroup: boolean,
+  parent?: ReplyContext | null,
 ): string | null {
+  if (
+    msg.replyToGuid &&
+    (parent?.msgGuid !== msg.replyToGuid || parent.attachments.length || !parent.text.trim())
+  )
+    return null;
   const transcripts = msg.attachments
     .map((a) => msg.attachmentTranscripts?.[a])
     .filter((t): t is string => typeof t === "string" && t.trim().length > 0);
@@ -68,6 +74,11 @@ export function midTurnNote(
   const lines = [
     "[SYSTEM — a new message arrived while you're working]",
     `${senderLabel} · ${envelopeStamp(new Date(msg.timestampMs))}:`,
+    ...(msg.replyToGuid && parent
+      ? [
+          `(reply to message id ${parent.msgGuid}, ${parent.fromMe ? "you" : parent.fromHandle}) ${JSON.stringify(parent.text.trim().slice(0, 600))}`,
+        ]
+      : []),
     ...(text ? [text] : []),
     ...transcripts.map((t) => `(voice note) ${t.trim()}`),
   ];
@@ -96,13 +107,19 @@ export function showToRunningTurn(
   sessionKey: string,
   msg: InboundMessage,
   deps: {
+    parent?: (guid: string) => ReplyContext | null;
     label: (handle: string) => string | null | undefined;
     inject: (sessionKey: string, text: string) => InjectResult;
   },
 ): string | null {
   try {
     const sender = deps.label(msg.fromHandle) ?? (msg.fromHandle || msg.chatIdentifier);
-    const note = midTurnNote(msg, sender, msg.isGroup);
+    const note = midTurnNote(
+      msg,
+      sender,
+      msg.isGroup,
+      msg.replyToGuid ? deps.parent?.(msg.replyToGuid) : null,
+    );
     if (!note) return null;
     const r = deps.inject(sessionKey, note);
     const said = !r.ok

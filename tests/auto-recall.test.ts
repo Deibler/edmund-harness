@@ -6,8 +6,9 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { autoRecall, recallLogSegment } from "../src/memory/auto-recall.ts";
+import { autoRecall, recallLogSegment, recallVisibilityRef } from "../src/memory/auto-recall.ts";
 import { HashEmbedProvider } from "../src/memory/embed-provider.ts";
+import { unshownProfileChunks } from "../src/memory/profile-recall.ts";
 import { type IndexRow, VectorStore, normalize } from "../src/memory/vector-store.ts";
 
 function tempStore() {
@@ -40,6 +41,133 @@ async function seed(
   }));
   store.upsert(rows);
 }
+
+for (const [chatGuid, other] of [
+  ["apple", "sms"],
+  ["sms", "apple"],
+] as const) {
+  test(`the ${chatGuid} history cutoff does not hide a recent ${other} message`, async () => {
+    const { store, cleanup } = tempStore();
+    const provider = new HashEmbedProvider("h", 64);
+    const text = "Which bakery is making the wedding cake?";
+    const ts = Date.now() - 100;
+    try {
+      await seed(
+        store,
+        provider,
+        [chatGuid, other, "unrelated"].map((g) => ({ chatGuid: g, text, ts, ref: `msg:${g}` })),
+      );
+      const r = await autoRecall(text, provider, store, {
+        chatGuid,
+        alsoChatGuids: [other],
+        limit: 1,
+        minScore: 0.1,
+        excludeRecentMs: 10000,
+      });
+      expect(r.recent.map((h) => h.ref)).toEqual([`msg:${other}`]);
+    } finally {
+      cleanup();
+    }
+  });
+}
+
+test("visible chunks do not take the last search slot and an outdated version cannot surface", async () => {
+  const { store, cleanup } = tempStore();
+  const provider = new HashEmbedProvider("h", 64);
+  const text = "Which bakery is making the wedding cake?";
+  const visible = "# Sam\n## Plans\n- The wedding is in May and the invitations will go out soon.";
+  const hidden = "- The bakery making the wedding cake is on Market Street.";
+  const profile = unshownProfileChunks("sam.md", `${visible}\n${hidden}`, false, visible);
+  const ref = "person:sam.md#0";
+  const source = profile.get(ref)!.source;
+  const vector = normalize((await provider.embed([text])).vectors[0]!);
+  const row = {
+    ref,
+    kind: "person-file" as const,
+    chatGuid: "chatA",
+    sender: "alice",
+    ts: Date.now(),
+    text: source,
+    vec: vector,
+    model: "hash",
+  };
+  const lookup = (excludeRefs?: Set<string>) =>
+    autoRecall(text, provider, store, {
+      excludeRefs,
+      chatGuid: "chatA",
+      limit: 1,
+      minScore: 0.1,
+      excludeRecentMs: 3600000,
+      profile,
+    });
+  try {
+    store.upsert([
+      ...Array.from({ length: 12 }, (_, i) => ({ ...row, ref: `person:sam.md#${i + 1}` })),
+      row,
+    ]);
+    const result = await lookup();
+    expect(result.recent.map((h) => h.ref)).toEqual([ref]);
+    expect(result.recentLines[0]).toContain(hidden);
+    expect(result.recentLines[0]).not.toContain("invitations");
+    const seen = new Set([recallVisibilityRef(ref, result.recent[0]!.text)]);
+    expect((await lookup(seen)).recent).toHaveLength(0);
+    expect(
+      (await lookup(new Set([recallVisibilityRef(ref, "an earlier revision")]))).recent,
+    ).toHaveLength(1);
+    store.upsert([{ ...row, text: "superseded" }]);
+    expect((await lookup()).recent).toEqual([]);
+    // The profile's exact source is known even for a non-reversible email slug.
+    store.upsert([{ ...row, chatGuid: null }]);
+    expect((await lookup()).recent.map((h) => h.ref)).toEqual([ref]);
+    store.upsert([{ ...row, chatGuid: "unrelated" }]);
+    expect((await lookup()).recent).toEqual([]);
+  } finally {
+    cleanup();
+  }
+});
+
+test("a bare SMS SID can only recover the verified live chunk of that same group", async () => {
+  const { store, cleanup } = tempStore();
+  const provider = new HashEmbedProvider("h", 64);
+  const query = "Where did we meet for the launch planning session?";
+  const visible = "# Launch\n## Plans";
+  const profile = unshownProfileChunks(
+    "ch12345.md",
+    `${visible}\n- We met on Market Street for the launch planning session.`,
+    true,
+    visible,
+  );
+  const ref = "group:ch12345.md#0";
+  const row: IndexRow = {
+    ref,
+    text: profile.get(ref)!.source,
+    kind: "person-file",
+    sender: null,
+    ts: Date.now(),
+    chatGuid: "CH12345",
+    vec: normalize((await provider.embed([query])).vectors[0]!),
+    model: "hash",
+  };
+  const lookup = async (chatGuid: string) =>
+    (
+      await autoRecall(query, provider, store, {
+        chatGuid,
+        limit: 3,
+        minScore: 0.1,
+        excludeRecentMs: 0,
+        profile,
+      })
+    ).recent.map((h) => h.ref);
+  try {
+    store.upsert([row, { ...row, kind: "message", ref: "msg:other" }]);
+    expect(await lookup("sms:CH12345")).toEqual([ref]);
+    expect(await lookup("sms:CH67890")).toEqual([]);
+    store.upsert([{ ...row, text: "a different revision" }]);
+    expect(await lookup("sms:CH12345")).toEqual([]);
+  } finally {
+    cleanup();
+  }
+});
 
 describe("a message that arrives while the index is still loading", () => {
   // 2026-11-26: the first message after a restart searched at once, which

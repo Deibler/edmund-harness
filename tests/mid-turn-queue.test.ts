@@ -4,10 +4,12 @@
  * answers it twice. A failed turn answered nothing, so its parked messages are
  * re-queued whatever was shown.
  */
+import { Database } from "bun:sqlite";
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { buildReplyContext } from "../src/channels/history.ts";
 import {
   type PendingEntry,
   drainPending,
@@ -15,6 +17,9 @@ import {
   splitSeenMidTurn,
   writePending,
 } from "../src/channels/session-queue.ts";
+import { inboundQueryText, wantsAutoRecall } from "../src/channels/turn.ts";
+import { midTurnNote } from "../src/claude/mid-turn.ts";
+import { lookupReplyContext } from "../src/imessage/reply-lookup.ts";
 import type { InboundMessage } from "../src/imessage/types.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "mid-turn-queue-"));
@@ -36,6 +41,61 @@ const msg = (rowId: number): InboundMessage => ({
   attachmentTranscripts: {},
   service: "iMessage",
   replyToGuid: null,
+});
+
+test("both reply paths resolve a parent only inside the current chat", () => {
+  const db = new Database(":memory:");
+  try {
+    db.exec(`
+      CREATE TABLE message (guid, text, attributedBody, date, is_from_me, handle_id);
+      CREATE TABLE handle (id);
+      CREATE TABLE attachment (filename);
+      CREATE TABLE message_attachment_join (message_id, attachment_id);
+      CREATE TABLE chat (guid);
+      CREATE TABLE chat_message_join (chat_id, message_id);
+      INSERT INTO message VALUES ('G1', 'Wednesday?', NULL, 0, 1, NULL);
+      INSERT INTO chat VALUES ('any;+;chat5550100');
+      INSERT INTO chat_message_join VALUES (1, 1);
+    `);
+    const deps = { chatDb: db, contacts: { label: () => null } };
+    const reply = { ...msg(2), replyToGuid: "G1" };
+    for (const chatGuid of [reply.chatGuid, "any;+;chat5550200"]) {
+      const parent = lookupReplyContext(db as never, "G1", chatGuid);
+      const full = buildReplyContext([{ ...reply, chatGuid }], dir, deps as never);
+      expect(parent?.text).toBe(chatGuid === reply.chatGuid ? "Wednesday?" : undefined);
+      expect(full.get("G1")?.context.text).toBe(parent?.text);
+    }
+  } finally {
+    db.close();
+  }
+});
+
+test("the running turn sees the exact parent or leaves the entire reply for the envelope", () => {
+  const reply = { ...msg(3), replyToGuid: "G1", text: "yes" };
+  const first = { ...msg(1), text: "Wednesday?" };
+  const second = { ...msg(2), text: "Thursday?" };
+  expect(midTurnNote(reply, "Sam", true, first)).toContain('G1, +15550100021) "Wednesday?"');
+  expect(midTurnNote({ ...reply, replyToGuid: "G2" }, "Sam", true, second)).toContain(
+    'G2, +15550100021) "Thursday?"',
+  );
+  expect(midTurnNote(reply, "Sam", true, second)).toBeNull();
+  expect(midTurnNote(reply, "Sam", true)).toBeNull();
+  expect(midTurnNote(reply, "Sam", true, { ...first, attachments: ["picture.jpg"] })).toBeNull();
+  expect(midTurnNote(reply, "Sam", true, { ...first, text: "x".repeat(700) })).not.toContain(
+    "x".repeat(601),
+  );
+});
+
+test("identical typed, Apple and newly transcribed questions seed the same lookups", () => {
+  const text = "Which venue did we choose?";
+  const voice = { ...msg(1), text: "", attachments: ["speech"] };
+  const apple = { ...voice, attachmentTranscripts: { speech: text } };
+  expect(inboundQueryText([{ ...msg(1), text }], new Map())).toBe(text);
+  expect(inboundQueryText([apple], new Map([["speech", "duplicate"]]))).toBe(text);
+  expect(inboundQueryText([voice], new Map([["speech", text]]))).toBe(text);
+  expect(inboundQueryText([{ ...apple, text: "Hello" }], new Map())).toBe(`Hello ${text}`);
+  expect(wantsAutoRecall({ iter: 0, guest: true, onCall: false })).toBe(false);
+  expect(wantsAutoRecall({ iter: 0, guest: false, onCall: true })).toBe(false);
 });
 
 describe("the parked queue", () => {
@@ -87,7 +147,9 @@ describe("the turn's wiring", () => {
   test("the daemon shows a message to the running turn and parks it with its uuid", () => {
     const main = src("src/main.ts");
     const active = main.slice(main.indexOf("if (activeSessions.has(key)) {"));
-    expect(active).toMatch(/const shown = bargeIn\s*\? null\s*: showToRunningTurn\(key, msg,/);
+    expect(active).toMatch(
+      /const shown =\s*bargeIn \|\| !config\.behavior\.coalesce_pending\s*\? null\s*: showToRunningTurn\(key, msg,/,
+    );
     expect(active).toMatch(
       /writePending\(key, msg, config\.paths\.data_dir, shown \?\? undefined\);/,
     );

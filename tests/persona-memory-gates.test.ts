@@ -506,6 +506,7 @@ describe("when an exchange counts as maintained", () => {
         calls.push("rewrite");
         return written;
       },
+      schedule: () => calls.push("schedule"),
       stamp: () => calls.push("stamp"),
     });
     return { settled, calls };
@@ -520,22 +521,23 @@ describe("when an exchange counts as maintained", () => {
   test("a rewrite that landed is stamped after it, never before", () => {
     const { settled, calls } = run({ fullRewrite: "body" }, false, "body");
     expect(settled).toEqual({ kind: "rewrote", written: "body" });
-    expect(calls).toEqual(["rewrite", "stamp"]);
+    expect(calls).toEqual(["rewrite", "schedule", "stamp"]);
   });
 
   test("a dry run is stamped and writes nothing; notes are stamped then appended", () => {
     expect(run({ fullRewrite: "body" }, true, "body").calls).toEqual(["stamp"]);
     const appending = run({ fullRewrite: null }, false, null);
     expect(appending.settled.kind).toBe("append");
-    expect(appending.calls).toEqual(["stamp"]);
+    expect(appending.calls).toEqual(["schedule", "stamp"]);
   });
 
   test("both maintainer paths stamp only through it", () => {
     const src = readFileSync(join(import.meta.dir, "..", "src/persona/maintainer.ts"), "utf8");
     expect(src.match(/setLastMaintainedAtMs/g)?.length).toBe(2);
     expect(
-      src.match(/stamp: \(\) => deps\.state\.setLastMaintainedAtMs\(sessionKey, Date\.now\(\)\)/g)
-        ?.length,
+      src.match(
+        /stamp: \(\) => deps\.state\.setLastMaintainedAtMs\(sessionKey, args\.reviewedThroughMs\)/g,
+      )?.length,
     ).toBe(2);
     expect(src.match(/const settled = settleMaintenance\(parsed, cfg\.dry_run, \{/g)?.length).toBe(
       2,

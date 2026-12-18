@@ -504,7 +504,8 @@ describe("a turn asks, and names what it is told", () => {
     expect(awaited).toBeGreaterThan(turn.indexOf("const recallResult = await autoRecallPromise;"));
     expect(envelope).toBeGreaterThan(awaited);
     // Under the conditions recall runs under: the first pass of a turn, not a guest, not a call.
-    expect(turn.slice(asked, asked + 200)).toContain("wantsAutoRecall(");
+    expect(turn).toMatch(/const eligible = wantsAutoRecall\(/);
+    expect(turn.slice(asked, asked + 200)).toContain("&& eligible");
     const main = readFileSync(join(import.meta.dir, "..", "src", "main.ts"), "utf8");
     expect(main).toContain("suggestSkills: makeSkillSuggester({");
   });

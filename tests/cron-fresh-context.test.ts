@@ -69,7 +69,7 @@ function chatDbWith(sent: Array<{ text: string; atMs: number }>): ChatDb {
 
 async function fire(
   context: JobContext,
-  opts: { reply?: string; sends?: string[]; cutOff?: boolean; error?: string } = {},
+  opts: { sms?: string; reply?: string; sends?: string[]; cutOff?: boolean; error?: string } = {},
 ) {
   const config = ConfigSchema.parse({
     self: { handles: [] },
@@ -77,8 +77,15 @@ async function fire(
     identity: {},
     paths: { data_dir: dataDir },
   });
+  const key = opts.sms ?? KEY;
+  if (opts.sms && !state.getSession(key))
+    state.upsertSession({
+      ...state.getSession(KEY)!,
+      sessionKey: key,
+      chatGuid: `sms:${key.split(":").pop()}`,
+    });
   const job = crons.create({
-    sessionKey: KEY,
+    sessionKey: key,
     systemEvent: context === "fresh" ? "Morning weather due" : "Reminder: call the dentist",
     schedule: { kind: "once", atMs: Date.now() - 1_000 },
     context,
@@ -107,7 +114,19 @@ async function fire(
     crons,
     unused,
     () => ({ participants: [], lines: ["Sam · Fri 9:01 AM: are we still on for today?"] }),
-    { run, chatDb: chatDbWith(sent), cutOff: opts.cutOff },
+    {
+      run,
+      chatDb: chatDbWith(opts.sms ? [] : sent),
+      cutOff: opts.cutOff,
+      smsHistory: (id) => {
+        if (id !== key.split(":").pop()) return [];
+        return [
+          { text: "earlier send", timestampMs: 0, fromMe: true },
+          { text: "question", timestampMs: Date.now(), fromMe: false },
+          ...sent.map((s) => ({ text: s.text, timestampMs: s.atMs, fromMe: true })),
+        ] as import("../src/imessage/history.ts").HistoryLine[];
+      },
+    },
   );
   return { job, input: seen[0]! };
 }
@@ -153,6 +172,19 @@ describe("a fresh job's run", () => {
 });
 
 describe("what a fresh job sent reaches the conversation", () => {
+  for (const sms of ["sms:dm:+15550100001", "sms:group:CH12345"]) {
+    test(`a fresh send on ${sms} reaches only the next ordinary turn`, async () => {
+      await fire("fresh", { sms, sends: ["The forecast is sunny."] });
+      const { input } = await fire("conversation", { sms });
+      expect(input.envelope).toContain("The forecast is sunny.");
+      expect(input.envelope).not.toContain("earlier send");
+      expect(input.envelope).not.toContain("question");
+      expect((await fire("conversation", { sms })).input.envelope).not.toContain(
+        "The forecast is sunny.",
+      );
+    });
+  }
+
   test("at its next turn, once, from what chat.db shows was sent", async () => {
     await fire("fresh", { sends: ["Sunny, 54 and clear today."] });
     const { input } = await fire("conversation");

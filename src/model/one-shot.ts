@@ -130,7 +130,7 @@ function runCodexOneShot(opts: ModelOneShotInput, model: string): Promise<OneSho
       args = buildCodexExecArgs({
         model,
         effort: plan.effort,
-        contextWindowTokens: positiveInt(process.env.EDMUND_CONTEXT_WINDOW_TOKENS),
+        contextWindowTokens: positiveInt(process.env.EDMUND_CODEX_CONTEXT_WINDOW_TOKENS),
         systemPrompt: plan.systemPrompt,
         mcpConfig: plan.mcpConfig,
         guest: plan.guest,

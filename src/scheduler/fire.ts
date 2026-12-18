@@ -33,7 +33,7 @@ import { ensureSandbox } from "../persona/sandbox.ts";
 import { parseInboundDepth } from "../relay/relay.ts";
 import { voiceBindingFor } from "../sessions/call-binding.ts";
 import type { EchoCache } from "../sessions/echo-cache.ts";
-import { chatIdFromKey, isGroupSession } from "../sessions/key.ts";
+import { chatIdFromKey, isGroupSession, isSmsSession } from "../sessions/key.ts";
 import type { SessionLocks } from "../sessions/locks.ts";
 import type { StateStore } from "../sessions/store.ts";
 import { skillIndexFor } from "../skills/index-text.ts";
@@ -120,6 +120,7 @@ export async function fireJob(
     showToRunningTurn?: (sessionKey: string, text: string) => Promise<boolean>;
     /** chat.db, so a recurring job can see how its last sends landed. */
     chatDb?: ChatDb;
+    smsHistory?: SmsHistory;
     /** This fire's turn had begun before a restart cut it off (scheduler/replay.ts). */
     cutOff?: boolean;
     /** True once the daemon has begun to stop. */
@@ -283,7 +284,7 @@ export async function fireJob(
     } finally {
       endTurn(job.sessionKey, job.id);
       if (job.context === "fresh")
-        noteFreshFire(job, crons, session.chatGuid, firedMs, opts.chatDb);
+        noteFreshFire(job, crons, session.chatGuid, firedMs, opts.chatDb, opts.smsHistory);
     }
   });
 }
@@ -302,21 +303,31 @@ export function agentNotStartedNote(engine: string, why: string): string {
   return `(This was set to run as a ${engine} agent, which could not start: ${why}. Do it yourself now, or tell the person it could not run.)`;
 }
 
-/**
- * What a fresh fire sent, read back from chat.db (the system of record, not
- * what the run reported), kept for the conversation's next turn.
- */
+type SmsHistory = (
+  conversation: string,
+  limit: number,
+) => import("../imessage/history.ts").HistoryLine[];
+
+/** What a fresh fire actually sent, read back from the relevant transport. */
 function noteFreshFire(
   job: CronJob,
   crons: CronStore,
   chatGuid: string,
   startedMs: number,
   chatDb: ChatDb | undefined,
+  smsHistory?: SmsHistory,
 ): void {
   const endedMs = Date.now();
   let sends: string[] = [];
   try {
-    if (chatDb) {
+    if (isSmsSession(job.sessionKey)) {
+      sends = (smsHistory?.(chatIdFromKey(job.sessionKey), 100) ?? [])
+        .filter(
+          (line) => line.fromMe && line.timestampMs >= startedMs && line.timestampMs <= endedMs,
+        )
+        .map((line) => line.text.trim())
+        .filter(Boolean);
+    } else if (chatDb) {
       sends = fireReceptions(chatDb, chatGuid, [{ startedMs, endedMs }], endedMs)[0]?.sends ?? [];
     }
     const kept = crons.noteFreshFire(job.sessionKey, {

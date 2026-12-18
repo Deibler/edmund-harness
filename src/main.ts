@@ -82,15 +82,18 @@ import {
 } from "./imessage/bridge/index.ts";
 import { ChatDb } from "./imessage/db.ts";
 import { dmChatGuid, getGroupParticipants } from "./imessage/participants.ts";
+import { lookupReplyContext } from "./imessage/reply-lookup.ts";
 import { configureSendVerification } from "./imessage/send.ts";
 import type { InboundMessage } from "./imessage/types.ts";
 import { startWatcher } from "./imessage/watcher.ts";
 import * as intSettings from "./integrations/settings.ts";
 import { backendForModel } from "./model/backend.ts";
 import { cliModelRoles } from "./model/roles.ts";
+import { activeFreshRun } from "./model/runner.ts";
 import { subjectPathForSession } from "./persona/after-compaction.ts";
 import { sweepAllArchives } from "./persona/archive.ts";
 import { PersonMaintainer } from "./persona/maintainer-observer.ts";
+import type { MaintenanceDeps } from "./persona/maintainer.ts";
 import { reapSandboxCaches } from "./persona/sandbox-reaper.ts";
 import { SettledBeside } from "./persona/settled-beside.ts";
 import { fireJob } from "./scheduler/fire.ts";
@@ -226,10 +229,10 @@ async function main() {
   } else {
     Reflect.deleteProperty(process.env, "EDMUND_BACKGROUND_EFFORT");
   }
-  if (config.claude.context_window_tokens) {
-    process.env.EDMUND_CONTEXT_WINDOW_TOKENS = String(config.claude.context_window_tokens);
+  if (config.codex?.context_window_tokens) {
+    process.env.EDMUND_CODEX_CONTEXT_WINDOW_TOKENS = String(config.codex?.context_window_tokens);
   } else {
-    process.env.EDMUND_CONTEXT_WINDOW_TOKENS = undefined;
+    Reflect.deleteProperty(process.env, "EDMUND_CODEX_CONTEXT_WINDOW_TOKENS");
   }
   const chatDb = new ChatDb(config.paths.chat_db);
   // Own the bridge into Messages, and serve it to the rest of the harness.
@@ -358,7 +361,15 @@ async function main() {
   );
   outcomeSweep.unref?.();
   const echoes = new EchoCache();
-  const personMaintainer = new PersonMaintainer({ config, state, chatDb, contacts, crons });
+  const maintenanceDeps: MaintenanceDeps = {
+    config,
+    state,
+    chatDb,
+    contacts,
+    crons,
+    isExcludedSession: isGuestExcludedSession,
+  };
+  const personMaintainer = new PersonMaintainer(maintenanceDeps);
   // Pages built unasked for an interest someone keeps coming back to
   // (src/ideation/). Reply-triggered like the maintainer; built only when
   // [ideation] is on, so a deployment without it creates nothing.
@@ -570,7 +581,13 @@ async function main() {
     logsDir: resolve(config.paths.logs_dir),
     // What this conversation has settled, beside the result that names it.
     annotate: (sessionKey, call, response) => {
-      const shown = settledBeside.note(sessionKey, call.tool, call.input, response);
+      const shown = settledBeside.note(
+        sessionKey,
+        call.tool,
+        call.input,
+        response,
+        activeFreshRun(sessionKey),
+      );
       if (!shown) return null;
       log.info("settled", "settled shown", {
         session: sessionKey,
@@ -893,6 +910,7 @@ async function main() {
       smsFirstInboundAfter = (id, sinceMs) => smsChannel.store.firstInboundAfter(id, sinceMs);
       deps.sms = smsChannel.depsProviders;
       ghostDeps.sms = smsChannel.depsProviders;
+      maintenanceDeps.sms = smsChannel.depsProviders;
       // Public origin resolution: an explicit public_base_url (a stable named
       // tunnel, someday) wins; otherwise the quick-tunnel URL file written by
       // run-sms-tunnel.sh is read PER REQUEST, because that hostname rotates
@@ -988,7 +1006,12 @@ async function main() {
         crons,
         ghostPrefs,
         (key, guid, sinceMs) => wakeThread(key, guid, deps, sinceMs),
-        { chatDb, cutOff: context.cutOff, stopping: () => shuttingDown },
+        {
+          chatDb,
+          smsHistory: deps.sms?.history,
+          cutOff: context.cutOff,
+          stopping: () => shuttingDown,
+        },
       ),
   });
   // Before anything new can fire: whatever is still on record as in flight
@@ -1339,12 +1362,16 @@ async function main() {
       // answer it now instead of when the turn ends (mid-turn.ts). Parked as
       // well: the turn's end drops it if the model saw it, and answers it if
       // not or if the turn failed.
-      const shown = bargeIn
-        ? null
-        : showToRunningTurn(key, msg, {
-            label: (handle) => contacts.label(handle),
-            inject: injectIntoRunningTurn,
-          });
+      // With coalescing off the next turn owns this message unconditionally.
+      // Injecting it as well would ask for two answers.
+      const shown =
+        bargeIn || !config.behavior.coalesce_pending
+          ? null
+          : showToRunningTurn(key, msg, {
+              label: (handle) => contacts.label(handle),
+              parent: (guid) => lookupReplyContext(chatDb, guid, msg.chatGuid),
+              inject: injectIntoRunningTurn,
+            });
       writePending(key, msg, config.paths.data_dir, shown ?? undefined);
       // Barge-in: a clear cancel/redirect aborts the in-flight turn NOW
       // instead of letting doomed work finish (or a slow tool chain run

@@ -107,6 +107,7 @@ export type Deps = {
     senderHandle?: string | null,
     sessionKey?: SessionKey,
     shownSinceMs?: number,
+    coldStart?: boolean,
   ) => Promise<AutoRecallResult>;
   /**
    * What this conversation has settled that an incoming message names, as

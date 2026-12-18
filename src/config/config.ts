@@ -152,8 +152,7 @@ export const ConfigSchema = z.object({
        * if iMessage latency matters more than depth for your deployment.
        */
       effort: z.enum(["low", "medium", "high", "xhigh", "max"]).default("high"),
-      /** Explicit provider context window. Codex receives this as
-       *  `model_context_window`; omit to trust the CLI's model metadata. */
+      /** Legacy Claude setting. Codex uses its own context_window_tokens. */
       context_window_tokens: z.number().int().positive().optional(),
       /**
        * Claude Code plugin directories (each holding `.claude-plugin/

@@ -16,6 +16,7 @@ import { spokenLines, threadGapReader } from "../src/boot/thread-gap.ts";
 import type { CallRecord, Utterance } from "../src/calls/types.ts";
 import type { RunInput } from "../src/claude/runner.ts";
 import type { Config } from "../src/config/config.ts";
+import { personaFingerprint } from "../src/model/persona.ts";
 import {
   enterModelThread,
   settleWhatThreadMissed,
@@ -251,7 +252,7 @@ describe("a conversation's row through a call on the other CLI", () => {
     state.switchModelThread(KEY, {
       sessionId: "codex-main",
       backend: "codex",
-      promptHash: "hash-codex",
+      promptHash: personaFingerprint(),
       modelThreads: null,
     });
     gapAsks.length = 0;
@@ -264,6 +265,19 @@ describe("a conversation's row through a call on the other CLI", () => {
   afterAll(() => {
     state.close();
     rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  test("a persona change requires history for active and parked Codex threads only", async () => {
+    const codex = config("gpt-test-9");
+    expect(startsCold(KEY, codex, state)).toBe(false);
+    state.setSystemPromptHash(KEY, "previous-persona");
+    expect(startsCold(KEY, codex, state)).toBe(true);
+    expect((await enterModelThread(KEY, codex, state)).cold).toBe(true);
+    await enterModelThread(KEY, config("claude-test-1"), state);
+    state.setModelSession(KEY, "claude-call", "claude");
+    state.setSystemPromptHash(KEY, "previous-persona");
+    expect(startsCold(KEY, config("claude-test-1"), state)).toBe(false);
+    expect(startsCold(KEY, codex, state)).toBe(true);
   });
 
   test("the main thread is set aside for the call and carried on after it, shown the call", async () => {
@@ -292,7 +306,7 @@ describe("a conversation's row through a call on the other CLI", () => {
     expect(session).toMatchObject({
       claudeSessionId: "codex-main",
       sessionBackend: "codex",
-      systemPromptHash: "hash-codex",
+      systemPromptHash: personaFingerprint(),
     });
     const behind = readModelThreads(session.modelThreads).behindSinceMs!;
     expect(behind).toBeGreaterThan(0);

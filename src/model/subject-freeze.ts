@@ -25,6 +25,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { archiveProvenance } from "./archive-lines.ts";
 import { renderSubject } from "./subject.ts";
 
 export const FREEZE_IDLE_MS = 55 * 60_000;
@@ -41,8 +42,10 @@ type Snapshot = {
   fileLines: string[];
   takenAtMs: number;
   lastTurnMs: number;
-  /** Hashes of lines added since and already shown in an envelope. */
+  /** Additions already processed, including the overflow counted in the footer. */
   shown: string[];
+  /** Only the additions that actually fit in an envelope. */
+  enveloped?: string[];
 };
 
 export type SubjectForTurn = {
@@ -50,10 +53,12 @@ export type SubjectForTurn = {
   hash: string;
   mode: "frozen" | "rendered";
   /** Why it was rendered; null when frozen. */
-  reason: "first" | "removed" | "idle" | "age" | "persona" | "budget" | null;
+  reason: "first" | "populated" | "removed" | "idle" | "age" | "persona" | "budget" | null;
   ageMin: number;
   /** For the top of the turn's envelope, or null. */
   notesBlock: string | null;
+  /** For recall previews, what an earlier envelope still contributes. */
+  previousNotes?: string[];
 };
 
 export function subjectForTurn(opts: {
@@ -69,6 +74,9 @@ export function subjectForTurn(opts: {
   /** The shared persona (SOUL, IDENTITY, …) changed since this conversation last ran. */
   personaChanged: boolean;
   now?: number;
+  /** Recall can check coverage without consuming a turn or its one-time notes. */
+  preview?: boolean;
+  resumedSinceMs?: number;
 }): SubjectForTurn {
   const now = opts.now ?? Date.now();
   const snap = readSnapshot(opts.snapshotPath);
@@ -77,6 +85,7 @@ export function subjectForTurn(opts: {
 
   let reason: SubjectForTurn["reason"] = null;
   if (!snap) reason = "first";
+  else if (!snap.text && opts.liveBody) reason = "populated";
   else if (snap.budget !== opts.budgetBytes) reason = "budget";
   else if (removedSince(snap.text, liveSet, opts.livePath)) reason = "removed";
   else if (!opts.warm && now - snap.lastTurnMs >= FREEZE_IDLE_MS) reason = "idle";
@@ -95,19 +104,36 @@ export function subjectForTurn(opts: {
       lastTurnMs: now,
       shown: [],
     };
-    writeSnapshot(opts.snapshotPath, next);
+    if (!opts.preview) writeSnapshot(opts.snapshotPath, next);
     return { text, hash: next.hash, mode: "rendered", reason, ageMin: 0, notesBlock: null };
   }
 
   const known = new Set([...snap.fileLines, ...snap.shown]);
   const added = live.filter((l) => !known.has(hashOf(l.text)));
   const notesBlock = added.length > 0 ? notesBlockFor(added, opts.readHint) : null;
-  writeSnapshot(opts.snapshotPath, {
-    ...snap,
-    lastTurnMs: now,
-    shown: [...snap.shown, ...new Set(added.map((l) => hashOf(l.text)))],
-  });
+  // A removed addition can be reinstated later. Do not treat its old
+  // envelope as evidence that the current decision has already been seen.
+  const liveHashes = new Set(live.map((line) => hashOf(line.text)));
+  const prior = new Set(snap.enveloped?.filter((hash) => liveHashes.has(hash)));
+  const previousNotes =
+    opts.preview && opts.resumedSinceMs !== undefined && opts.resumedSinceMs <= snap.takenAtMs
+      ? live.filter((l) => prior.has(hashOf(l.text))).map((l) => l.text)
+      : undefined;
+  if (!opts.preview) {
+    const included = new Set(notesBlock?.split("\n"));
+    for (const line of added) if (included.has(line.text)) prior.add(hashOf(line.text));
+    writeSnapshot(opts.snapshotPath, {
+      ...snap,
+      lastTurnMs: now,
+      shown: [
+        ...snap.shown.filter((hash) => liveHashes.has(hash)),
+        ...new Set(added.map((l) => hashOf(l.text))),
+      ],
+      enveloped: [...prior],
+    });
+  }
   return {
+    ...(previousNotes ? { previousNotes } : {}),
     text: snap.text,
     hash: snap.hash,
     mode: "frozen",
@@ -195,12 +221,7 @@ function archiveLines(livePath: string): Set<string> {
   const path = archivePathOf(livePath);
   if (!existsSync(path)) return new Set();
   try {
-    return new Set(
-      readFileSync(path, "utf8")
-        .split("\n")
-        .map((l) => l.trim())
-        .filter(Boolean),
-    );
+    return archiveProvenance(readFileSync(path, "utf8")).kept;
   } catch {
     return new Set();
   }

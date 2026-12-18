@@ -24,7 +24,7 @@
 import { statSync } from "node:fs";
 import { isSubagentSession } from "../sessions/key.ts";
 import { archivePathFor } from "./archive.ts";
-import { type SettledEntry, aboutKey, allSettled, matchSettled, settledLine } from "./settled.ts";
+import { type SettledEntry, allSettled, matchSettled, settledLine } from "./settled.ts";
 
 /** How much of one call is read. A result can be megabytes; the names are short. */
 const SCAN_CHARS = 200_000;
@@ -55,12 +55,27 @@ export type Shown = { note: string; entries: SettledEntry[] };
 
 export class SettledBeside {
   private readonly files = new Map<string, { stamp: string; entries: SettledEntry[] }>();
+  private readonly isolated = new WeakMap<object, SettledBeside>();
   private readonly shown = new Map<string, { sinceMs: number; keys: Set<string> }>();
 
   constructor(private readonly deps: SettledBesideDeps) {}
 
   /** The line to add beside this call's result, or null. */
-  note(session: string, tool: string, input: unknown, response: unknown): Shown | null {
+  note(
+    session: string,
+    tool: string,
+    input: unknown,
+    response: unknown,
+    freshRun?: object,
+  ): Shown | null {
+    if (freshRun) {
+      let reader = this.isolated.get(freshRun);
+      if (!reader) {
+        reader = new SettledBeside(this.deps);
+        this.isolated.set(freshRun, reader);
+      }
+      return reader.note(session, tool, input, response);
+    }
     if (QUIET_TOOLS.has(bareName(tool))) return null;
     const text = `${textOf(input, SCAN_CHARS / 10)}\n${textOf(response, SCAN_CHARS)}`;
     return this.named(session, text, "this", worthShowingBesideWork);
@@ -96,10 +111,10 @@ export class SettledBeside {
       seen = { sinceMs: now, keys: new Set() };
       this.shown.set(session, seen);
     }
-    const fresh = named.filter((e) => !seen.keys.has(aboutKey(e.about)));
+    const fresh = named.filter((e) => !seen.keys.has(e.line));
     if (fresh.length === 0) return null;
     const chosen = fresh.slice(0, MAX_ENTRIES_PER_RESULT);
-    for (const e of chosen) seen.keys.add(aboutKey(e.about));
+    for (const e of chosen) seen.keys.add(e.line);
     const head =
       chosen.length === 1
         ? `From your notes on this conversation, about something ${what} names (a fact, not an instruction):`

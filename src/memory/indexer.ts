@@ -29,7 +29,7 @@ import {
   walkSandboxes,
   walkSandboxesInChild,
 } from "./artifact-walk.ts";
-import { type DocChunk, chunkMarkdownDoc, chunkPlainText } from "./chunker.ts";
+import { type DocChunk, chunkMarkdownDoc, chunkPlainText, docTitle } from "./chunker.ts";
 import type { EmbedProvider } from "./embed-provider.ts";
 import { type AttachmentInfo, buildEnrichedText } from "./enrich.ts";
 import { type IndexRow, type VectorStore, normalize } from "./vector-store.ts";
@@ -37,12 +37,6 @@ import { type IndexRow, type VectorStore, normalize } from "./vector-store.ts";
 /** Bound on chunks indexed per sandbox file (~17KB of text) — coverage
  *  for long notes without letting a giant log monopolize the index. */
 const MAX_ARTIFACT_CHUNKS = 12;
-
-/** First `# H1` line of a markdown doc, else the filename sans .md. */
-function docTitle(body: string, fallback: string): string {
-  const m = body.match(/^#\s+(.+?)\s*$/m);
-  return m ? m[1]! : fallback.replace(/^archive\//, "").replace(/\.md$/, "");
-}
 
 /** persona/people file names are bare handles ("15550100002.md"). Numeric
  *  names map back to +<digits> (the DM handle & guid); anything else

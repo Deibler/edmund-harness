@@ -58,6 +58,8 @@ export function skillAnnotator(
       if (!deps.canRead || !skills?.length) return result;
       const visible = new Map(visibleSkills(deps).map((s) => [s.name, s]));
       const read = standingReader(deps);
+      const freshRun = process.env.EDMUND_FRESH_RUN;
+      const visibility = freshRun ? `${deps.sessionKey}#fresh:${freshRun}` : deps.sessionKey;
       const lines: string[] = [];
       for (const name of skills) {
         const skill = visible.get(name);
@@ -68,8 +70,8 @@ export function skillAnnotator(
         // cannot be remembered would be given on every call.
         const give =
           note !== null &&
-          !wasTold(deps.dataDir, deps.sessionKey, name, at.v, at.restartMs) &&
-          recordTold(deps.dataDir, deps.sessionKey, name, at.v, deps.now?.() ?? Date.now());
+          !wasTold(deps.dataDir, visibility, name, at.v, at.restartMs) &&
+          recordTold(deps.dataDir, visibility, name, at.v, deps.now?.() ?? Date.now());
         log.info("tool", "skill standing", {
           tool: toolName,
           skill: name,

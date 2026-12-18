@@ -1,13 +1,19 @@
 import { basename } from "node:path";
-import { groupFilePath, personFilePath } from "../model/persona.ts";
 import type { Config } from "../config/config.ts";
 import type { CronStore } from "../cron/store.ts";
 import type { ChatDb } from "../imessage/db.ts";
 import { getRecentMessages } from "../imessage/history.ts";
 import { getChatDisplayName } from "../imessage/participants.ts";
 import { runModelOneShot } from "../model/one-shot.ts";
+import { groupFilePath, personFilePath } from "../model/persona.ts";
 import type { ContactBook } from "../sessions/contacts.ts";
-import { type SessionKey, chatIdFromKey, isGroupSession } from "../sessions/key.ts";
+import {
+  type SessionKey,
+  chatIdFromKey,
+  isGroupSession,
+  isSmsSession,
+  profileIdFromKey,
+} from "../sessions/key.ts";
 import type { StateStore } from "../sessions/store.ts";
 import { recordSpend } from "../spend/ledger.ts";
 import { easternDateTime, homeWallClockMs } from "../util/clock.ts";
@@ -21,19 +27,10 @@ import {
   personArchivableSections,
   reconcileRewrite,
 } from "./archive.ts";
-import {
-  GROUP_CONSOLIDATION_PROMPT,
-  consolidatePerson,
-  shouldConsolidate,
-} from "./consolidate.ts";
+import { GROUP_CONSOLIDATION_PROMPT, consolidatePerson, shouldConsolidate } from "./consolidate.ts";
 import { readPersonFile, writePersonFile } from "./crud.ts";
 import { type GroupSection, appendGroupNote, readGroupFile, writeGroupFile } from "./groups.ts";
-import {
-  type SettledInput,
-  type SettledSubject,
-  parseSettledInputs,
-  settle,
-} from "./settled.ts";
+import { type SettledInput, type SettledSubject, parseSettledInputs, settle } from "./settled.ts";
 import { type PersonSection, appendPersonNote } from "./write-note.ts";
 
 /**
@@ -46,7 +43,7 @@ import { type PersonSection, appendPersonNote } from "./write-note.ts";
  * Flow:
  *   1. Resolve subject (handle for DMs, chatGuid for groups).
  *   2. Load current file body (scaffold if absent).
- *   3. Pull last N messages from chat.db.
+ *   3. Pull the last N messages from the conversation’s transport.
  *   4. Ask Haiku what should be added — JSON output, conservative rubric.
  *   5. Apply: either append per-section notes (cheap path, idempotent) or
  *      do a full rewrite (rare, only when the model thinks the file is
@@ -107,7 +104,7 @@ Schema:
 {
   "notes": [{ "section": "<slug>", "note": "<short prose>" }, ...],
   "supersede": [{ "old": "<existing line, quoted exactly>", "section": "<slug>", "new": "<corrected note>" | null }, ...],
-  "settled": [{ "status": "decided" | "ruled-out" | "told" | "done", "about": "<short name>", "note": "<what was settled, and why>" }, ...],
+  "settled": [{ "status": "decided" | "ruled-out" | "told" | "done", "about": "<short name>", "note": "<what was settled, and why>", "replaces": null | "<exact old dated bullet>" }, ...],
   "deadlines": [{ "what": "<the commitment, short>", "due": "YYYY-MM-DD", "deliverable": "<what to have ready>" }, ...],
   "full_rewrite": null | "<full new markdown body>",
   "reason": "<one-line explanation, for the maintainer log>"
@@ -142,7 +139,11 @@ A correction of something it said, a suggestion turned down, a lead that went
 nowhere, a question already answered: yes. Small talk: no.
 Read the file's "Settled" section first. Do not repeat an entry that is there
 under the same name; give one again only when the verdict changed, and it
-replaces the old one. When the exchange closes an open-items line, retire
+replaces the old one. If the decision itself changed but the status stayed
+the same, copy the entire previous dated bullet, including its leading dash,
+into "replaces". Only do this for an explicit correction in this exchange,
+never a paraphrase. For other entries omit "replaces".
+When the exchange closes an open-items line, retire
 that line in "supersede" ("new": null) and add the settled entry.
 
 Deadlines: list a dated commitment only when the exchange states the date
@@ -179,11 +180,49 @@ export type MaintenanceDeps = {
   contacts: ContactBook;
   /** Where dated commitments get their drafting turn. Absent in tests. */
   crons?: CronStore;
+  voice?: ReadonlyMap<string, string>;
+  isExcludedSession?: (key: SessionKey) => boolean;
+  sms?: {
+    history: (conversationId: string, limit: number) => ReturnType<typeof getRecentMessages>;
+    groupInfo: (sid: string) => { friendlyName: string | null } | null;
+  };
 };
 
 export type MaintenanceResult =
   | { ok: true; subject: string; appliedNotes: number; rewrote: boolean; reason: string }
   | { ok: false; reason: string };
+
+export function reviewedThrough(
+  lastInboundMs: number,
+  history: ReadonlyArray<{ timestampMs: number; fromMe: boolean }>,
+): number {
+  return Math.min(
+    lastInboundMs,
+    Math.max(0, ...history.filter((m) => !m.fromMe).map((m) => m.timestampMs)),
+  );
+}
+
+export function maintenanceHistory(
+  sessionKey: SessionKey,
+  chatGuid: string,
+  limit: number,
+  deps: Pick<MaintenanceDeps, "sms" | "chatDb" | "voice">,
+) {
+  if (isSmsSession(sessionKey)) {
+    const lines = deps.sms?.history(chatIdFromKey(sessionKey), limit) ?? [];
+    return lines.map((line) => {
+      const speech = !line.fromMe && line.msgGuid && deps.voice?.get(line.msgGuid);
+      return speech ? { ...line, text: [line.text, speech].filter(Boolean).join(" ") } : line;
+    });
+  }
+  return getRecentMessages(
+    deps.chatDb,
+    chatGuid,
+    currentHighWaterRowId(deps.chatDb) + 1,
+    limit,
+    deps.voice ?? new Map(),
+  );
+}
 
 export async function runMaintenance(
   sessionKey: SessionKey,
@@ -191,6 +230,7 @@ export async function runMaintenance(
 ): Promise<MaintenanceResult> {
   const cfg = deps.config.people_maintainer;
   if (!cfg.enabled) return { ok: false, reason: "disabled" };
+  if (deps.isExcludedSession?.(sessionKey)) return { ok: false, reason: "excluded session" };
 
   const session = deps.state.getSession(sessionKey);
   if (!session) return { ok: false, reason: "no session row" };
@@ -200,32 +240,38 @@ export async function runMaintenance(
     return { ok: false, reason: "no new messages since last run" };
   }
 
-  // Pull recent history. Cap by config; chat.db is the source of truth so
-  // the model sees what actually happened (not what the harness chose to
-  // forward).
   const chatGuid = session.chatGuid;
-  const beforeRowId = currentHighWaterRowId(deps.chatDb);
-  const history = getRecentMessages(deps.chatDb, chatGuid, beforeRowId + 1, cfg.recent_messages);
-  if (history.length === 0) {
-    return { ok: false, reason: "no chat.db messages" };
-  }
+  const history = maintenanceHistory(sessionKey, chatGuid, cfg.recent_messages, deps);
+  if (!history.length) return { ok: false, reason: "no messages on this line" };
 
+  // Only advance through inbound messages actually included in this prompt.
+  const reviewedThroughMs = reviewedThrough(session.lastInboundMs, history);
+  if (reviewedThroughMs <= lastMaintainedMs)
+    return { ok: false, reason: "no new inbound in history" };
   const isGroup = isGroupSession(sessionKey);
   if (isGroup) {
-    return runGroupMaintenance({ sessionKey, chatGuid, history, deps, cfg });
+    return runGroupMaintenance({
+      sessionKey,
+      chatGuid: profileIdFromKey(sessionKey),
+      history,
+      deps,
+      cfg,
+      reviewedThroughMs,
+    });
   }
-  return runDmMaintenance({ sessionKey, chatGuid, history, deps, cfg });
+  return runDmMaintenance({ sessionKey, chatGuid, history, deps, cfg, reviewedThroughMs });
 }
 
 async function runDmMaintenance(args: {
   sessionKey: SessionKey;
   chatGuid: string;
   history: ReturnType<typeof getRecentMessages>;
+  reviewedThroughMs: number;
   deps: MaintenanceDeps;
   cfg: Config["people_maintainer"];
 }): Promise<MaintenanceResult> {
   const { sessionKey, history, deps, cfg } = args;
-  const handle = chatIdFromKey(sessionKey);
+  const handle = profileIdFromKey(sessionKey);
   const displayName = deps.contacts.displayName(handle);
   const current = readPersonFile(handle);
   const currentBody = current?.body ?? "(no file yet — will be scaffolded on first write)";
@@ -256,7 +302,11 @@ async function runDmMaintenance(args: {
         (body) => writePersonFile({ handle, displayName, body }),
         `dm:${shortHandle(handle)}`,
       ),
-    stamp: () => deps.state.setLastMaintainedAtMs(sessionKey, Date.now()),
+    schedule: () => {
+      if (deps.crons && parsed.deadlines.length > 0)
+        scheduleDeadlines(deps.crons, sessionKey, parsed.deadlines);
+    },
+    stamp: () => deps.state.setLastMaintainedAtMs(sessionKey, args.reviewedThroughMs),
   });
   if (settled.kind === "dry-run") {
     log.info("maintainer", `dm:${shortHandle(handle)} → dry-run`, {
@@ -287,9 +337,6 @@ async function runDmMaintenance(args: {
     (body) => writePersonFile({ handle, displayName, body }),
     `dm:${shortHandle(handle)}`,
   );
-  if (deps.crons && parsed.deadlines.length > 0) {
-    scheduleDeadlines(deps.crons, sessionKey, parsed.deadlines);
-  }
   let applied = 0;
   for (const n of [...replacements, ...parsed.notes]) {
     try {
@@ -366,11 +413,14 @@ async function runGroupMaintenance(args: {
   sessionKey: SessionKey;
   chatGuid: string;
   history: ReturnType<typeof getRecentMessages>;
+  reviewedThroughMs: number;
   deps: MaintenanceDeps;
   cfg: Config["people_maintainer"];
 }): Promise<MaintenanceResult> {
   const { sessionKey, chatGuid, history, deps, cfg } = args;
-  const displayName = getChatDisplayName(deps.chatDb, chatGuid);
+  const displayName = isSmsSession(sessionKey)
+    ? (deps.sms?.groupInfo(chatIdFromKey(sessionKey))?.friendlyName ?? null)
+    : getChatDisplayName(deps.chatDb, chatGuid);
   const current = readGroupFile(chatGuid);
   const currentBody = current?.body ?? "(no file yet — will be scaffolded on first write)";
 
@@ -400,7 +450,11 @@ async function runGroupMaintenance(args: {
         (body) => writeGroupFile({ chatGuid, displayName, body }),
         `group:${shortGuid(chatGuid)}`,
       ),
-    stamp: () => deps.state.setLastMaintainedAtMs(sessionKey, Date.now()),
+    schedule: () => {
+      if (deps.crons && parsed.deadlines.length > 0)
+        scheduleDeadlines(deps.crons, sessionKey, parsed.deadlines);
+    },
+    stamp: () => deps.state.setLastMaintainedAtMs(sessionKey, args.reviewedThroughMs),
   });
   if (settled.kind === "dry-run") {
     log.info("maintainer", `group:${shortGuid(chatGuid)} → dry-run`, {
@@ -431,9 +485,6 @@ async function runGroupMaintenance(args: {
     (body) => writeGroupFile({ chatGuid, displayName, body }),
     `group:${shortGuid(chatGuid)}`,
   );
-  if (deps.crons && parsed.deadlines.length > 0) {
-    scheduleDeadlines(deps.crons, sessionKey, parsed.deadlines);
-  }
   let applied = 0;
   for (const n of [...replacements, ...parsed.notes]) {
     try {
@@ -646,7 +697,7 @@ export function applySettled(
 export function settleMaintenance(
   parsed: { fullRewrite: string | null },
   dryRun: boolean,
-  io: { rewrite: (body: string) => string | null; stamp: () => void },
+  io: { rewrite: (body: string) => string | null; schedule?: () => void; stamp: () => void },
 ):
   | { kind: "dry-run" }
   | { kind: "rewrote"; written: string }
@@ -659,9 +710,11 @@ export function settleMaintenance(
   if (parsed.fullRewrite) {
     const written = io.rewrite(parsed.fullRewrite);
     if (written === null) return { kind: "not-applied" };
+    io.schedule?.();
     io.stamp();
     return { kind: "rewrote", written };
   }
+  io.schedule?.();
   io.stamp();
   return { kind: "append" };
 }
@@ -750,7 +803,8 @@ export function scheduleDeadlines(
     known.push({ job, due: d.due, names: [what] });
     created++;
   }
-  if (created > 0) log.info("maintainer", "deadline turns scheduled", { session: sessionKey, created });
+  if (created > 0)
+    log.info("maintainer", "deadline turns scheduled", { session: sessionKey, created });
   return created;
 }
 

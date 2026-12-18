@@ -5,15 +5,17 @@ import {
   type ThreadDeps,
   recentThreadWindow,
 } from "../channels/history.ts";
+import { hasResidentWorker } from "../claude/runner.ts";
 import type { Config } from "../config/config.ts";
 import type { ChatDb } from "../imessage/db.ts";
 import { unavailableIntegrationSkills } from "../integrations/host.ts";
-import { autoRecall, lessonsShown } from "../memory/auto-recall.ts";
+import { autoRecall, lessonsShown, recallVisibilityRef } from "../memory/auto-recall.ts";
 import { type EmbedProvider, makeProvider } from "../memory/embed-provider.ts";
 import { Indexer } from "../memory/indexer.ts";
+import { recallableProfile } from "../memory/profile-recall.ts";
 import { recallSnapshotPath } from "../memory/vector-snapshot.ts";
 import { VectorStore } from "../memory/vector-store.ts";
-import { GROUPS_DIR, PEOPLE_DIR, PERSONA_DIR } from "../model/persona.ts";
+import { GROUPS_DIR, PEOPLE_DIR, PERSONA_DIR, personaFingerprint } from "../model/persona.ts";
 import { sandboxDir } from "../persona/sandbox.ts";
 import { anyVoiceLive } from "../sessions/call-binding.ts";
 import type { ContactBook } from "../sessions/contacts.ts";
@@ -85,6 +87,7 @@ export function wireRecall(args: {
         senderHandle?: string | null,
         sessionKey?: SessionKey,
         shownSinceMs?: number,
+        coldStart?: boolean,
       ) => ReturnType<typeof autoRecall>)
     | undefined;
 } {
@@ -304,7 +307,10 @@ export function wireRecall(args: {
     return out;
   };
 
-  const surfacedRefs = new Map<string, { compactAtMs: number; refs: Set<string> }>();
+  const surfacedRefs = new Map<
+    string,
+    { thread: string | null; compactAtMs: number; refs: Set<string> }
+  >();
   const SURFACED_CAP = 2000;
   const autoRecallClosure = autoRecallEnabled
     ? async (
@@ -313,12 +319,13 @@ export function wireRecall(args: {
         senderHandle?: string | null,
         sessionKey?: SessionKey,
         shownSinceMs?: number,
+        coldStart = false,
       ) => {
         // Outside-context boost lifts hits older than the last
         // compaction — those are messages the model can't directly read
         // anymore (only the summary survives), so surfacing them is
         // exactly when recall is most valuable.
-        const lastCompactAtMs = sessionKey ? state.getLastCompactAtMs(sessionKey) : 0;
+        const lastCompactAtMs = sessionKey && !coldStart ? state.getLastCompactAtMs(sessionKey) : 0;
         const sightSinceMs = sessionKey
           ? recallSightSince(
               sessionKey,
@@ -328,14 +335,16 @@ export function wireRecall(args: {
               shownSinceMs,
             )
           : shownSinceMs;
-        let surfaced: { compactAtMs: number; refs: Set<string> } | undefined;
-        if (sessionKey) {
-          surfaced = surfacedRefs.get(sessionKey);
-          if (!surfaced || surfaced.compactAtMs !== lastCompactAtMs) {
-            surfaced = { compactAtMs: lastCompactAtMs, refs: new Set() };
-            surfacedRefs.set(sessionKey, surfaced);
-          }
-        }
+        const session = sessionKey ? state.getSession(sessionKey) : null;
+        // The previous thread may still be stored until the new model
+        // run starts. Its recall history does not belong to this turn.
+        const previous = sessionKey && !coldStart ? surfacedRefs.get(sessionKey) : undefined;
+        const refs =
+          previous &&
+          previous.thread === session?.claudeSessionId &&
+          previous.compactAtMs === lastCompactAtMs
+            ? previous.refs
+            : new Set<string>();
         const result = await autoRecall(queryText, provider!, store!, {
           chatGuid,
           // One person, two lines: what they said by text is in reach of
@@ -349,7 +358,17 @@ export function wireRecall(args: {
           // Recall picks up where the model's verbatim sight ends instead of
           // skipping a fixed window (recallSightSince).
           excludeFromMs: sightSinceMs,
-          excludeRefs: surfaced?.refs,
+          excludeRefs: refs,
+          profile: sessionKey
+            ? recallableProfile(sessionKey, config, {
+                warm: hasResidentWorker(sessionKey),
+                resumedSinceMs:
+                  !coldStart && session?.claudeSessionId ? lastCompactAtMs : undefined,
+                personaChanged:
+                  session?.systemPromptHash != null &&
+                  session.systemPromptHash !== personaFingerprint(),
+              })
+            : undefined,
           deepSplitDays: config.memory_recall.auto_recall_deep_split_days,
           deepLimit: config.memory_recall.auto_recall_deep_limit,
           recencyHalfLifeMs: config.memory_recall.auto_recall_recency_half_life_days * 86_400_000,
@@ -367,31 +386,39 @@ export function wireRecall(args: {
           skillsToSkip: skillsUnavailableTo(sessionKey),
           speakerLabel: (sender) => (sender === "me" ? "You" : (contacts.label(sender) ?? sender)),
         });
-        // The memory channel only: it is a record to count from, not news.
-        for (const shown of lessonsShown(result.deep)) {
-          log.event("memory", "recall", "lesson shown", { session: sessionKey, ...shown });
-        }
-        if (surfaced) {
-          for (const h of [
-            ...result.senderInChat,
-            ...result.recent,
-            ...result.deep,
-            ...result.timeScoped,
-          ]) {
-            surfaced.refs.add(h.ref);
+        const onShown = () => {
+          // The memory channel only: it is a record to count from, not news.
+          for (const shown of lessonsShown(result.deep)) {
+            log.event("memory", "recall", "lesson shown", { session: sessionKey, ...shown });
           }
-          // Bound per-session growth; dropping the oldest entries only
-          // re-permits an occasional duplicate, never loses a memory.
-          if (surfaced.refs.size > SURFACED_CAP) {
-            const excess = surfaced.refs.size - SURFACED_CAP;
-            let i = 0;
-            for (const ref of surfaced.refs) {
-              if (i++ >= excess) break;
-              surfaced.refs.delete(ref);
+          if (sessionKey) {
+            const thread = state.getSession(sessionKey)?.claudeSessionId ?? null;
+            const compactAtMs = state.getLastCompactAtMs(sessionKey);
+            // A resume can compact or fall back to a new thread during the run.
+            if (thread !== session?.claudeSessionId || compactAtMs !== lastCompactAtMs)
+              refs.clear();
+            for (const h of [
+              ...result.senderInChat,
+              ...result.recent,
+              ...result.deep,
+              ...result.timeScoped,
+            ]) {
+              refs.add(recallVisibilityRef(h.ref, h.text));
             }
+            // Bound per-session growth; dropping the oldest entries only
+            // re-permits an occasional duplicate, never loses a memory.
+            if (refs.size > SURFACED_CAP) {
+              const excess = refs.size - SURFACED_CAP;
+              let i = 0;
+              for (const ref of refs) {
+                if (i++ >= excess) break;
+                refs.delete(ref);
+              }
+            }
+            surfacedRefs.set(sessionKey, { thread, compactAtMs, refs });
           }
-        }
-        return result;
+        };
+        return { ...result, onShown };
       }
     : undefined;
 

@@ -44,9 +44,22 @@ type MsgRow = {
   from_handle: string | null;
 };
 
-export function lookupReplyContext(chatDb: ChatDb, guid: string): ReplyContext | null {
+export function lookupReplyContext(
+  chatDb: ChatDb,
+  guid: string,
+  chatGuid?: string,
+): ReplyContext | null {
   const row = chatDb.query<MsgRow>(MSG_BY_GUID_SQL).get(guid);
   if (!row) return null;
+  if (
+    chatGuid &&
+    !chatDb
+      .query(
+        "SELECT 1 FROM chat_message_join j JOIN chat c ON c.ROWID=j.chat_id WHERE j.message_id=? AND c.guid=?",
+      )
+      .get(row.row_id, chatGuid)
+  )
+    return null;
 
   const home = process.env.HOME ?? "";
   const attachments: string[] = [];

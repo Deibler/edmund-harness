@@ -106,6 +106,13 @@ export function dmKeyFor(handle: string): SessionKey {
   return `${PREFIX_DM}${normalizeHandle(handle)}`;
 }
 
+/** File identity, independent of the sender of the current event. SMS groups
+ * use the same synthetic GUID as their scaffold and the transcript index. */
+export function profileIdFromKey(key: SessionKey): string {
+  const id = chatIdFromKey(key);
+  return key.startsWith("sms:group:") ? `sms:${id}` : id;
+}
+
 export function chatIdFromKey(key: SessionKey): string {
   // SMS first: `sms:dm:` / `sms:group:` would otherwise fall through to the
   // generic return and hand callers the whole key as if it were a handle.

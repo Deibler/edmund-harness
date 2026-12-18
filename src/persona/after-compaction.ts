@@ -22,7 +22,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { groupFilePath, personFilePath } from "../model/persona.ts";
 import { addedSincePrompt, snapshotPathFor } from "../model/subject-freeze.ts";
-import { chatIdFromKey, isGroupSession, isSubagentSession } from "../sessions/key.ts";
+import { isGroupSession, isSubagentSession, profileIdFromKey } from "../sessions/key.ts";
 import { parseSettledLine, readSettled, settledLine } from "./settled.ts";
 
 /** Under the CLI's 10,000-character limit for one hook's context. */
@@ -34,7 +34,7 @@ const HEAD =
 /** The file a conversation's notes are in, or null for a session with none. */
 export function subjectPathForSession(sessionKey: string): string | null {
   if (!sessionKey || isSubagentSession(sessionKey)) return null;
-  const id = chatIdFromKey(sessionKey);
+  const id = profileIdFromKey(sessionKey);
   if (!id || id === sessionKey) return null;
   return isGroupSession(sessionKey) ? groupFilePath(id) : personFilePath(id);
 }

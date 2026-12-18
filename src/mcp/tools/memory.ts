@@ -10,7 +10,7 @@ import {
   readSelfFile,
   writeSelfFile,
 } from "../../persona/self-memory.ts";
-import { chatIdFromKey, isGroupSession } from "../../sessions/key.ts";
+import { isGroupSession, profileIdFromKey } from "../../sessions/key.ts";
 import type { ToolContext } from "../context.ts";
 import type { ToolDef } from "./types.ts";
 
@@ -412,7 +412,7 @@ export function memoryTools(ctx: ToolContext): ToolDef[] {
 
         const personaFiles = loadPersonaFiles(PERSONA_DIR, {
           groupFile: isGroupSession(ctx.sessionKey)
-            ? basename(groupFilePath(chatIdFromKey(ctx.sessionKey)))
+            ? basename(groupFilePath(profileIdFromKey(ctx.sessionKey)))
             : undefined,
         });
         const scored: MemoryChunk[] = [];

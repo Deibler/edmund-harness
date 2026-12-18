@@ -392,8 +392,8 @@ export function toolEnv(
     // spawned them (scripts/agent-runner.ts applies the host-access gate).
     EDMUND_PLUGIN_DIRS: JSON.stringify(config.claude.plugin_dirs ?? []),
     EDMUND_AGENT_EFFORT: config.claude.agent_effort ?? config.claude.effort,
-    ...(config.claude.context_window_tokens
-      ? { EDMUND_CONTEXT_WINDOW_TOKENS: String(config.claude.context_window_tokens) }
+    ...(config.codex?.context_window_tokens
+      ? { EDMUND_CODEX_CONTEXT_WINDOW_TOKENS: String(config.codex?.context_window_tokens) }
       : {}),
     EDMUND_OPENAI_KEY: config.keys.openai,
     EDMUND_GEMINI_KEY: config.keys.gemini,
