@@ -38,6 +38,10 @@ export type SessionRecord = {
    *  moves neither inbound nor outbound, so without this a wake-up into a
    *  warm group could not tell what the model had already been shown. */
   lastTurnMs: number;
+  /** The other CLI's thread for this conversation, set aside when a turn
+   *  ran on a different one, and how far behind the current thread is
+   *  (JSON; read and written by src/model/thread-park.ts). */
+  modelThreads: string | null;
 };
 
 export class StateStore {
@@ -208,6 +212,8 @@ export class StateStore {
       // as Claude by the routing layer for backward compatibility.
       "ALTER TABLE sessions ADD COLUMN session_backend TEXT",
       "ALTER TABLE sessions ADD COLUMN last_turn_ms INTEGER NOT NULL DEFAULT 0",
+      // A thread per CLI: see SessionRow.modelThreads.
+      "ALTER TABLE sessions ADD COLUMN model_threads TEXT",
     ]) {
       try {
         this.db.exec(sql);
@@ -503,6 +509,7 @@ export class StateStore {
       | "systemPromptHash"
       | "sessionBackend"
       | "lastTurnMs"
+      | "modelThreads"
     > & {
       createdAt?: number;
     },
@@ -545,6 +552,34 @@ export class StateStore {
     this.q(
       "UPDATE sessions SET claude_session_id = ?, session_backend = ? WHERE session_key = ?",
     ).run(claudeSessionId, backend, sessionKey);
+  }
+
+  /**
+   * Change which CLI's thread a conversation is on, in one write: the
+   * thread, its CLI, the prompt fingerprint that thread was started under,
+   * and what is set aside. Two writes would leave a moment where the id
+   * belongs to one CLI and the row names the other.
+   */
+  switchModelThread(
+    sessionKey: SessionKey,
+    next: {
+      sessionId: string | null;
+      backend: "claude" | "codex";
+      promptHash: string | null;
+      modelThreads: string | null;
+    },
+  ): void {
+    this.q(
+      `UPDATE sessions SET claude_session_id = ?, session_backend = ?, system_prompt_hash = ?,
+                           model_threads = ? WHERE session_key = ?`,
+    ).run(next.sessionId, next.backend, next.promptHash, next.modelThreads, sessionKey);
+  }
+
+  setModelThreads(sessionKey: SessionKey, modelThreads: string | null): void {
+    this.q("UPDATE sessions SET model_threads = ? WHERE session_key = ?").run(
+      modelThreads,
+      sessionKey,
+    );
   }
 
   setSessionBackend(sessionKey: SessionKey, backend: "claude" | "codex"): void {
@@ -875,6 +910,7 @@ const SESSION_SELECT_COLS = `
     heal_attempts_count      AS healAttemptsCount,
     last_fallback_ms         AS lastFallbackMs,
     system_prompt_hash       AS systemPromptHash,
-    last_turn_ms             AS lastTurnMs
+    last_turn_ms             AS lastTurnMs,
+    model_threads            AS modelThreads
   FROM sessions
 `;

@@ -1013,6 +1013,7 @@ async function spawnMaintainerModel(
     subsystem: "maintainer",
     model: r.model ?? model,
     costUsd: r.costUsd,
+    planTokens: r.planTokens,
     durMs: r.durationMs,
   });
   if (!r.ok) {

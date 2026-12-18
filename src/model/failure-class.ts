@@ -85,6 +85,8 @@ const CLASSIFIERS: ClassifierRow[] = [
     cls: "auth_expired",
   },
   { pattern: /authentication_error|invalid authentication credentials/i, cls: "auth_expired" },
+  // The Codex CLI's wording for the same thing (see isAuthFailure).
+  { pattern: /sign in again/i, cls: "auth_expired" },
   // imsg IMCore bridge wedge: dylib in Messages.app stopped ACK'ing RPCs.
   // Heal by relaunching Messages with `imsg launch` (re-injects the dylib).
   // Matched BEFORE the generic /timeout/ pattern so it wins over transient_api.

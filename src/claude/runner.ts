@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { injectIntoCodexTurn } from "../codex/mid-turn.ts";
 import type { Config } from "../config/config.ts";
 import { deriveGuestLoadout } from "../guests/access.ts";
 import { withCallBlocks } from "../model/call-loadout.ts";
@@ -26,6 +27,7 @@ import {
 } from "../security/policy.ts";
 import type { SessionKey } from "../sessions/key.ts";
 import type { StateStore } from "../sessions/store.ts";
+import type { PlanAllowance, PlanTokens } from "../spend/ledger.ts";
 import { DEBUG, humanCount, humanMs, log, snippet } from "../util/log.ts";
 import {
   type CompactionEvent,
@@ -85,10 +87,15 @@ export async function shutdownWorkerPool(): Promise<void> {
   workerPool = null;
 }
 
-/** Show a message to the session's running turn (see mid-turn.ts). Only a
- *  pool worker can take one; any other turn keeps it parked for its end. */
+/** Show a message to the session's running turn (see mid-turn.ts), on
+ *  whichever CLI is running it: a Codex turn takes it at its next hook call
+ *  (src/codex/mid-turn.ts), a pool worker through its input. Any other turn
+ *  keeps it parked for its end. */
 export function injectIntoRunningTurn(sessionKey: SessionKey, text: string): InjectResult {
-  return workerPool?.inject(sessionKey, text) ?? { ok: false, reason: "no worker pool" };
+  return (
+    injectIntoCodexTurn(sessionKey, text) ??
+    workerPool?.inject(sessionKey, text) ?? { ok: false, reason: "no worker pool" }
+  );
 }
 
 /** Show a message to the session's running turn and resolve true only once
@@ -97,6 +104,12 @@ export function injectIntoRunningTurnAndConfirm(
   sessionKey: SessionKey,
   text: string,
 ): Promise<boolean> {
+  let settle: (joined: boolean) => void = () => {};
+  const joined = new Promise<boolean>((resolve) => {
+    settle = resolve;
+  });
+  // A Codex turn open for the session is the one running: its answer stands.
+  if (injectIntoCodexTurn(sessionKey, text, settle)) return joined;
   return workerPool?.injectAndConfirm(sessionKey, text) ?? Promise.resolve(false);
 }
 
@@ -303,6 +316,23 @@ export type RunInput = {
   onActivity?: (activity: ModelActivity, detail?: string) => void;
   /** Text deltas from the active assistant block, in model stream order. */
   onTextDelta?: (text: string) => void;
+  /**
+   * Where this turn's own messages begin. A thread carried on after turns on
+   * the other CLI is shown what was said meanwhile (src/model/thread-park.ts);
+   * a turn that answers messages sets this to the first of them, so they are
+   * not shown twice. Left out, the gap runs to now.
+   */
+  gapUntilMs?: number;
+  /**
+   * Codex only. Something the model said to the person before its reply: a
+   * working note ("commentary"), or a message it sent with the CLI's own
+   * message-the-user tool. Codex's instructions tell the model such text is
+   * read by the user, and it acknowledges there instead of calling
+   * `send_message` (12 of 12, 2026-12-18), so a caller that leaves this out
+   * loses every mid-turn "on it". Called in the order written, before the
+   * turn's result. A Claude model says these things with `send_message`.
+   */
+  onNote?: (text: string) => void;
   /** Liveness heartbeat — fired on every stream event from the subprocess.
    *  Callers holding the session lock wire this to SessionLocks.touch so an
    *  actively-working turn keeps its lease for as long as the work takes. */
@@ -386,6 +416,10 @@ export type RunResult =
       totalCostUsd?: number;
       /** The CLI process was started with --resume. */
       resumedProcess?: boolean;
+      /** A run on a plan (Codex): this turn's own tokens, and the plan's
+       *  meter after it. Its dollars are not known and stay unset. */
+      planTokens?: PlanTokens;
+      planAllowance?: PlanAllowance;
     }
   | { ok: false; error: string; claudeSessionId?: string };
 

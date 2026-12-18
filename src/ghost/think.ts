@@ -386,6 +386,7 @@ async function runPreScreen(
     subsystem: "ghost-prescreen",
     model: r.model ?? config.brown_nose.prescreen_model,
     costUsd: r.costUsd,
+    planTokens: r.planTokens,
     durMs: r.durationMs,
   });
   const failed = (why: string) => {
@@ -635,6 +636,7 @@ export async function runGhostTick(input: GhostInput, deps: GhostDeps): Promise<
       subsystem: "ghost",
       model: res.model ?? config.brown_nose.ghost_model,
       costUsd: res.costUsd,
+      planTokens: res.planTokens,
       durMs: res.durationMs,
     });
     const decided = existsSync(decisionPath);

@@ -106,6 +106,7 @@ async function main(): Promise<number> {
           subsystem: "maintainer",
           model: r.model ?? model,
           costUsd: r.costUsd,
+          planTokens: r.planTokens,
           durMs: r.durationMs,
         });
         cost += r.costUsd ?? 0;

@@ -1,4 +1,5 @@
 import { isOperatorActionable, isRetryable } from "../alerts/operator-alert.ts";
+import { watchPlanAllowance } from "../alerts/plan-allowance.ts";
 import { type Offer, confirmDelivery, pickOffer } from "../announce/offer.ts";
 import {
   COMPACT_QUIET_MS,
@@ -9,6 +10,7 @@ import {
 } from "../claude/auto-compact.ts";
 import { takeSeenMidTurn } from "../claude/mid-turn.ts";
 import { compactWarmSession, injectIntoRunningTurn } from "../claude/runner.ts";
+import { readCodexMeter } from "../codex/meter.ts";
 import type { Config } from "../config/config.ts";
 import { freshFireBlock } from "../cron/fresh-notes.ts";
 import { deliverySettles, settleBurst } from "../cron/retry-marker.ts";
@@ -36,10 +38,15 @@ import { isTranscribableMedia, isVideoPath } from "../media/media-kind.ts";
 import { AUTO_TRANSCRIBE_MAX_DURATION_S, sttBackend } from "../media/transcribe.ts";
 import { describeVideo } from "../media/video-probe.ts";
 import { type AutoRecallResult, recallLogSegment } from "../memory/auto-recall.ts";
-import { type ModelBackend, backendForModel, transitionModelSession } from "../model/backend.ts";
+import type { ModelBackend } from "../model/backend.ts";
 import { envelopeNeedsBrowser } from "../model/mcp-config.ts";
-import { modelProfileForSession } from "../model/profile.ts";
-import { compactConfigFor, dropRefusedThread, runModel } from "../model/runner.ts";
+import { planModelName } from "../model/roles.ts";
+import {
+  compactConfigFor,
+  dropRefusedThread,
+  enterModelThread,
+  runModel,
+} from "../model/runner.ts";
 import { copyReceivedAttachments } from "../persona/copy-received.ts";
 import { ensurePersonFile } from "../persona/ensure.ts";
 import { ensureGroupFile } from "../persona/groups.ts";
@@ -528,29 +535,27 @@ async function handleBatchInner(
   // a tell_edmund / report_to_edmund reply is a text, and the owner may watch for it.
   const grokOnly = grokTurn?.spoken === true && !grokTurn.alsoText;
 
-  const session = state.getSession(key);
-  const stale = isSessionStale(session, config.behavior.session_idle_hours);
-  const selectedBackend = backendForModel(modelProfileForSession(key, config).model);
-  const transition = transitionModelSession(
-    {
-      sessionId: session?.claudeSessionId ?? null,
-      backend: session?.sessionBackend ?? null,
-    },
-    selectedBackend,
-  );
-  const providerSwitch = transition.switched && session?.claudeSessionId != null;
+  const sessionBefore = state.getSession(key);
+  const stale = isSessionStale(sessionBefore, config.behavior.session_idle_hours);
+  // A change of CLI is made here, before anything below writes the row. A
+  // provider's opaque transcript is never sent to the other provider: the
+  // outgoing thread is set aside, and this CLI's own is carried on when it
+  // has one that can be shown what it missed (enterModelThread). With none,
+  // the id is empty and the turn is cold, so history-on-cold seeds the new
+  // thread with the recent conversation on its very first turn.
+  const { transition, backend: selectedBackend } = await enterModelThread(key, config, state);
+  const session = transition.switched ? state.getSession(key) : sessionBefore;
   if (stale && session?.claudeSessionId) {
     console.log(`[session] ${key} idle >${config.behavior.session_idle_hours}h, cold-starting`);
   }
-  if (providerSwitch) {
+  if (transition.switched) {
     console.log(
-      `[session] ${key} ${transition.priorBackend} → ${selectedBackend}, carrying recent history`,
+      `[session] ${key} ${transition.priorBackend} → ${selectedBackend}, ${
+        transition.restored ? "carrying on its own thread" : "carrying recent history"
+      }`,
     );
   }
-  // A provider's opaque transcript is never sent to the other provider.
-  // Treat a switch as cold before the envelope is built so history-on-cold
-  // seeds the new CLI with the recent conversation on its very first turn.
-  let claudeSessionId = stale || providerSwitch ? null : (session?.claudeSessionId ?? null);
+  let claudeSessionId = stale ? null : (session?.claudeSessionId ?? null);
   const senderLabel = senderLabelFor([first], contacts);
 
   // Guest-access tier, re-resolved at turn time (not just at the gate) so a
@@ -805,6 +810,42 @@ async function handleBatchInner(
   // same turn is not offered it again.
   let heldPage: { id: string; block: string } | null = null;
 
+  // What a Codex model says to the person ahead of its reply (RunInput.onNote),
+  // sent as it is written and in order. A reply waits for the notes before
+  // it: a note still on its way would land after the answer it announced.
+  let notesOnTheWay: Promise<void> = Promise.resolve();
+  const sendNote = (text: string): void => {
+    notesOnTheWay = notesOnTheWay.then(async () => {
+      try {
+        typing?.stop();
+        const delivery = await deliverReply(
+          {
+            to: isGroup ? first.chatGuid : chatIdFromKey(key),
+            isGroup,
+            text,
+            chatGuid: first.chatGuid,
+            grok: grokTurn,
+          },
+          config,
+          echoes,
+        );
+        log.info("send", "note sent ahead of the reply", {
+          session: key,
+          chars: text.length,
+          sent: delivery.sent,
+          ...(delivery.errors.length > 0 ? { errors: delivery.errors.join("; ") } : {}),
+        });
+        // The turn is still working: the bubble comes back until the reply.
+        typing?.start();
+      } catch (err) {
+        log.error("send", "a note ahead of the reply could not be sent", {
+          session: key,
+          err: (err as Error).message,
+        });
+      }
+    });
+  };
+
   // Replies are plain (un-threaded) by default; callers pass an explicit
   // anchor when the model opted into threading for that reply.
   const sendDeliver = async (
@@ -812,6 +853,7 @@ async function handleBatchInner(
     lastInboundMs: number,
     threadAnchor: string | null = null,
   ): Promise<void> => {
+    await notesOnTheWay;
     // Stop the typing bubble RIGHT before the outbound goes on the wire.
     // The sent message clears the bubble on the receiver's end anyway, but
     // doing it here means we don't keep pulsing imsg during the deliver
@@ -1430,6 +1472,9 @@ async function handleBatchInner(
         // longer need a forced cold-spawn from the channel side. Only a
         // provider switch starts fresh, and runModel sets that itself.
         freshSession: false,
+        // What a carried-on thread is shown stops where this turn's own
+        // messages begin.
+        gapUntilMs: first.timestampMs,
         // Typing bubble: latch ON the moment the model emits its first
         // user-facing text block (or starts a send_message), and ignore
         // every subsequent `false`. Background work (tool calls before
@@ -1456,6 +1501,9 @@ async function handleBatchInner(
           if (mirrorTurn) void deps.mirrorLifecycle?.onTextDelta(modelTurn.id, text);
           callVoice?.onTextDelta(modelTurn.id, text);
         },
+        // On a call every message is already spoken as it arrives
+        // (onTextDelta), so a note sent too would be said twice.
+        onNote: callVoice ? undefined : sendNote,
         // Liveness lease: every stream event from the subprocess re-arms this
         // session's lock timer, so a long-but-active turn (a 40-minute video
         // edit) holds its lock for as long as the work genuinely takes. The
@@ -1496,6 +1544,14 @@ async function handleBatchInner(
       ...resumedRunSpend(result),
       durMs: Date.now() - turnStartedAt,
       contextTokens: result.ok ? (result.contextTokens ?? null) : null,
+    });
+    // Not awaited: a text to the operator must not hold this person's reply.
+    void watchPlanAllowance({
+      dataDir: config.paths.data_dir,
+      marks: config.codex?.allowance_alert_percent,
+      model: planModelName(config),
+      alert: deps.alert,
+      readMeter: readCodexMeter,
     });
     if (result.ok) {
       for (const c of result.compactions ?? []) {

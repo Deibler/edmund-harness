@@ -14,26 +14,3 @@ export function backendForModel(model: string): ModelBackend {
     ? "codex"
     : "claude";
 }
-
-export type StoredModelSession = {
-  sessionId: string | null;
-  backend: ModelBackend | null;
-};
-
-/**
- * Decide whether an opaque provider thread may be resumed. Legacy rows with
- * an id and no backend are Claude rows; all cross-provider transitions drop
- * the id so neither CLI can parse the other's transcript format.
- */
-export function transitionModelSession(
-  stored: StoredModelSession,
-  nextBackend: ModelBackend,
-): { sessionId: string | null; priorBackend: ModelBackend | null; switched: boolean } {
-  const priorBackend = stored.backend ?? (stored.sessionId ? "claude" : null);
-  const switched = priorBackend !== null && priorBackend !== nextBackend;
-  return {
-    sessionId: switched ? null : stored.sessionId,
-    priorBackend,
-    switched,
-  };
-}

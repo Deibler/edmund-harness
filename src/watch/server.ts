@@ -7,10 +7,17 @@
  * it, and a call that has run (`/post/<chat>`). A third path lets the
  * command line ask the running watch to do something (`/control`).
  *
+ * The answer to a call that has run can carry a line of context to the
+ * model. Two things ride on that: what the conversation has settled about
+ * something the result names (`Annotate`), and, for a Codex turn, a message
+ * that arrived while it works (src/codex/mid-turn.ts).
+ *
  * An error anywhere in here answers "let it run". A worker waits on this for
  * every tool call it makes: the one thing this must never do is fail closed.
  */
+import { takeForCodexTurn } from "../codex/mid-turn.ts";
 import {
+  HOOK_TIMEOUT_SECONDS,
   type WatchAddress,
   announceWatch,
   lastWatchAddress,
@@ -18,6 +25,7 @@ import {
   withdrawWatch,
 } from "../security/watch/address.ts";
 import { log } from "../util/log.ts";
+import { callsFromCodex } from "./codex-call.ts";
 import type { ToolCall, Watch } from "./service.ts";
 
 type HookBody = {
@@ -25,7 +33,26 @@ type HookBody = {
   tool_input?: unknown;
   tool_use_id?: unknown;
   tool_response?: unknown;
+  cwd?: unknown;
 };
+
+/**
+ * The calls one hook body stands for. A Claude worker's is one call. A Codex
+ * worker says so in its address (`?cli=codex`, codexWatchHookArgs) and its
+ * call is put in the rules' words first (codex-call.ts): a patch that
+ * touches three files is three calls.
+ */
+function callsOf(body: HookBody, cli: string | null): ToolCall[] {
+  const call = callOf(body);
+  if (!call) return [];
+  if (cli !== "codex") return [call];
+  return callsFromCodex({
+    tool_name: call.tool,
+    tool_input: call.input,
+    tool_use_id: call.id,
+    cwd: typeof body.cwd === "string" ? body.cwd : undefined,
+  });
+}
 
 function callOf(body: HookBody): ToolCall | null {
   if (typeof body.tool_name !== "string") return null;
@@ -81,12 +108,14 @@ export function hookAnswerer(
   control: Control,
   keyOf: () => string,
   annotate?: Annotate,
+  now: () => number = () => performance.now(),
 ): HookAnswerer {
   let slowestMs = 0;
   async function answer(req: Request): Promise<Response> {
     if (req.headers.get("authorization") !== `Bearer ${keyOf()}`) {
       return new Response("unauthorized", { status: 401 });
     }
+    const arrived = now();
     const url = new URL(req.url);
     const [, route, rest] = /^\/([a-z]+)(?:\/(.*))?$/.exec(url.pathname) ?? [];
     try {
@@ -95,28 +124,47 @@ export function hookAnswerer(
         return Response.json(await control(String(body.action ?? ""), body));
       }
       const session = rest ? decodeURIComponent(rest) : "";
-      const call = callOf(body);
+      const calls = callsOf(body, url.searchParams.get("cli"));
+      const call = calls[0];
       if (!session || !call) return LET_RUN();
       if (route === "pre") {
         const started = performance.now();
-        const decision = await watch.before(session, call);
+        // The first refusal stops the whole call.
+        for (const each of calls) {
+          const decision = await watch.before(session, each);
+          if (!decision.allow) {
+            slowestMs = Math.max(slowestMs, performance.now() - started);
+            return refusal(decision.reason);
+          }
+        }
         slowestMs = Math.max(slowestMs, performance.now() - started);
-        return decision.allow ? LET_RUN() : refusal(decision.reason);
+        return LET_RUN();
       }
       if (route === "post") {
         // Each on its own: what the watch makes of a result must not cost
         // the model its note, nor the note the watch its look at the result.
         const note = annotate ? beside(annotate, session, call, body.tool_response) : null;
+        let failed: Error | null = null;
         try {
-          await watch.after(session, call, body.tool_response);
+          for (const each of calls) await watch.after(session, each, body.tool_response);
         } catch (err) {
-          if (!note) throw err;
+          failed = err as Error;
+        }
+        // A message that arrived for a Codex turn while it works, handed
+        // over at this tool step. Taken last and only with time to spare: it
+        // counts as seen from here, and an answer that came after the hook
+        // gave up would lose it.
+        const inTime = now() - arrived < HOOK_TIMEOUT_SECONDS.after * 500;
+        const waiting = inTime ? takeForCodexTurn(session, url.searchParams.get("turn")) : null;
+        const context = [note, waiting].filter((part) => part).join("\n\n");
+        if (failed) {
+          if (!context) throw failed;
           log.warn("watch", "a hook call failed inside the watch, and was let run", {
             route,
-            err: (err as Error).message.slice(0, 200),
+            err: failed.message.slice(0, 200),
           });
         }
-        if (note) return withContext(note);
+        if (context) return withContext(context);
       }
       return LET_RUN();
     } catch (err) {

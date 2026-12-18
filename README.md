@@ -73,7 +73,7 @@ learned the expensive way, most of which is not about messaging at all.
   nobody has checked.
 - [Bun](https://bun.sh) 1.4.5 or newer.
 - Claude Code, Codex CLI, or both, installed and logged in. Codex needs
-  0.147.0 or newer.
+  0.179.0 or newer.
 - Full Disk Access for your terminal and for `bun`, to read `chat.db`.
 - For sending: SIP disabled, the boot argument `amfi_get_out_of_my_way=0x1`,
   and Xcode Command Line Tools to build the bridge. Reading works without

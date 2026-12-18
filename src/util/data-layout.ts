@@ -280,6 +280,11 @@ export const DATA_LAYOUT: DataEntry[] = [
     "The last day the daily cost line was written for.",
   ),
   state(
+    "state/plan-allowance.json",
+    "src/alerts/plan-allowance.ts",
+    "Which marks of a plan's allowance the operator has been told of in this window.",
+  ),
+  state(
     "state/browser-sticky.json",
     "src/claude/runner.ts",
     "When each conversation last needed the browser tools, so a restart keeps its worker's tool list.",

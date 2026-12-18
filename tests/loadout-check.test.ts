@@ -30,6 +30,9 @@ describe("the boot loadout check", () => {
 
   test("the daemon passes it", () => {
     const main = readFileSync(join(import.meta.dir, "../src/main.ts"), "utf8");
-    expect(main).toContain("checkLoadout(config.claude.model, config.claude.agent_model)");
+    // The main and sub-agent models, and every other setting a CLI runs.
+    expect(main).toMatch(
+      /checkLoadout\(\s*config\.claude\.model,\s*config\.claude\.agent_model,\s*cliModelRoles\(config\),?\s*\)/,
+    );
   });
 });

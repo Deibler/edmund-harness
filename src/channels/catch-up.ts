@@ -56,6 +56,8 @@ export type CatchUpArgs = {
   /** When set, the sub-worker's cost lands in the spend ledger
    *  (subsystem "catch-up") attributed to this session. */
   spend?: { dataDir: string; sessionKey: string };
+  /** [claude].background_model. */
+  model?: string;
 };
 
 export type CatchUpResult =
@@ -116,18 +118,22 @@ export async function runCatchUp(args: CatchUpArgs): Promise<CatchUpResult> {
 
   const prompt = buildPrompt(tagged, imagePathBlock, args.sinceMs, untilMs, trimmed.length);
 
+  const model = args.model || DEFAULT_MODEL;
   const res = await runModelOneShot({
     // Read is the one built-in it uses: the attachment lines above.
-    args: ["--model", DEFAULT_MODEL, "--permission-mode", "bypassPermissions", "--tools", "Read"],
+    args: ["--model", model, "--permission-mode", "bypassPermissions", "--tools", "Read"],
     input: prompt,
+    // A Codex model is handed the pictures; it cannot open them itself.
+    images: images.map((h) => h.filePath),
     timeoutMs: MAX_WAIT_MS,
   });
   if (args.spend) {
     recordSpend(args.spend.dataDir, {
       sessionKey: args.spend.sessionKey,
       subsystem: "catch-up",
-      model: res.model ?? DEFAULT_MODEL,
+      model: res.model ?? model,
       costUsd: res.costUsd,
+      planTokens: res.planTokens,
       durMs: res.durationMs,
     });
   }

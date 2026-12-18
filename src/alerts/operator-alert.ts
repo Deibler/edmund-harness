@@ -176,10 +176,17 @@ export class OperatorAlert {
     // in daemon.log if the operator needs it.
     const err = params.error.replace(/\s+/g, " ").trim();
     lines.push("", err.length > 400 ? `${err.slice(0, 400)}…` : err);
-    if (isAuthFailure(params.error)) {
+    if (isUsageLimit(params.error)) {
       lines.push(
         "",
-        "Every conversation is down until the login is fixed: run `claude` in Terminal and /login. Scheduled jobs keep retrying for about 8 hours.",
+        "Every conversation on this model is down until the limit resets or credits are added. To answer people meanwhile, set [claude] model to another model. Scheduled jobs keep retrying for about 8 hours.",
+      );
+    } else if (isAuthFailure(params.error)) {
+      lines.push(
+        "",
+        /sign in again/i.test(params.error)
+          ? "Every conversation is down until the login is fixed: run `codex login` in Terminal. Scheduled jobs keep retrying for about 8 hours."
+          : "Every conversation is down until the login is fixed: run `claude` in Terminal and /login. Scheduled jobs keep retrying for about 8 hours.",
       );
     }
     lines.push("", "(auto-alert, daemon.log has full detail)");
@@ -196,9 +203,28 @@ export class OperatorAlert {
  * no alert and their scheduled jobs gave up after 15 minutes of retries.
  */
 export function isAuthFailure(error: string): boolean {
-  return /failed to authenticate|oauth[^.\n]{0,40}expired|login expired|please run \/login|not logged in|authentication_error|invalid (?:api key|authentication credentials)/i.test(
+  // The last is the Codex CLI's: "Your access token could not be refreshed.
+  // Please log out and sign in again." and "Your authentication session could
+  // not be refreshed automatically. Please log out and sign in again." (read
+  // from the 0.179 binary on 2026-12-18, not yet seen in a log). The first
+  // has none of the words the Claude rows look for, which is the shape that
+  // hid three outages. "could not be refreshed" is in Claude's wording too,
+  // so it cannot tell the two apart; "sign in again" is only Codex's.
+  return /failed to authenticate|oauth[^.\n]{0,40}expired|login expired|please run \/login|not logged in|authentication_error|invalid (?:api key|authentication credentials)|sign in again/i.test(
     error,
   );
+}
+
+/**
+ * The account's allowance for the model is spent: "You've hit your usage
+ * limit. … or try again at <time>." (the Codex CLI's wording, read from the
+ * 0.179 binary on 2026-12-18, not yet seen in a log). Like a lost login, every
+ * turn for everyone fails the same way until something outside the harness
+ * changes, here for up to a week. It has none of the words the rows below
+ * look for, so before this it raised no alert and was not retried.
+ */
+export function isUsageLimit(error: string): boolean {
+  return /hit your usage limit/i.test(error);
 }
 
 /**
@@ -207,7 +233,7 @@ export function isAuthFailure(error: string): boolean {
  * human attention; per-turn timeouts on a single YouTube summary don't.
  */
 export function isOperatorActionable(error: string): boolean {
-  if (isAuthFailure(error)) return true;
+  if (isAuthFailure(error) || isUsageLimit(error)) return true;
   const e = error.toLowerCase();
   return (
     e.includes("401") ||
@@ -231,7 +257,9 @@ export function isOperatorActionable(error: string): boolean {
     e.includes("not allowed") ||
     // A CLI update renamed or dropped a flag the harness passes: every spawn
     // fails the same way until the harness is changed to match.
-    /unknown option|unrecognized option|unknown argument/.test(e)
+    // "unexpected argument" is how the Codex CLI says it: `exec resume`
+    // answered `--sandbox` that way (0.179, 2026-12-18).
+    /unknown option|unrecognized option|unknown argument|unexpected argument/.test(e)
   );
 }
 
@@ -267,6 +295,9 @@ export function isRetryable(error: string): boolean {
     e.includes("reach the api server") || // either apostrophe in "can't"
     e.includes("claude exited without result") ||
     /claude exit [1-9]/.test(e) ||
+    // The same two endings from the Codex runner (src/codex/runner.ts).
+    e.includes("codex exited without turn.completed") ||
+    /codex exit [1-9]/.test(e) ||
     // A turn is mid-flight on this session's worker — inherently transient.
     // Without this, a bg-job-done wake-up that collides with a running turn
     // is dropped forever (four generated-image notices were lost this way

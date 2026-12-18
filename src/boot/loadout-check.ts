@@ -6,6 +6,7 @@ import { codexCompatibilityWarning } from "../codex/executable.ts";
 import { backendForModel } from "../model/backend.ts";
 import { findBin } from "../model/mcp-config.ts";
 import { PERSONA_DIR } from "../model/persona.ts";
+import type { ModelRole } from "../model/roles.ts";
 import { skillDirectories } from "../skills/paths.ts";
 
 /**
@@ -48,9 +49,40 @@ function backendWarning(model: string, label: string): string | null {
   return findBin("claude") ? null : `claude CLI not found for ${label} ${JSON.stringify(model)}`;
 }
 
+/**
+ * One warning for each CLI that is missing or too old, naming every setting
+ * that needs it. Only the main and sub-agent models were checked until
+ * 2026-12-18, so a judge or a maintainer set to a model whose CLI was absent
+ * failed at each call instead of saying so once at start.
+ */
+export function roleWarnings(
+  roles: readonly ModelRole[],
+  problemFor: (role: ModelRole) => string | null = (role) =>
+    role.backend === "codex"
+      ? codexCompatibilityWarning()
+      : findBin("claude")
+        ? null
+        : "claude CLI not found",
+): string[] {
+  const settingsByProblem = new Map<string, string[]>();
+  for (const role of roles) {
+    const problem = problemFor(role);
+    if (!problem) continue;
+    settingsByProblem.set(problem, [...(settingsByProblem.get(problem) ?? []), role.setting]);
+  }
+  return [...settingsByProblem].map(
+    ([problem, settings]) => `${problem}; needed by ${settings.join(", ")}`,
+  );
+}
+
 /** `agentModel` is [claude].agent_model. A bad one used to surface only when
- *  each spawn_agent failed in turn; at boot it is one line in the log. */
-export function checkLoadout(model?: string, agentModel?: string): LoadoutReport {
+ *  each spawn_agent failed in turn; at boot it is one line in the log.
+ *  `roles` is every other setting that names a CLI's model (cliModelRoles). */
+export function checkLoadout(
+  model?: string,
+  agentModel?: string,
+  roles: readonly ModelRole[] = [],
+): LoadoutReport {
   const warnings: string[] = [];
 
   if (model) {
@@ -64,6 +96,12 @@ export function checkLoadout(model?: string, agentModel?: string): LoadoutReport
       : backendWarning(agentModel, "[claude].agent_model");
     if (warning) warnings.push(warning);
   }
+  // The two above have their own lines; the rest share one per missing CLI.
+  warnings.push(
+    ...roleWarnings(
+      roles.filter((r) => r.setting !== "[claude].model" && r.setting !== "[claude].agent_model"),
+    ),
+  );
 
   const personaFiles = ["IDENTITY.md", "SOUL.md", "AGENTS.md"].map((name) => {
     const p = join(PERSONA_DIR, name);

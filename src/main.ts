@@ -35,6 +35,7 @@ import { reportRestartAtBoot, startRestartWatch } from "./boot/restart-watch.ts"
 import { crashesSinceLastBoot, describeUptime } from "./boot/runtime-crash.ts";
 import { missingStorage } from "./boot/storage.ts";
 import { Telemetry } from "./boot/telemetry.ts";
+import { wireThreadGap } from "./boot/thread-gap.ts";
 import { wireRecall } from "./boot/wire-recall.ts";
 import { wireRecovery } from "./boot/wire-recovery.ts";
 import { startCallRuntime } from "./calls/runtime.ts";
@@ -86,6 +87,7 @@ import type { InboundMessage } from "./imessage/types.ts";
 import { startWatcher } from "./imessage/watcher.ts";
 import * as intSettings from "./integrations/settings.ts";
 import { backendForModel } from "./model/backend.ts";
+import { cliModelRoles } from "./model/roles.ts";
 import { subjectPathForSession } from "./persona/after-compaction.ts";
 import { sweepAllArchives } from "./persona/archive.ts";
 import { PersonMaintainer } from "./persona/maintainer-observer.ts";
@@ -531,7 +533,11 @@ async function main() {
   // is missing or empty, the daemon still starts — but the warning lines in
   // daemon.log let the operator spot it before the first conversation goes
   // sideways ("why is Edmund ignoring his persona?").
-  const loadout = checkLoadout(config.claude.model, config.claude.agent_model);
+  const loadout = checkLoadout(
+    config.claude.model,
+    config.claude.agent_model,
+    cliModelRoles(config),
+  );
   console.log(formatLoadoutReport(loadout));
   const qosWarning = throttledQosWarning(schedulingPriority());
   if (qosWarning) console.warn("[boot] qos", qosWarning);
@@ -782,6 +788,9 @@ async function main() {
     }),
     locks,
   };
+  // A thread set aside while turns ran on the other CLI is shown what it
+  // missed when it is carried on: this is what reads that.
+  wireThreadGap(deps, config.paths.data_dir);
 
   // Late-bound: the Grok channel is built after the pipeline it feeds.
   let grokRelay: GrokRelay | null = null;

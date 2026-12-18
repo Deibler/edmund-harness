@@ -19,7 +19,7 @@ speaking.
 |---|---|---|
 | macOS on Apple Silicon | Only configuration that has been run. Tested on macOS 26. | `sw_vers` |
 | Bun 1.4.5 or newer | Runtime for the daemon, CLI and dashboard | `bun --version` |
-| Claude Code or Codex CLI, logged in | The chat brain. Install every provider you configure. Codex 0.147.0 or newer. | `claude --version`, `codex --version` |
+| Claude Code or Codex CLI, logged in | The chat brain. Install every provider you configure. Codex 0.179.0 or newer. | `claude --version`, `codex --version` |
 | Xcode Command Line Tools | Builds the bridge dylib | `xcode-select -p` |
 | Full Disk Access | Reading `chat.db` | System Settings, Privacy and Security |
 | SIP off and `amfi_get_out_of_my_way=0x1` | Loading the bridge into Messages.app | `csrutil status`, `nvram boot-args` |

@@ -4,9 +4,12 @@ import {
   isAuthFailure,
   isOperatorActionable,
   isRetryable,
+  isUsageLimit,
 } from "../alerts/operator-alert.ts";
+import { watchPlanAllowance } from "../alerts/plan-allowance.ts";
 import { deliverReply } from "../channels/deliver.ts";
 import { injectIntoRunningTurnAndConfirm } from "../claude/runner.ts";
+import { readCodexMeter } from "../codex/meter.ts";
 import type { Config } from "../config/config.ts";
 import { freshFireBlock } from "../cron/fresh-notes.ts";
 import {
@@ -24,6 +27,7 @@ import { isBrownNoseEvent } from "../ghost/queue.ts";
 import { IDEATION_READY_HEAD, pageStillToGive } from "../ideation/settle.ts";
 import type { ChatDb } from "../imessage/db.ts";
 import { isPermanentSendError } from "../imessage/send.ts";
+import { planModelName } from "../model/roles.ts";
 import { compactConfigFor, reanchorCodexIfNeeded, runModel } from "../model/runner.ts";
 import { ensureSandbox } from "../persona/sandbox.ts";
 import { parseInboundDepth } from "../relay/relay.ts";
@@ -74,7 +78,11 @@ export const CUT_OFF_NOTE = [
 
 /** How many retries a failure gets and how long to wait before this one. */
 export function retryPlan(attempt: number, error: string): { max: number; delayMs: number } {
-  if (!isAuthFailure(error)) return { max: MAX_RETRIES, delayMs: RETRY_DELAY_MS };
+  // A spent allowance is the same kind of outage as a lost login: it ends
+  // when something outside the harness changes, not in fifteen minutes.
+  if (!isAuthFailure(error) && !isUsageLimit(error)) {
+    return { max: MAX_RETRIES, delayMs: RETRY_DELAY_MS };
+  }
   return {
     max: AUTH_MAX_RETRIES,
     delayMs: Math.min(RETRY_DELAY_MS * 2 ** Math.max(0, attempt - 1), AUTH_RETRY_CEILING_MS),
@@ -463,6 +471,13 @@ async function runAndDeliver(
     ...resumedRunSpend(result),
     durMs: Date.now() - started,
     contextTokens: result.ok ? (result.contextTokens ?? null) : null,
+  });
+  void watchPlanAllowance({
+    dataDir: config.paths.data_dir,
+    marks: config.codex?.allowance_alert_percent,
+    model: planModelName(config),
+    alert,
+    readMeter: readCodexMeter,
   });
   if (recurring && result.ok) {
     try {

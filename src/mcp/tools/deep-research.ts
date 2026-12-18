@@ -78,10 +78,15 @@ export function deepResearchTools(ctx: ToolContext): ToolDef[] {
           queries = planHeuristic(args.question, depth);
           via = "heuristic";
         } else {
-          const plan = await planWithHaiku(args.question, depth, undefined, {
-            dataDir: ctx.dataDir,
-            sessionKey: ctx.sessionKey,
-          });
+          const plan = await planWithHaiku(
+            args.question,
+            depth,
+            ctx.config.claude.background_model,
+            {
+              dataDir: ctx.dataDir,
+              sessionKey: ctx.sessionKey,
+            },
+          );
           queries = plan.queries;
           via = plan.ok ? plan.via : "heuristic";
         }

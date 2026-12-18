@@ -57,6 +57,13 @@ describe("a run in a session of its own (a fresh scheduled job)", () => {
       model.indexOf("store.setModelSession(rawInput.sessionKey, result.claudeSessionId"),
     );
     expect(ret).toBeLessThan(model.indexOf("result = await dropRefusedThread("));
-    expect(model).toContain("if (transition.switched && !own) {");
+    // A change of CLI is the conversation's to make, not this run's: it only
+    // reads what would happen, is shown nothing a set-aside thread missed,
+    // and settles none of it.
+    expect(model).toMatch(
+      /= own\s*\? sessionTransition\(rawInput\.sessionKey, config, store\)\s*: await enterModelThread\(/,
+    );
+    expect(model).toContain("if (input.ownSession === true) return none;");
+    expect(ret).toBeLessThan(model.indexOf("settleWhatThreadMissed(store, rawInput.sessionKey"));
   });
 });

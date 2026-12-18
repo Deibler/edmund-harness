@@ -172,6 +172,13 @@ export const ConfigSchema = z.object({
       /** Detached-agent effort. Omitted = inherit the main effort. */
       agent_effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
       /**
+       * Model for the two small helpers that have no setting of their own:
+       * catch-up summaries and the research planner. Like every model
+       * setting, its name decides which CLI runs it (a `gpt-*` name is run
+       * by Codex). It was a constant in each until 2026-12-18.
+       */
+      background_model: z.string().default("claude-haiku-4-5"),
+      /**
        * Effort for the satellite one-shot calls: the person maintainer and
        * its consolidation pass, the ghost, the eval judge, the skill
        * curator, catch-up summaries and the research planner. Omitted = no
@@ -224,6 +231,7 @@ export const ConfigSchema = z.object({
       effort: "high",
       plugin_dirs: [],
       agent_model: "claude-sonnet-5",
+      background_model: "claude-haiku-4-5",
       pool: { enabled: false, max_workers: 6, idle_evict_ms: 600_000 },
       auto_compact: {
         enabled: true,
@@ -264,8 +272,14 @@ export const ConfigSchema = z.object({
        * next turn cold-starts from recent history.
        */
       threshold_tokens: z.number().int().positive().optional(),
+      /**
+       * Text the operator when the ChatGPT plan's allowance passes each of
+       * these, once per window. At 100 every turn on a GPT model fails until
+       * the window starts over. Empty turns the alert off.
+       */
+      allowance_alert_percent: z.array(z.number().min(1).max(100)).default([75, 90]),
     })
-    .default({}),
+    .default({ allowance_alert_percent: [75, 90] }),
   paths: z
     .object({
       chat_db: z.string().default("~/Library/Messages/chat.db"),
