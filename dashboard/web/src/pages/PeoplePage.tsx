@@ -13,7 +13,7 @@ export function PeoplePage() {
     <div>
       <PageHeader
         title="People maintainer"
-        description="Haiku pass that keeps persona/people/*.md and persona/groups/*.md current after each reply."
+        description="Manage how Edmund updates personal and group notes after each reply."
         actions={
           <Button
             variant="primary"

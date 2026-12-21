@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { IDEATION_ID, IdeationStore, ideationsDir } from "./store.ts";
@@ -56,8 +57,18 @@ export function portalIdeas(dataDir: string, sessionKey: string): PortalIdeas {
   }
 }
 
+/** Unpublished review copies are private to the operator, outside /i/:id. */
+export function draftDirectory(dataDir: string, sessionKey: string): string {
+  return join(
+    ideationsDir(dataDir),
+    "drafts",
+    createHash("sha256").update(sessionKey).digest("hex"),
+  );
+}
+
 /** Delete every page, run and thread kept for this person. Returns pages removed. */
 export function eraseIdeations(dataDir: string, sessionKey: string): number {
+  rmSync(draftDirectory(dataDir, sessionKey), { recursive: true, force: true });
   if (!existsSync(join(dataDir, "db", "ideations.db"))) return 0;
   const store = new IdeationStore(dataDir);
   try {

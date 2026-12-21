@@ -1,4 +1,7 @@
 import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { type OneShotResult, runClaudeOneShot } from "../claude/one-shot.ts";
 import {
   type CodexAgentMessage,
@@ -18,6 +21,10 @@ export type ModelOneShotInput = {
   args: string[];
   input: string;
   timeoutMs: number;
+  /** Require a provider-constrained final answer. Only the schema is written to disk. */
+  outputSchema?: object;
+  /** Keep the minimal filesystem and offline shell even with a scoped MCP server. */
+  restrictHost?: boolean;
   env?: Record<string, string>;
   cwd?: string;
   /**
@@ -31,10 +38,23 @@ export type ModelOneShotInput = {
 };
 
 /** Route satellite model calls through the same model-name convention as turns. */
-export function runModelOneShot(opts: ModelOneShotInput): Promise<OneShotResult> {
+export async function runModelOneShot(opts: ModelOneShotInput): Promise<OneShotResult> {
   const model = argValue(opts.args, "--model") ?? "";
-  if (backendForModel(model) === "claude") return runClaudeOneShot(opts);
-  return runCodexOneShot(opts, model);
+  if (!opts.outputSchema)
+    return backendForModel(model) === "claude"
+      ? runClaudeOneShot(opts)
+      : runCodexOneShot(opts, model);
+  const schema = JSON.stringify(opts.outputSchema);
+  if (backendForModel(model) === "claude")
+    return runClaudeOneShot({ ...opts, args: [...opts.args, "--json-schema", schema] });
+  const dir = mkdtempSync(join(tmpdir(), "edmund-shape-"));
+  try {
+    const filename = join(dir, "schema.json");
+    writeFileSync(filename, schema, { mode: 0o600 });
+    return await runCodexOneShot(opts, model, filename);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 /**
@@ -114,7 +134,11 @@ export function codexOneShotPlan(
   };
 }
 
-function runCodexOneShot(opts: ModelOneShotInput, model: string): Promise<OneShotResult> {
+function runCodexOneShot(
+  opts: ModelOneShotInput,
+  model: string,
+  schemaFile?: string,
+): Promise<OneShotResult> {
   return new Promise((resolve) => {
     const startedAt = Date.now();
     const plan = codexOneShotPlan(opts.args);
@@ -133,10 +157,12 @@ function runCodexOneShot(opts: ModelOneShotInput, model: string): Promise<OneSho
         contextWindowTokens: positiveInt(process.env.EDMUND_CODEX_CONTEXT_WINDOW_TOKENS),
         systemPrompt: plan.systemPrompt,
         mcpConfig: plan.mcpConfig,
-        guest: plan.guest,
-        sandboxed: plan.sandboxed,
+        guest: !!opts.restrictHost || plan.guest,
+        sandboxed: !opts.restrictHost && plan.sandboxed,
         images: (opts.images ?? []).map((preparedPath) => ({ preparedPath })),
         ephemeral: true,
+        outputSchemaPath: schemaFile,
+        noWebSearch: !!opts.restrictHost || (!!schemaFile && plan.guest),
       });
     } catch (err) {
       resolve(failedResult((err as Error).message, null, "", startedAt, model));
@@ -219,8 +245,8 @@ function runCodexOneShot(opts: ModelOneShotInput, model: string): Promise<OneSho
       }
     };
 
-    child.stdout.on("data", (chunk: Buffer) => {
-      stdout += chunk.toString("utf8");
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+      stdout += chunk;
       let newline = stdout.indexOf("\n");
       while (newline !== -1) {
         consume(stdout.slice(0, newline));

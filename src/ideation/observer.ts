@@ -4,11 +4,12 @@ import type { ChatDb } from "../imessage/db.ts";
 import { readPersonFile } from "../persona/crud.ts";
 import { hostAccess } from "../security/policy.ts";
 import type { ContactBook } from "../sessions/contacts.ts";
-import { type SessionKey, chatIdFromKey } from "../sessions/key.ts";
+import { type SessionKey, chatIdFromKey, isGroupSession, isSmsSession } from "../sessions/key.ts";
 import { chatGuidsForSession } from "../sessions/session-scope.ts";
 import { log } from "../util/log.ts";
 import { startBuild } from "./build.ts";
 import { sweepDeliveries } from "./delivery.ts";
+import { audienceMatches, isEdition } from "./edition.ts";
 import { mayRun, runIdeator } from "./ideator.ts";
 import { nextLookMs } from "./pacing.ts";
 import { firstName, heldPage, heldPageText } from "./settle.ts";
@@ -89,13 +90,22 @@ export class IdeationObserver {
   ) {}
 
   onMainReplied(sessionKey: SessionKey): void {
-    if (this.stopped || !this.mayLookAt(sessionKey)) return;
+    // An explicitly reviewed group page may be delivered. Never run the
+    // personal ideator on the group or look up a member's private profile.
+    const group = isGroupSession(sessionKey);
+    if (this.stopped || (!group && !this.mayLookAt(sessionKey))) return;
     try {
+      if (
+        group &&
+        !this.deps.store.listUndelivered().some((p) => p.sessionKey === sessionKey && isEdition(p))
+      )
+        return;
       const n = this.sweep(sessionKey);
       if (n > 0) log.info("ideation", "page link delivered", { session: sessionKey, n });
     } catch (err) {
       log.warn("ideation", "delivery sweep failed", { err: (err as Error).message });
     }
+    if (group) return;
     const existing = this.pending.get(sessionKey);
     if (existing) clearTimeout(existing);
     const t = setTimeout(() => {
@@ -114,16 +124,25 @@ export class IdeationObserver {
    */
   heldPageBlock(sessionKey: SessionKey, nowMs = Date.now()): { id: string; block: string } | null {
     const { store } = this.deps;
-    if (this.stopped || !this.mayLookAt(sessionKey)) return null;
+    const group = isGroupSession(sessionKey);
+    if (this.stopped || (!group && !this.mayLookAt(sessionKey))) return null;
     try {
+      if (
+        group &&
+        !store.listUndelivered().some((p) => p.sessionKey === sessionKey && isEdition(p))
+      )
+        return null;
       this.sweep(sessionKey);
       const page = heldPage(store, sessionKey, nowMs);
-      if (!page) return null;
+      if (!page || !audienceMatches(page, this.deps.config, this.deps.chatDb)) return null;
       log.info("ideation", "held page offered in this turn", {
         session: sessionKey,
         page: page.id,
       });
-      return { id: page.id, block: heldPageText(page, this.nameFor(sessionKey)) };
+      return {
+        id: page.id,
+        block: heldPageText(page, group ? "this group" : this.nameFor(sessionKey)),
+      };
     } catch (err) {
       log.warn("ideation", "held page check failed", { err: (err as Error).message });
       return null;
@@ -138,7 +157,7 @@ export class IdeationObserver {
   /** Mark the pages whose link has been sent, on whichever line the conversation is. */
   private sweep(sessionKey: SessionKey): number {
     const { store, chatDb, contacts, sms } = this.deps;
-    const conversation = smsConversationOf(sessionKey);
+    const conversation = isSmsSession(sessionKey) ? chatIdFromKey(sessionKey) : null;
     if (conversation) return sms ? sweepSmsDeliveries(store, sms, sessionKey, conversation) : 0;
     return sweepDeliveries(
       store,

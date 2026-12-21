@@ -2,16 +2,19 @@
 @tailwind components;
 @tailwind utilities;
 
+/* The operator dashboard shares Edmund's paper, ink and copper with the portal. */
 :root {
-  --bg: 11 13 16;
-  --fg: 229 231 235;
-  --muted: 148 163 184;
-  --accent: 99 102 241;
-  --border: 38 42 48;
-  --card: 17 20 25;
-  --danger: 248 113 113;
-  --warn: 251 191 36;
-  --ok: 74 222 128;
+  color-scheme: light;
+  --bg: 245 241 232;
+  --fg: 20 33 61;
+  --muted: 86 101 122;
+  --accent: 154 76 15;
+  --copper: 184 101 27;
+  --border: 223 219 209;
+  --card: 255 253 249;
+  --danger: 172 51 52;
+  --warn: 145 85 8;
+  --ok: 23 106 77;
 }
 
 html,
@@ -21,7 +24,60 @@ body,
 }
 
 body {
-  font-feature-settings: "cv11", "ss01", "ss03";
+  font-variant-numeric: tabular-nums;
+}
+
+@layer base {
+  input[type="checkbox"], input[type="radio"] {
+    accent-color: rgb(var(--accent));
+    inline-size: 1rem;
+    block-size: 1rem;
+    flex-shrink: 0;
+    cursor: pointer;
+  }
+  input:disabled { cursor: not-allowed; }
+  select, textarea { max-width: 100%; }
+  select { cursor: pointer; min-height: 2.25rem; }
+  :focus-visible {
+    outline: 2px solid rgb(var(--copper));
+    outline-offset: 3px;
+  }
+}
+@layer components {
+  .panel {
+    background-color: rgb(var(--card));
+    border: 1px solid rgb(var(--border));
+    border-radius: 1rem;
+    box-shadow: 0 2px 4px rgb(var(--fg) / 0.025);
+  }
+  .eyebrow {
+    @apply text-[10.5px] font-semibold uppercase tracking-[0.14em] text-muted;
+  }
+  .nav-item {
+    @apply flex w-full min-h-10 items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors;
+  }
+  .nav-item[aria-current="page"] {
+    color: rgb(var(--accent));
+    background: rgb(var(--copper) / 0.12);
+    font-weight: 600;
+  }
+  .nav-item:not([aria-current="page"]):hover {
+    background: rgb(var(--fg) / 0.05);
+  }
+  .nav-item svg { flex-shrink: 0; stroke-width: 1.7; }
+  .nav-list { scrollbar-width: thin; scrollbar-color: transparent transparent; }
+  .nav-list:hover { scrollbar-color: rgb(var(--border)) transparent; }
+  .dashboard-main { overflow-wrap: anywhere; }
+  .dashboard-main :is(td, th) { overflow-wrap: normal; }
+  .dashboard-main code { overflow-wrap: anywhere; }
+  .dashboard-main :is(input:not([type="checkbox"],[type="radio"]),select,textarea) {
+    border-color: rgb(var(--fg) / 0.19);
+  }
+  @media (max-width: 639px) {
+    .dashboard-main input:not([type="checkbox"],[type="radio"]), .dashboard-main textarea, .dashboard-main select {
+      font-size: 16px;
+    }
+  }
 }
 
 ::-webkit-scrollbar {
@@ -45,6 +101,11 @@ body {
 }
 
 @keyframes fadeIn {
-  from { opacity: 0; transform: translateY(2px); }
-  to { opacity: 1; transform: translateY(0); }
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reveal, [data-state="open"] > .reveal { animation: none; }
+  .dashboard-main *, .nav-item { transition: none; }
 }

@@ -31,6 +31,8 @@ PIN.
 
 ## Pages
 
+Use **Search pages** or **⌘ K** (**Ctrl K** on Windows and Linux) to find a page or setting. On a phone, open the menu at the top left. The **Settings** button switches between settings and the main navigation.
+
 | Page | What it shows or does |
 |---|---|
 | Overview | Spend rollups, recent turns, activity |
@@ -39,6 +41,7 @@ PIN.
 | Cron | Scheduled and one-shot jobs, create and delete |
 | Agents, Bg jobs | Sub-agents and background tool jobs, with logs and results |
 | Brown nose | Proactive state per session: queued fires, hours, enable, disable, invoke |
+| [Wrapped](../integrations/wrapped/README.md) | Draft, review and send personal or group recaps. More chats lets you choose people outside the recommendations. |
 | Recall | Index stats, reindex |
 | People | Maintainer state |
 | Media | Generated and received media by session |

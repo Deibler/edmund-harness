@@ -52,7 +52,7 @@ export function SessionDetailPage() {
         }
       />
       {s ? (
-        <div className="flex gap-2 mb-4 text-xs text-muted">
+        <div className="flex flex-wrap gap-2 mb-4 text-xs text-muted">
           <Badge tone={s.isGroup ? "accent" : "neutral"}>{s.isGroup ? "group" : "dm"}</Badge>
           <span>Last in: {fmtTime(s.lastInboundMs)}</span>
           <span>Last out: {fmtTime(s.lastOutboundMs)}</span>

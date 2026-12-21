@@ -123,6 +123,7 @@ describe("serveIdeation", () => {
     const res = s.get(`/i/${s.id}/`);
     expect(res?.status).toBe(200);
     expect(res?.headers.get("content-security-policy")).toBe(IDEATION_CSP);
+    expect(res?.headers.get("cache-control")).toContain("no-transform");
     expect(IDEATION_CSP).toContain("sandbox allow-scripts");
     expect(IDEATION_CSP).not.toContain("allow-same-origin");
     expect(IDEATION_CSP).toContain("connect-src 'none'");

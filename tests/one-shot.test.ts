@@ -8,6 +8,23 @@ import { describe, expect, test } from "bun:test";
 import { parseOneShotStream } from "../src/claude/one-shot.ts";
 
 describe("parseOneShotStream", () => {
+  test("structured calls require the provider's successful structured result", () => {
+    const chatter = JSON.stringify({
+      type: "assistant",
+      message: { content: [{ type: "text", text: '{"ids":[10]}' }] },
+    });
+    const finish = (extra: object) =>
+      parseOneShotStream(
+        `${chatter}\n${JSON.stringify({ type: "result", result: "raw", total_cost_usd: 0.42, ...extra })}`,
+        true,
+      );
+    expect(finish({}).text).toBe("");
+    expect(finish({ is_error: true, structured_output: { ids: [1] } }).text).toBe("");
+    expect(finish({ structured_output: { ids: [2, 3] } })).toMatchObject({
+      text: '{"ids":[2,3]}',
+      costUsd: 0.42,
+    });
+  });
   test("extracts result text, cost, usage, model, num_turns", () => {
     const stdout = [
       JSON.stringify({ type: "system", subtype: "init", model: "claude-haiku-4-5" }),

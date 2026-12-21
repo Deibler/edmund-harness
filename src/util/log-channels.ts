@@ -138,6 +138,7 @@ const BY_CHANNEL: Partial<Record<Channel, string[]>> = {
     "brown-nose-outcome",
     "brown-nose-queue",
     "ideation",
+    "wrapped",
     "announce",
   ],
   agent: ["agent", "agents", "agent-runner", "bg", "bg-jobs", "bg-runner"],

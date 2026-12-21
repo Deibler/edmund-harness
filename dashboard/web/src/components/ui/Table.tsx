@@ -3,26 +3,38 @@ import type { HTMLAttributes, PropsWithChildren, TdHTMLAttributes, ThHTMLAttribu
 
 export function Table({ className, ...rest }: HTMLAttributes<HTMLTableElement>) {
   return (
-    <div className="overflow-auto">
+    <div className="max-w-full overflow-x-auto">
       <table className={cn("w-full text-sm", className)} {...rest} />
     </div>
   );
 }
 
 export function Thead({ children }: PropsWithChildren) {
-  return <thead className="bg-card text-muted text-xs uppercase tracking-wider">{children}</thead>;
+  return (
+    <thead className="bg-fg/[0.035] text-muted text-[11px] uppercase tracking-[0.08em]">
+      {children}
+    </thead>
+  );
 }
 
 export function Tr({ className, ...rest }: HTMLAttributes<HTMLTableRowElement>) {
-  return <tr className={cn("border-b border-border hover:bg-card/70", className)} {...rest} />;
+  return (
+    <tr
+      className={cn("border-b border-border last:border-b-0 hover:bg-fg/[0.025]", className)}
+      {...rest}
+    />
+  );
 }
 
 export function Th({ className, ...rest }: ThHTMLAttributes<HTMLTableCellElement>) {
   return (
-    <th className={cn("text-left font-medium px-3 py-2 whitespace-nowrap", className)} {...rest} />
+    <th
+      className={cn("text-left font-semibold px-4 py-3 whitespace-nowrap", className)}
+      {...rest}
+    />
   );
 }
 
 export function Td({ className, ...rest }: TdHTMLAttributes<HTMLTableCellElement>) {
-  return <td className={cn("px-3 py-2 align-middle", className)} {...rest} />;
+  return <td className={cn("px-4 py-3 align-middle", className)} {...rest} />;
 }

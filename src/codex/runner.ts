@@ -94,6 +94,8 @@ export type CodexExecArgsInput = {
   sandboxed?: boolean;
   resumeSessionId?: string | null;
   ephemeral?: boolean;
+  /** Private, temporary JSON Schema for a one-shot call. */
+  outputSchemaPath?: string;
   additionalWritableDirs?: string[];
   /** The security watch's hooks (codexWatchHookArgs). A worker started
    *  without them is a worker nothing is watching. */
@@ -114,6 +116,7 @@ export function buildCodexExecArgs(input: CodexExecArgsInput): string[] {
     "--skip-git-repo-check",
   );
   if (input.ephemeral) args.push("--ephemeral");
+  if (input.outputSchemaPath) args.push("--output-schema", input.outputSchemaPath);
   // Codex's own sub-agents stay off: the harness has its own (spawn_agent),
   // tracked and watched, and a model that is told to "spawn an agent" must
   // not find a second tool of that name. `features.multi_agent=false` below

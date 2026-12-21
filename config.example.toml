@@ -38,6 +38,7 @@ agent_model = "claude-sonnet-5"
 # setting of their own.
 # background_model = "claude-haiku-4-5"
 #
+background_model = "claude-haiku-5-5"
 # Every model setting in this file is run by the CLI its name belongs to: a
 # `gpt-*` (or `o3`, `codex-*`) name by Codex, anything else by Claude Code.
 # They mix freely: a Claude main model with Codex sub-agents, a Codex main

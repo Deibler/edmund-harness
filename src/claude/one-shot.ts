@@ -54,7 +54,7 @@ type StreamFacts = {
 };
 
 /** Pure parser over the CLI's NDJSON stdout — unit-testable without spawning. */
-export function parseOneShotStream(stdout: string): StreamFacts {
+export function parseOneShotStream(stdout: string, structured = false): StreamFacts {
   const facts: StreamFacts = { text: "", costUsd: null, usage: null, model: null, numTurns: null };
   let lastAssistantText = "";
   for (const line of stdout.split("\n")) {
@@ -66,6 +66,8 @@ export function parseOneShotStream(stdout: string): StreamFacts {
       model?: string;
       message?: { model?: string; content?: Array<{ type?: string; text?: string }> };
       result?: unknown;
+      structured_output?: unknown;
+      is_error?: boolean;
       total_cost_usd?: number;
       usage?: OneShotUsage;
       num_turns?: number;
@@ -84,13 +86,18 @@ export function parseOneShotStream(stdout: string): StreamFacts {
       if (texts.length > 0) lastAssistantText = texts.join("\n");
     }
     if (evt.type === "result") {
-      if (typeof evt.result === "string" && evt.result.trim()) facts.text = evt.result;
+      if (structured) {
+        facts.text =
+          !evt.is_error && evt.structured_output != null
+            ? JSON.stringify(evt.structured_output)
+            : "";
+      } else if (typeof evt.result === "string" && evt.result.trim()) facts.text = evt.result;
       if (typeof evt.total_cost_usd === "number") facts.costUsd = evt.total_cost_usd;
       if (evt.usage && typeof evt.usage === "object") facts.usage = evt.usage;
       if (typeof evt.num_turns === "number") facts.numTurns = evt.num_turns;
     }
   }
-  if (!facts.text) facts.text = lastAssistantText;
+  if (!structured && !facts.text) facts.text = lastAssistantText;
   return facts;
 }
 
@@ -157,7 +164,7 @@ export function runClaudeOneShot(opts: {
       child.stderr?.off("data", onErr);
       child.off("error", onSpawnError);
       child.off("close", onClose);
-      const facts = parseOneShotStream(stdout);
+      const facts = parseOneShotStream(stdout, opts.args.includes("--json-schema"));
       const failed = error !== null || status !== 0 || facts.text.trim().length === 0;
       resolve({
         ok: !failed,
@@ -178,8 +185,8 @@ export function runClaudeOneShot(opts: {
       });
     };
 
-    const onOut = (c: Buffer) => {
-      stdout += c.toString("utf8");
+    const onOut = (c: string) => {
+      stdout += c;
     };
     const onErr = (c: Buffer) => {
       stderr += c.toString("utf8");
@@ -201,7 +208,7 @@ export function runClaudeOneShot(opts: {
       settle(`timed out after ${Math.round(opts.timeoutMs / 1000)}s`, null);
     }, opts.timeoutMs);
 
-    child.stdout.on("data", onOut);
+    child.stdout.setEncoding("utf8").on("data", onOut);
     child.stderr.on("data", onErr);
     child.on("error", onSpawnError);
     child.on("close", onClose);

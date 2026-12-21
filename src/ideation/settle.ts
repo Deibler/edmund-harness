@@ -9,13 +9,14 @@ import { type BrownNosePrefs, DEFAULT_ACTIVE_HOURS_DM, GhostPrefsStore } from ".
 import type { ChatDb } from "../imessage/db.ts";
 import { readPersonFile } from "../persona/crud.ts";
 import { ContactBook } from "../sessions/contacts.ts";
-import { type SessionKey, chatIdFromKey } from "../sessions/key.ts";
+import { type SessionKey, chatIdFromKey, isSmsSession } from "../sessions/key.ts";
 import { chatGuidsForSession } from "../sessions/session-scope.ts";
 import { SmsStore } from "../sms/store.ts";
 import { log } from "../util/log.ts";
 import { sweepDeliveries } from "./delivery.ts";
+import { audienceMatches, isEdition } from "./edition.ts";
 import { isHeld } from "./pacing.ts";
-import { smsConversationOf, sweepSmsDeliveries } from "./sms-source.ts";
+import { sweepSmsDeliveries } from "./sms-source.ts";
 import { type Ideation, IdeationStore } from "./store.ts";
 
 /**
@@ -156,6 +157,13 @@ export function ideationReadyMessage(
   name: string,
   kind: DeliveryPlan["kind"] = "soon",
 ): string {
+  if (isEdition(i))
+    return [
+      `${IDEATION_READY_HEAD} for ${name} · year in review]`,
+      "This is a private year in review for this chat. Offer the link in a short, warm message. Keep the details for the page. If the moment is wrong, reply KEEP_QUIET.",
+      `Suggested wording: ${i.pitch}`,
+      `Link on its own line: ${i.url}`,
+    ].join("\n");
   const when =
     kind === "soon"
       ? "You finished it a little while ago."
@@ -180,6 +188,13 @@ export function ideationReadyMessage(
  * any injected context as a task and wedges it into an unrelated reply.
  */
 export function heldPageText(i: Ideation, name: string): string {
+  if (isEdition(i))
+    return [
+      `[Private year in review for ${name}]`,
+      "Only if this turn has a natural opening, offer this chat its year in review once. Answer their question first. Otherwise say nothing about it. Keep the details for the page.",
+      `Suggested wording: ${i.pitch}`,
+      `Link on its own line: ${i.url}`,
+    ].join("\n");
   return [
     "---",
     "",
@@ -313,17 +328,20 @@ const PAGE_ID_IN_EVENT = /\/i\/([0-9a-f]{32})\//;
  * sense, and his conversation history shows what he already sent.
  */
 export function pageStillToGive(
-  config: Pick<Config, "paths" | "contacts">,
+  config: Config,
   sessionKey: string,
   systemEvent: string,
   chatDb?: ChatDb,
 ): boolean {
   const id = systemEvent.match(PAGE_ID_IN_EVENT)?.[1];
-  if (!id || !existsSync(join(config.paths.data_dir, "db", "ideations.db"))) return true;
+  const edition =
+    systemEvent.startsWith(IDEATION_READY_HEAD) &&
+    systemEvent.split("\n")[0]?.endsWith("· year in review]");
+  if (!id || !existsSync(join(config.paths.data_dir, "db", "ideations.db"))) return !edition;
   let store: IdeationStore | null = null;
   try {
     store = new IdeationStore(config.paths.data_dir);
-    const conversation = smsConversationOf(sessionKey);
+    const conversation = isSmsSession(sessionKey) ? chatIdFromKey(sessionKey) : null;
     if (conversation) {
       // The link, if it was given, is in the text-message line's transcript.
       const sms = new SmsStore(config.paths.data_dir);
@@ -338,12 +356,20 @@ export function pageStillToGive(
       sweepDeliveries(store, chatDb, sessionKey, guids);
     }
     const row = store.get(id);
-    return row !== null && row.status === "ready" && row.deliveredMs === null;
+    return (
+      row !== null &&
+      row.status === "ready" &&
+      row.deliveredMs === null &&
+      (!edition ||
+        (row.sessionKey === sessionKey &&
+          isEdition(row) &&
+          audienceMatches(row, config, chatDb, true)))
+    );
   } catch (err) {
     log.warn("ideation", "could not check whether a page was given", {
       err: (err as Error).message,
     });
-    return true;
+    return !edition;
   } finally {
     store?.close();
   }

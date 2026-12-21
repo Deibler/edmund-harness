@@ -68,6 +68,16 @@ a new rule matters more than one in it, move the weakest out: list it in
 are still read.`;
 
 /**
+ * Shared by both prompts. A rule here is read on every turn, so one that says
+ * to write in someone's shorthand outranks the voice in the identity file.
+ */
+const OWN_VOICE = `- It never tells me to write like them. How long, how blunt and how playful to
+  be are fair rules. Copying their slang, casing, spelling or emojis is not: I
+  sound like myself with everyone. A standing rule that says to copy them is
+  contradicted by this one. Retire it, and keep any part about length or tone
+  as a new rule.`;
+
+/**
  * Shared by both prompts: what the answer looks like, and that every rule in
  * the list today has to be accounted for in it (standing.ts has why).
  */
@@ -115,6 +125,7 @@ WHAT MAKES A GOOD PRINCIPLE
 - It is SPECIFIC to this person. "Be encouraging" is true of everyone and
   therefore worthless here.
 - Cite the dates of the observations it came from, so it can be audited later.
+${OWN_VOICE}
 
 REJECTIONS ARE PRINCIPLES TOO — and they are the ones most often missed.
 What does this person consistently NOT take? What advice have they been given
@@ -204,6 +215,8 @@ CONTRADICTS one, correct or retire it and say so in "revised". Do not wave
 through a rule the log contradicts, and do not reword one it does not.
 
 ${ARCHIVE_RULE}
+
+${OWN_VOICE}
 
 ${ONE_RULE}
 

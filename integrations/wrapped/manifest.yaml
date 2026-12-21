@@ -1,0 +1,8 @@
+name: wrapped
+display_name: Edmund Wrapped
+description: Operator-initiated year in review for one active conversation.
+version: 0.1.0
+# A local, on-demand application. No assistant tool, daemon, or scheduled sweep.
+access:
+  sessions: []
+external_deps: ["Google Chrome"]

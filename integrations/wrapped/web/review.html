@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Edmund Wrapped · Private preview</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: #0a1734;
+        color: #14213d;
+        font:
+          16px/1.45 "Avenir Next",
+          system-ui,
+          sans-serif;
+      }
+      iframe {
+        position: fixed;
+        inset: 0;
+        border: 0;
+        width: 100%;
+        height: 100%;
+      }
+      aside {
+        position: fixed;
+        top: 20px;
+        right: clamp(16px, 4vw, 80px);
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        color: #fff7e7;
+      }
+      body.light aside {
+        color: #18213a;
+      }
+      button,
+      select,
+      a {
+        font: inherit;
+        color: inherit;
+        text-decoration: none;
+        border: 0;
+        background: none;
+        cursor: pointer;
+        font-weight: 600;
+        min-height: 44px;
+      }
+      aside button,
+      select {
+        border: 1px solid color-mix(in srgb, currentColor 45%, transparent);
+        border-radius: 24px;
+        padding: 0 16px;
+        font-size: 14px;
+      }
+      select {
+        appearance: none;
+        padding-right: 32px;
+      }
+      option {
+        color: #14213d;
+        background: #fff9ee;
+      }
+      label {
+        position: relative;
+      }
+      label > svg {
+        position: absolute;
+        right: 12px;
+        top: calc(50% - 7px);
+        width: 14px;
+        pointer-events: none;
+      }
+      dialog {
+        margin: 0 0 0 auto;
+        width: min(100%, 460px);
+        height: 100dvh;
+        max-height: 100dvh;
+        max-width: 100%;
+        padding: 32px;
+        background: #faf6ee;
+        color: #14213d;
+        border: 0;
+      }
+      dialog::backdrop {
+        background: #06153180;
+      }
+      header,
+      footer,
+      a {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+      }
+      h1,
+      h2 {
+        font:
+          normal 34px/1.1 Charter,
+          Georgia,
+          serif;
+        letter-spacing: -1px;
+        margin: 12px 0;
+      }
+      h2 {
+        font-size: 24px;
+        margin-top: 24px;
+        letter-spacing: 0;
+      }
+      p {
+        margin: 8px 0 16px;
+      }
+      header,
+      p,
+      small {
+        color: #526073;
+      }
+      header button {
+        font-size: 24px;
+        width: 44px;
+      }
+      a {
+        border-block: 1px solid #14213d29;
+        padding: 12px 0;
+      }
+      figure {
+        border-radius: 18px;
+        background: #f3ebd9;
+        overflow: hidden;
+        margin: 12px 0;
+      }
+      figure img {
+        width: 100%;
+        display: block;
+      }
+      figcaption {
+        padding: 12px 16px;
+        font-size: 14px;
+      }
+      blockquote {
+        margin: 8px 0 0;
+        background: #eae5db;
+        border-radius: 16px 16px 16px 3px;
+        padding: 16px;
+      }
+      fieldset {
+        border: none;
+        padding: 0;
+        margin: 20px 0;
+      }
+      fieldset label {
+        display: block;
+        border-top: 1px solid #14213d25;
+        padding: 12px 0;
+        font-weight: 600;
+      }
+      small {
+        font-size: 14px;
+        font-weight: 400;
+        display: block;
+      }
+      label small {
+        margin-left: 26px;
+      }
+      input {
+        accent-color: #14213d;
+        margin-right: 8px;
+      }
+      footer button {
+        border-radius: 8px;
+        padding: 8px 16px;
+        background: #14213d;
+        color: #fff;
+      }
+      #status {
+        color: #245340;
+        font-weight: 600;
+      }
+      @media (max-width: 600px) {
+        aside {
+          top: 12px;
+          gap: 4px;
+        }
+        aside button,
+        select {
+          padding: 0 12px;
+          font-size: 13px;
+        }
+        select {
+          padding-right: 28px;
+        }
+        dialog {
+          padding: 20px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <iframe title="Recipient preview" src="sky.html" id="page"></iframe>
+    <aside>
+      <label
+        ><select aria-label="Design">
+          <option value="sky">Night sky</option>
+          <option value="grooves">On repeat</option>
+          <option value="paper">Field notes</option>
+        </select>
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8">
+          <path d="m3 6 5 5 5-5" /></svg
+      ></label>
+      <button id="review">Review</button>
+    </aside>
+    <dialog aria-labelledby="title">
+      <header>Private preview · {{year}}<button aria-label="Close">×</button></header>
+      <h1 id="title">For {{person}}</h1>
+      <p>One direct conversation. They wrote on {{active}} of the last {{window}} days.</p>
+      <a target="_blank" rel="noreferrer" href="sky.html">Open recipient view <span>↗</span></a>
+      <h2>Story review</h2>
+      <p>
+        Check the quotes against their messages. Is there a detail they’ll remember? Does anything feel
+        too private, overstated or out of character?
+      </p>
+      <h2>Message preview</h2>
+      <blockquote>{{invite}}</blockquote>
+      {{card}}
+      <fieldset>
+        <label
+          ><input name="delivery" type="radio" value="reply" checked />During a conversation<small
+            >Offer the link when it fits a reply.</small
+          ></label
+        >
+        <label
+          ><input name="delivery" type="radio" value="direct" />A separate message<small
+            >Use their next available messaging window.</small
+          ></label
+        >
+      </fieldset>
+      <footer><button id="try">Simulate delivery</button></footer>
+      <p id="status" role="status"></p>
+      <small>Local mockup. No messages or links leave this preview.</small>
+    </dialog>
+    <script>
+      const dialog = document.querySelector("dialog"),
+        design = document.querySelector("select"),
+        frame = document.querySelector("iframe");
+      document.querySelector("#review").onclick = () => dialog.showModal();
+      document.querySelector("header button").onclick = () => dialog.close();
+      const statusText = document.getElementById("status");
+      design.onchange = () => {
+        document.body.classList.toggle("light", design.value !== "sky");
+        frame.src = document.querySelector("a").href = design.value + ".html";
+        if (document.querySelector("#og")) document.querySelector("#og").src = design.value + ".jpg";
+        statusText.innerText = "";
+      };
+      document.querySelector("fieldset").onchange = () => (statusText.innerText = "");
+      document.querySelector("#try").onclick = () => {
+        statusText.innerText =
+          "Simulation only. " +
+          design.selectedOptions[0].textContent +
+          (document.querySelector(":checked[value=direct]")
+            ? " would go into this person’s queue."
+            : " would wait for a natural opening in this chat.");
+      };
+      frame.onload = () => frame.focus();
+    </script>
+  </body>
+</html>

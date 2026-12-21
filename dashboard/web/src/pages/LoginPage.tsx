@@ -3,6 +3,7 @@ import { Input } from "@/components/ui/Input";
 import { useAuth } from "@/features/auth/AuthContext";
 import { useEffect, useId, useState } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
+import logo from "../../media/logo.png";
 
 export function LoginPage() {
   const { login, status, loading } = useAuth();
@@ -18,6 +19,9 @@ export function LoginPage() {
 
   // Where the person was going when they were asked to sign in. The Texts
   // app opens /texts: sent to "/" after the PIN, it showed the dashboard.
+  useEffect(() => {
+    document.title = "Sign in · Edmund Harness";
+  }, []);
   const dest = (loc.state as { from?: string } | null)?.from ?? "/";
   if (loading) return null;
   if (status?.authenticated) {
@@ -40,25 +44,24 @@ export function LoginPage() {
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center p-6">
-      <form
-        onSubmit={onSubmit}
-        className="w-full max-w-sm bg-card border border-border rounded-xl p-6 shadow-xl"
-      >
-        <h1 className="text-lg font-semibold text-fg">edmund-harness</h1>
-        <p className="text-xs text-muted mb-5">Enter PIN to continue.</p>
+    <div className="min-h-dvh grid place-items-center px-5 py-12">
+      <form onSubmit={onSubmit} className="w-full max-w-sm panel p-7 sm:p-9">
+        <img src={logo} alt="Edmund" className="mb-8 w-40" width="160" height="48" />
+        <h1 className="font-heading font-semibold text-3xl tracking-tight">Operator dashboard</h1>
+        <p className="text-sm text-muted mt-1 mb-6">Enter your PIN to continue.</p>
         {!pinConfigured ? (
           <div className="mb-4 rounded-md border border-warn/40 bg-warn/10 p-3 text-xs text-warn">
             PIN not configured. Run{" "}
             <code className="font-mono">bun run dashboard:set-pin &lt;pin&gt;</code>.
           </div>
         ) : null}
-        <label className="block text-xs text-muted mb-1" htmlFor={pinId}>
+        <label className="block text-sm font-medium mb-1.5" htmlFor={pinId}>
           PIN
         </label>
         <Input
           id={pinId}
           type="password"
+          className="text-base py-2.5 tracking-[0.3em]"
           inputMode="numeric"
           autoComplete="one-time-code"
           autoFocus
@@ -74,7 +77,7 @@ export function LoginPage() {
           className="w-full mt-4"
           disabled={!pinConfigured || submitting || !pin}
         >
-          {submitting ? "…" : "Continue"}
+          {submitting ? "Signing in…" : "Sign in"}
         </Button>
       </form>
     </div>

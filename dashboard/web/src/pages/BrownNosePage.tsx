@@ -77,7 +77,7 @@ export function BrownNosePage() {
     <div>
       <PageHeader
         title="Brown nose"
-        description="Edmund reaching out first. A ghost watches each chat, decides when something is worth saying, and hands the main model a brief to write from."
+        description="Review upcoming outreach, see recent messages and manage when Edmund can reach out first."
         actions={
           <Link to="/settings/brown_nose" className="text-sm text-muted hover:text-fg">
             Settings

@@ -4,6 +4,7 @@ import { LogLineRow } from "@/features/logs/LogLine";
 import { useLogStream } from "@/features/logs/useLogStream";
 import type { LogLine } from "@api/types";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { FixedSizeList, type ListChildComponentProps } from "react-window";
 
 const DEFAULT_LEVELS: LogFilter["levels"] = new Set(["info", "warn", "error", "plain"]);
@@ -11,10 +12,11 @@ const ROW_HEIGHT = 40;
 
 export function LogsPage() {
   const { lines, connected, clear } = useLogStream();
+  const [params] = useSearchParams();
   const [filter, setFilter] = useState<LogFilter>({
     levels: DEFAULT_LEVELS,
-    query: "",
-    tag: "",
+    query: params.get("q") ?? "",
+    tag: params.get("tag") ?? "",
   });
   const [follow, setFollow] = useState(true);
   const listRef = useRef<FixedSizeList | null>(null);
@@ -57,7 +59,7 @@ export function LogsPage() {
     <div className="flex flex-col h-[calc(100vh-8rem)]">
       <PageHeader
         title="Logs"
-        description="Live tail of logs/daemon.log + mcp + agent subprocess streams."
+        description="Live activity from the daemon, agents, tools and Wrapped."
         actions={
           <label className="flex items-center gap-2 text-xs text-muted">
             <input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} />

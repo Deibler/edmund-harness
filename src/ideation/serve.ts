@@ -41,7 +41,8 @@ export function ideationHeaders(contentType: string): Record<string, string> {
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
     "X-Robots-Tag": "noindex, nofollow",
-    "Cache-Control": "private, max-age=60",
+    // Keep the reviewed bytes intact. A proxy-added frame cannot run in the page sandbox.
+    "Cache-Control": "private, max-age=60, no-transform",
   };
 }
 
@@ -71,7 +72,7 @@ export function serveIdeation(
   const url = new URL(req.url);
   if (url.pathname !== "/i" && !url.pathname.startsWith("/i/")) return null;
   if (req.method !== "GET" && req.method !== "HEAD") return notFound();
-  const m = url.pathname.match(/^\/i\/([^/]+)(\/(thumb\.jpg)?)?$/);
+  const m = url.pathname.match(/^\/i\/([^/]+)(\/(thumb\.jpg|icon\.png)?)?$/);
   if (!m) return notFound();
   const [, id, slash, file] = m as unknown as [
     string,
@@ -90,7 +91,12 @@ export function serveIdeation(
   const name = file ?? "index.html";
   const path = join(dir, name);
   if (!existsSync(path)) return notFound();
-  const type = name === "thumb.jpg" ? "image/jpeg" : "text/html; charset=utf-8";
+  const type =
+    name === "thumb.jpg"
+      ? "image/jpeg"
+      : name === "icon.png"
+        ? "image/png"
+        : "text/html; charset=utf-8";
   if (!file && isPersonOpening(req)) store.recordOpen(id, nowMs);
   return new Response(req.method === "HEAD" ? null : Bun.file(path), {
     headers: ideationHeaders(type),

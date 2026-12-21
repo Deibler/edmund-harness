@@ -31,6 +31,9 @@ export type PageCheck = {
   problems: string[];
   /** The first screen at phone width, JPEG, when the page rendered at all. */
   screenshot: Buffer | null;
+  /** Optional separately composed artwork from a named, local canvas. */
+  canvasJpeg?: Buffer;
+  canvasIcon?: Buffer;
   /** With `allScreens`: the whole page, one phone screen per JPEG, top down. */
   screens: Buffer[];
   /** The page's full height in CSS pixels at phone width, when measured. */
@@ -147,8 +150,17 @@ export const DENSITY_LIMITS = {
 } as const;
 
 /** The density limits a page breaks, each as a problem the builder can act on. */
-export function densityProblems(d: Density, pageHeight: number | null): string[] {
-  const L = DENSITY_LIMITS;
+export function densityProblems(
+  d: Density,
+  pageHeight: number | null,
+  layout?: "wrapped",
+): string[] {
+  // The trusted Wrapped renderer has ten separately checked chapters in
+  // one continuous scroll. Ordinary generated pages keep their usual limits.
+  const L =
+    layout === "wrapped"
+      ? { ...DENSITY_LIMITS, screens: 15, headings: 10, words: 1550 }
+      : DENSITY_LIMITS;
   const out: string[] = [];
   const screens = pageHeight ? Math.ceil(pageHeight / VIEW.height) : 0;
   if (screens > L.screens)
@@ -241,7 +253,12 @@ export class PageChecker {
    */
   async check(
     html: string,
-    opts: { settleMs?: number; allScreens?: boolean } = {},
+    opts: {
+      settleMs?: number;
+      allScreens?: boolean;
+      captureCanvasId?: string;
+      layout?: "wrapped";
+    } = {},
   ): Promise<PageCheck> {
     const problems = staticProblems(html);
     const server = Bun.serve({
@@ -251,6 +268,8 @@ export class PageChecker {
     });
     const seen: string[] = [];
     let screenshot: Buffer | null = null;
+    let canvasJpeg: Buffer | undefined;
+    let canvasIcon: Buffer | undefined;
     const screens: Buffer[] = [];
     let pageHeight: number | null = null;
     let density: Density | null = null;
@@ -344,11 +363,36 @@ export class PageChecker {
         data?: string;
       };
       if (shot.data) screenshot = Buffer.from(shot.data, "base64");
+      if (opts.captureCanvasId) {
+        const picture = (await cdp("Runtime.evaluate", {
+          expression: `(() => {
+            const source=document.getElementById(${JSON.stringify(opts.captureCanvasId)});
+            if(!source)return null;
+            const icon=document.createElement("canvas");
+            icon.width=icon.height=180;
+            const edge=Math.min(source.width,source.height);
+            icon.getContext("2d").drawImage(source,(source.width-edge)/2,(source.height-edge)/2,edge,edge,0,0,180,180);
+            return {image:source.toDataURL("image/jpeg",0.93),icon:icon.toDataURL("image/png")};
+          })()`,
+          returnByValue: true,
+        })) as { result?: { value?: { image: string; icon: string } } };
+        const data = picture.result?.value;
+        const header = "data:image/jpeg;base64,";
+        const png = "data:image/png;base64,";
+        if (
+          data?.image.startsWith(header) &&
+          data.image.length < MAX_PAGE_BYTES &&
+          data.icon.startsWith(png)
+        ) {
+          canvasJpeg = Buffer.from(data.image.slice(header.length), "base64");
+          canvasIcon = Buffer.from(data.icon.slice(png.length), "base64");
+        } else seen.push("The link preview artwork could not be rendered.");
+      }
       const metrics = (await cdp("Page.getLayoutMetrics")) as {
         cssContentSize?: { height?: number };
       };
       pageHeight = Math.ceil(metrics.cssContentSize?.height ?? 0) || null;
-      if (density) seen.push(...densityProblems(density, pageHeight));
+      if (density) seen.push(...densityProblems(density, pageHeight, opts.layout));
       if (opts.allScreens && pageHeight) {
         for (let y = 0; y < pageHeight && screens.length < MAX_SCREENS; y += VIEW.height) {
           const part = (await cdp("Page.captureScreenshot", {
@@ -374,7 +418,15 @@ export class PageChecker {
       server.stop(true);
     }
     const all = [...problems, ...new Set(seen)];
-    return { ok: all.length === 0, problems: all, screenshot, screens, pageHeight, density };
+    return {
+      ok: all.length === 0,
+      problems: all,
+      screenshot,
+      ...(canvasJpeg ? { canvasJpeg, canvasIcon } : {}),
+      screens,
+      pageHeight,
+      density,
+    };
   }
 }
 

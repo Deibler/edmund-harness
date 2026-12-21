@@ -1,5 +1,5 @@
 import { PageHeader } from "@/components/layout/PageHeader";
-import { Card, CardBody, CardHeader } from "@/components/ui/Card";
+import { Card, CardBody } from "@/components/ui/Card";
 import { useToast } from "@/components/ui/Toast";
 import { SectionForm } from "@/features/config/SectionForm";
 import { SECTIONS, type Section } from "@/features/config/fields";
@@ -76,14 +76,13 @@ function SectionEditor({ section }: { section: Section }) {
         title={section.label}
         description={
           section.description ??
-          "Edits config.toml. A dated backup is written on every save. Daemon must restart to pick up changes."
+          "Each save creates a dated backup of config.toml. Restart the daemon to apply changes."
         }
       />
       {isLoading || !data?.config ? (
         <p className="text-sm text-muted">Loading…</p>
       ) : (
         <Card>
-          <CardHeader title={section.label} subtitle={section.description} />
           <CardBody>
             <SectionForm
               section={section}

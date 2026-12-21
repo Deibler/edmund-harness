@@ -86,6 +86,12 @@ export class LogTail {
     return this.ring.slice(-limit);
   }
 
+  /** Dashboard jobs run outside the daemon. Surface their progress in the
+   * same live stream without writing into the daemon's own log file. */
+  report(tag: string, message: string) {
+    this.pushLine(`${new Date().toISOString()} [info] [${tag}] ${message}`, true);
+  }
+
   subscribe(sub: Subscriber): () => void {
     this.subscribers.add(sub);
     return () => this.subscribers.delete(sub);

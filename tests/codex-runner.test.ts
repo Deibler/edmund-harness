@@ -35,6 +35,20 @@ const BASE = {
 };
 
 describe("Codex exec arguments", () => {
+  test("a structured one-shot passes the schema path separately and still reads stdin", () => {
+    const path = "/tmp/edmund schema/schema.json";
+    const args = buildCodexExecArgs({
+      ...BASE,
+      guest: true,
+      ephemeral: true,
+      noWebSearch: true,
+      outputSchemaPath: path,
+    });
+    expect(args[args.indexOf("--output-schema") + 1]).toBe(path);
+    expect(args.at(-1)).toBe("-");
+    expect(args).toContain('web_search="disabled"');
+    expect(buildCodexExecArgs(BASE)).not.toContain("--output-schema");
+  });
   test("builds an isolated persistent cold turn", () => {
     const args = buildCodexExecArgs(BASE);
     expect(args[0]).toBe("exec");

@@ -38,7 +38,7 @@ describe("conversation guidance agrees across the prompt and tool schemas", () =
     const p = prompt(false);
     const send = description("send_message");
     expect(p).toContain("Do routine lookups quietly");
-    expect(p).toContain("Give a recent joke or emoji a rest");
+    expect(p).toContain("Give a recent joke a rest");
     expect(p).toContain("Preserve requested detail");
     for (const text of [p.slice(p.indexOf("# Tools")), send]) {
       expect(text).toContain("KEEP_QUIET");
@@ -64,12 +64,29 @@ describe("conversation guidance agrees across the prompt and tool schemas", () =
     expect(description("remember_about_self")).toContain("run records");
   });
 
-  test("urgent warnings come before research, ambiguity prompts clarification", () => {
+  // Both halves are needed: without the first, every ache gets an ER what-if;
+  // without the second, a quieter rule could go quiet on a stroke.
+  test("health advice fits what was reported and still names real emergencies", () => {
     for (const p of [prompt(true), prompt(false)]) {
-      expect(p).toContain("call local emergency services now");
-      expect(p).toContain("Never delay that for research");
-      expect(p).toContain("ambiguous detail, ask the key question");
-      expect(p).toContain("Repeat a warning when safety requires it");
+      expect(p).toContain("help them work out what it is");
+      expect(p).toContain("Never add a what-if about symptoms they didn't mention");
+      expect(p).toContain("Say it once.");
+      expect(p).not.toContain("Repeat a warning");
+      for (const sign of [
+        "can't breathe",
+        "throat swelling",
+        "crushing chest pressure",
+        "face drooping",
+        "slurred speech",
+        "worst-ever headache",
+        "overdose or poison",
+        "wanting to die",
+        "carbon monoxide alarm",
+        "sparking wire",
+        "Stroke signs that passed still need the ER that day",
+      ])
+        expect(p).toContain(sign);
+      expect(p).toContain("lead with the one call to make");
       expect(p).toContain("get explicit permission for that recipient");
     }
     expect(description("list_contacts")).toContain("message_contact");
