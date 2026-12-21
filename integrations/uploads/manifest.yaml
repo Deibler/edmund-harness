@@ -1,0 +1,35 @@
+name: uploads
+display_name: Upload page
+version: 1.0.0
+description: >-
+  A private web page per conversation where a person can send Edmund photos
+  and videos at full size, with no iMessage cap or recompression. The browser
+  sends each file in 16 MB pieces (the public tunnel refuses bodies over
+  100 MB), the daemon writes them into one file in that chat's sandbox under
+  uploads/, and the conversation is woken with the paths once they land.
+
+enabled: true
+
+external_deps:
+  - "The public host ([shelf] origin in config.toml) and its tunnel: the page is served as a mount at /upload/ on it"
+
+access:
+  # The tool only hands out the asking chat's own link; groups are refused
+  # inside the tool, since an upload link belongs to one person.
+  sessions: ["*"]
+
+tools:
+  - export_name: uploadTools
+    description: >-
+      Give the person this chat's private upload link for big or full-quality
+      photos and videos.
+    provides:
+      - upload_link
+
+instructions:
+  system_prompt_file: instructions.md
+
+runtime:
+  # The page and the chunk receiver run in the daemon, mounted at /upload/ on
+  # the public host; finished files wake the chat they belong to.
+  export_name: startUploads

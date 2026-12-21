@@ -170,6 +170,7 @@ describe("synchronous spawns in what the daemon loads", () => {
       "integrations/mirror/index.ts",
       "integrations/printer/index.ts",
       "integrations/radaromega/index.ts",
+      "integrations/uploads/index.ts",
     ]);
     expect(daemon.has("integrations/printer/src/connect.ts")).toBe(true);
   });

@@ -1,0 +1,9 @@
+{
+  "name": "@edmund-harness/integration-uploads",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Private full-size photo and video upload page for edmund-harness",
+  "main": "./tools.ts",
+  "exports": { ".": "./tools.ts" }
+}
