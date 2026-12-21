@@ -60,7 +60,7 @@ export function planHeuristic(question: string, depth: ResearchDepth): string[] 
 export async function planWithHaiku(
   question: string,
   depth: ResearchDepth,
-  model = "claude-haiku-4-5",
+  model = "claude-haiku-5-5",
   spend?: { dataDir: string; sessionKey: string },
 ): Promise<PlanResult> {
   const n = DEPTH_FANOUT[depth];

@@ -107,7 +107,7 @@ export function personaFingerprint(): string {
 /** Bump when code-built prompt rules change. Codex binds instructions at
  * thread creation, so it needs a new thread with recent history. Claude
  * can resume with updated instructions when its worker is recycled. */
-const SHARED_PROMPT_VERSION = "v2026.12.18.f";
+const SHARED_PROMPT_VERSION = "v2026.12.21.c";
 
 /**
  * @public Imported by src/persona/{crud,write-note,ensure,maintainer}.ts.

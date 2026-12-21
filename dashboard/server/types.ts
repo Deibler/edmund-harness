@@ -645,3 +645,59 @@ export type BnDetail = {
     files: Array<{ path: string; rel: string; sizeBytes: number; modifiedAtMs: number }>;
   };
 };
+
+type WrappedTheme = "sky" | "grooves" | "paper";
+export type WrappedRow = {
+  id: string;
+  label: string;
+  group: boolean;
+  channel: "iMessage" | "SMS";
+  days: number;
+  yearDays: number;
+  months: number;
+  otherReason?: string;
+  proactive: boolean;
+  snoozeUntilMs?: number | null;
+  withdrawn?: boolean;
+  deliveredMs: number | null;
+  state:
+    | "available"
+    | "insufficient"
+    | "building"
+    | "review"
+    | "failed"
+    | "waiting"
+    | "delivered"
+    | "publishing";
+  detail: string;
+  progress?: { current: number; total: number; phase: string; director: string };
+  resumable?: boolean;
+  reused?: number;
+  review?: {
+    failure?: string;
+    invitation: string;
+    card: { title: string; description: string; alt: string };
+    versions: Record<WrappedTheme, string>;
+    research?: {
+      messages: number;
+      days: number;
+      searches: number;
+      exchanges: number;
+      notes: number;
+      cited: number;
+      director?: string;
+      investigations?: number;
+      followUp?: boolean;
+      activeMonths?: number;
+      researchedMonths?: number;
+    };
+    months: string[];
+  };
+};
+export type WrappedOverview = {
+  year: number;
+  window: number;
+  minimum: number;
+  tenure: number;
+  rows: WrappedRow[];
+};

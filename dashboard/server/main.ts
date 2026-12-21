@@ -22,6 +22,7 @@ import { CreditStore } from "../../src/credits/store.ts";
 import { CronStore } from "../../src/cron/store.ts";
 import { GhostPrefsStore } from "../../src/ghost/prefs.ts";
 import { ChatDb } from "../../src/imessage/db.ts";
+import { initRegistryFromConfig } from "../../src/integrations/registry.ts";
 import { AddressBook } from "../../src/sessions/address-book.ts";
 import { ContactBook } from "../../src/sessions/contacts.ts";
 import { LearnedNames } from "../../src/sessions/learned-names.ts";
@@ -65,7 +66,7 @@ import { recoveryRoutes } from "./routes/recovery.ts";
 import { sessionsRoutes } from "./routes/sessions.ts";
 import { skillsRoutes } from "./routes/skills.ts";
 import { smsRoutes } from "./routes/sms.ts";
-import { configureLabels } from "./services/labels.ts";
+import { configureLabels, sessionLabel } from "./services/labels.ts";
 import { LogTail } from "./services/logTail.ts";
 import { lazySmsSender } from "./services/smsSender.ts";
 import { textsAppPath } from "./services/textsApp.ts";
@@ -190,6 +191,26 @@ async function main() {
       sms: smsStore ? { history: (id, limit) => smsStore.recentLines(id, limit) } : null,
     }),
   );
+  // Optional operator integration. This mount is private to the PIN-gated listener.
+  const wrapped = await initRegistryFromConfig(config).importModule("wrapped", "src/dashboard.ts");
+  if (typeof wrapped?.wrappedRoutes === "function") {
+    api.route(
+      "/wrapped",
+      wrapped.wrappedRoutes({
+        config,
+        contacts,
+        chatDb,
+        sms: smsStore,
+        label: (key: string) => sessionLabel(key, { contacts, chatDb }),
+        onStage: (message: string) => {
+          tail.report("wrapped", message);
+          console.log(`[wrapped] ${message}`);
+        },
+      }),
+    );
+  } else {
+    api.get("/wrapped", (c) => c.json({ error: "Wrapped is not installed or enabled." }, 404));
+  }
   api.route("/cron", cronRoutes({ crons, contacts, chatDb }));
   api.route("/agents", agentsRoutes({ agents, contacts, chatDb }));
   api.route("/bgjobs", bgJobsRoutes({ bgJobs, contacts, chatDb }));

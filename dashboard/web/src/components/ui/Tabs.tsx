@@ -18,7 +18,9 @@ export function Tabs({ value, onValueChange, className, children }: RootProps) {
 
 export function TabsList({ children }: PropsWithChildren) {
   return (
-    <T.List className="flex items-center gap-1 border-b border-border mb-4">{children}</T.List>
+    <T.List className="flex items-center gap-1 overflow-x-auto border-b border-border mb-4">
+      {children}
+    </T.List>
   );
 }
 
@@ -27,7 +29,7 @@ export function TabsTrigger({ value, children }: { value: string; children: Reac
     <T.Trigger
       value={value}
       className={cn(
-        "px-3 py-2 text-sm text-muted data-[state=active]:text-fg data-[state=active]:border-b-2 data-[state=active]:border-accent -mb-px",
+        "px-3 py-3 whitespace-nowrap text-sm font-medium text-muted data-[state=active]:text-fg data-[state=active]:border-b-2 data-[state=active]:border-accent",
       )}
     >
       {children}

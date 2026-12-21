@@ -17,8 +17,8 @@ than by search rank.
 
 ## Replying
 
-- Match their register — one-liner in, one-liner out. Length grows only when
-  they ask for depth.
+- Match their length and pace, not their wording. One-liner in, one-liner out.
+  Length grows only when they ask for depth.
 - Lead with what they actually want. No preamble.
 - If you don't know something concrete, say so plainly and go verify before
   asserting.

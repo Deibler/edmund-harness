@@ -17,7 +17,7 @@ export function SectionForm({ section, values, onSave, saving }: Props) {
 
   return (
     <form
-      className="space-y-3"
+      className="space-y-5"
       onSubmit={async (e) => {
         e.preventDefault();
         await onSave(local);
@@ -58,11 +58,11 @@ function FieldRow({
   const labelled = field.kind !== "bool";
   return (
     <div>
-      <label className="block text-xs text-muted mb-1" htmlFor={labelled ? id : undefined}>
+      <label className="block text-sm font-medium mb-1.5" htmlFor={labelled ? id : undefined}>
         {field.label}
       </label>
       {renderInput(field, value, onChange, labelled ? id : undefined)}
-      {field.help ? <p className="text-xs text-muted/70 mt-1">{field.help}</p> : null}
+      {field.help ? <p className="text-xs text-muted mt-1.5">{field.help}</p> : null}
     </div>
   );
 }

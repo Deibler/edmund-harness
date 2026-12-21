@@ -25,7 +25,7 @@ export function LogFilters({
 }) {
   return (
     <div className="flex flex-wrap items-center gap-2 mb-3">
-      <div className="flex gap-1">
+      <div className="flex gap-1 flex-wrap">
         {ALL_LEVELS.map((lvl) => {
           const active = filter.levels.has(lvl);
           return (

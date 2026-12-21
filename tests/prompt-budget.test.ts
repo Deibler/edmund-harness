@@ -9,6 +9,8 @@
  *
  * After the Dec 18 consolidation, leave about 2 KB for growth. Count the
  * rendered DM venue under persona even when it contains the sender token.
+ * Raised by 1.5 KB on 2026-12-21 for HEALTH_RULES: its list of real
+ * emergencies and its worked example are what the measurement rests on.
  * A fresh checkout with no persona still counts the legacy fallback as code.
  */
 import { describe, expect, test } from "bun:test";
@@ -20,8 +22,8 @@ import { readPersonaFile } from "../src/model/persona.ts";
 import { skillIndexFor } from "../src/skills/index-text.ts";
 
 const CEILING = {
-  dm: { whole: 75_000, code: 37_000 },
-  group: { whole: 81_000, code: 38_000 },
+  dm: { whole: 76_500, code: 38_000 },
+  group: { whole: 82_500, code: 38_000 },
 };
 const SENDER = "Nobody";
 const PERSONA_FILES = ["IDENTITY.md", "SOUL.md", "HOME.md"];
