@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ToolContext } from "../../../src/mcp/context.ts";
@@ -64,6 +64,12 @@ describe("links", () => {
     const t = uploadToken(one.dataDir, DM);
     expect(sessionForToken(one.dataDir, t)).toBe(DM);
     expect(sessionForToken(two.dataDir, t)).toBeNull();
+  });
+
+  test("the links are kept with the secrets, readable by the owner only", () => {
+    const { dataDir } = fresh();
+    uploadToken(dataDir, DM);
+    expect(statSync(join(dataDir, "secrets", "upload-links.json")).mode & 0o777).toBe(0o600);
   });
 });
 

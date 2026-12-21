@@ -218,6 +218,12 @@ export const DATA_LAYOUT: DataEntry[] = [
     owner: "scripts/launchd/run-sms-tunnel.sh",
     note: "The SMS tunnel's credential.",
   },
+  {
+    name: "secrets/upload-links.json",
+    kind: "secret",
+    owner: "integrations/uploads/src/store.ts",
+    note: "Each chat's upload link. Deleting a line kills that link.",
+  },
   folder(
     "secrets/signing",
     "native/facetime/signing-identity.sh",

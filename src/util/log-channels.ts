@@ -167,6 +167,7 @@ const BY_CHANNEL: Partial<Record<Channel, string[]>> = {
     "dashboard",
     "pay",
     "credits",
+    "uploads",
   ],
   security: ["gate", "guest", "addressing", "security", "watch", "lockdown"],
   resource: ["resources", "loop"],

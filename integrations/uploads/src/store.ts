@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
+  chmodSync,
   closeSync,
   existsSync,
   mkdirSync,
@@ -28,7 +29,7 @@ import { easternDate } from "../../../src/util/clock.ts";
  */
 
 export const CHUNK_BYTES = 16 * 1024 * 1024;
-export const MAX_FILE_BYTES = 64 * 1024 ** 3;
+const MAX_FILE_BYTES = 64 * 1024 ** 3;
 /** Room left on the disk after a file is accepted. */
 const KEEP_FREE_BYTES = 10 * 1024 ** 3;
 const PARTIAL = ".partial";
@@ -59,7 +60,7 @@ const fail = (error: string, status = 400): Fail => ({ error, status });
 
 /* ── links ─────────────────────────────────────────────────────────────────── */
 
-const tokensFile = (dataDir: string) => join(dataDir, "uploads", "tokens.json");
+const tokensFile = (dataDir: string) => join(dataDir, "secrets", "upload-links.json");
 
 function readTokens(dataDir: string): Record<string, string> {
   try {
@@ -75,11 +76,9 @@ export function uploadToken(dataDir: string, sessionKey: string): string {
   const existing = tokens[sessionKey];
   if (existing && /^[a-f0-9]{32}$/.test(existing)) return existing;
   const token = randomBytes(16).toString("hex");
-  mkdirSync(join(dataDir, "uploads"), { recursive: true });
-  atomicWriteFileSync(
-    tokensFile(dataDir),
-    `${JSON.stringify({ ...tokens, [sessionKey]: token }, null, 2)}\n`,
-  );
+  const file = tokensFile(dataDir);
+  atomicWriteFileSync(file, `${JSON.stringify({ ...tokens, [sessionKey]: token }, null, 2)}\n`);
+  chmodSync(file, 0o600);
   return token;
 }
 
