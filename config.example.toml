@@ -23,8 +23,7 @@ model = "claude-opus-4-8[1m]"
 # Example: model = "gpt-5.6"
 # Seconds before we abort an idle headless model run.
 timeout_seconds = 180
-# Thinking effort: low | medium | high | xhigh | max. Codex maps `max` to
-# its highest supported `xhigh` setting.
+# Thinking effort: low | medium | high | xhigh | max. Both CLIs take all five.
 effort = "high"
 # Optional explicit context window passed to Codex. Omit to trust model metadata.
 # context_window_tokens = 272000
