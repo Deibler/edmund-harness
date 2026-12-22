@@ -131,8 +131,10 @@ export function buildCodexExecArgs(input: CodexExecArgsInput): string[] {
     input.model,
     "-c",
     'approval_policy="never"',
+    // Passed as configured. `max` was sent as `xhigh` while the CLI stopped
+    // there (0.147); every model CLI 0.179 lists takes `max`.
     "-c",
-    `model_reasoning_effort=${tomlValue(codexEffort(input.effort))}`,
+    `model_reasoning_effort=${tomlValue(input.effort)}`,
     // Keep Edmund on Standard speed, independent of reasoning effort.
     // CLI 0.179 restores a thread's priority tier on resume even with
     // --ignore-user-config. Disable both speed options on every invocation.
@@ -213,12 +215,6 @@ export function buildCodexExecArgs(input: CodexExecArgsInput): string[] {
   // Codex append stdin as a second <stdin> block.
   args.push("-");
   return args;
-}
-
-function codexEffort(effort: ModelEffort): Exclude<ModelEffort, "max"> {
-  // Codex CLI 0.147 accepts through xhigh in model_reasoning_effort. Preserve
-  // the config's quality-first intent on `max` with the closest CLI value.
-  return effort === "max" ? "xhigh" : effort;
 }
 
 /**
