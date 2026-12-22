@@ -23,8 +23,7 @@ model = "claude-opus-4-8[1m]"
 # Example: model = "gpt-5.6"
 # Seconds before we abort an idle headless model run.
 timeout_seconds = 180
-# Thinking effort: low | medium | high | xhigh | max. Codex maps `max` to
-# its highest supported `xhigh` setting.
+# Thinking effort: low | medium | high | xhigh | max. Both CLIs take all five.
 effort = "high"
 # Claude Code plugins (directories holding .claude-plugin/plugin.json) loaded
 # into every Claude worker and sub-agent with a shell. Relative to this file.
