@@ -24,6 +24,7 @@ import { loadProfiles } from "./profile.ts";
 import { METHOD_LABEL, type Method, cookable, menu, methodOf } from "./recipes.ts";
 import { type Question, openQuestions, restsUntil, statements } from "./said.ts";
 import { DAY_NAME, clock, dinnersOf, recipients } from "./schedules.ts";
+import { spiceLines, spiceUse } from "./spices.ts";
 import { fold } from "./store.ts";
 import type { Account } from "./types.ts";
 import { houseVarietyLines, mainsInHouse, served, tally, tallyLines } from "./variety.ts";
@@ -379,6 +380,7 @@ export function tonightBrief(
   const variety = [
     ...tallyLines(run),
     ...houseVarietyLines(run, mainsOf("fresh", "likely"), mainsOf("unsure", "doubtful")),
+    ...spiceLines(spiceUse(account, now)),
   ];
   const mood = moodFor(acct, readWeather(account), now);
   const eat = clockOn(night, acct.schedule?.dinner);
