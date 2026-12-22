@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.1.0
+
+### Minor Changes
+
+- 0720f6d: Create and review illustrated year-in-review pages for active people and group chats. The Wrapped dashboard supports individual and batch runs, automatic checks and delivery, optional manual approvals and delivery history by year.
+  
+  Refresh dashboard navigation, search, mobile layouts and activity reporting. Choose less active Wrapped recipients individually and follow each run in the live log.
+  
+  Open on a dated memory, follow one project through four illustrated moments and return to the opening in a personal letter. The player includes ten musical cues, reflections and a replay. Wrapped uses provider-enforced output schemas, read-only history lookups and retries for interrupted work.
+- c0240bd: Give each direct chat a private upload page for full-size photos and videos. The browser sends files in pieces, picks up where it left off after a dropped connection, and the conversation is woken once they land.
+
+### Patch Changes
+
+- 7d47e19: Acknowledge longer tasks once, keep working notes private, track what was already sent during follow-ups, and help the operator find earlier project files.
+- 6894ac8: The dinner brief shows which spices recent dinners leaned on, which jars have gone unused and which are nearly empty, so the pick can use more of the rack.
+- 0720f6d: The assistant helps work out what a symptom is and matches its advice to what was reported, instead of adding emergency warnings to ordinary complaints.
+- 0720f6d: The assistant keeps its own voice: it fits a person's mood and length without copying their slang, casing or emojis, and its rules for disagreeing are in view on every turn. It lets finished work speak for itself and no longer sends "still on it" texts.
+
 ## 2.0.0
 
 ### Major Changes
