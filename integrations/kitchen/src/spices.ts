@@ -21,7 +21,7 @@ import { slug } from "./store.ts";
 import type { Item } from "./types.ts";
 
 /** How far back a jar counts as used lately. Long enough for one to come round again. */
-export const SPICE_DAYS = 60;
+const SPICE_DAYS = 60;
 /** Fewer dinners than this say nothing about a habit. */
 const ENOUGH = 5;
 
