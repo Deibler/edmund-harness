@@ -1,8 +1,8 @@
-import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { relaunchBridge } from "../imessage/bridge/index.ts";
+import { isSafeToUnpack, measurePicture, runShutIn } from "../media/picture-guard.ts";
 import type { FailureClass } from "../model/failure-class.ts";
 import type { SessionKey } from "../sessions/key.ts";
 import type { StateStore } from "../sessions/store.ts";
@@ -213,7 +213,7 @@ async function healImageDimExceeded(sessionKey: SessionKey, deps: HealerDeps): P
     } catch {
       continue;
     }
-    const changed = walkAndShrinkImages(
+    const changed = await walkAndShrinkImages(
       rec,
       (replaced) => {
         touched += replaced;
@@ -245,11 +245,11 @@ async function healImageDimExceeded(sessionKey: SessionKey, deps: HealerDeps): P
  * dimensions exceed 2000 px, downscale via sips and re-encode as JPEG.
  * Mutates the record in place. Returns true if anything changed.
  */
-function walkAndShrinkImages(
+async function walkAndShrinkImages(
   rec: unknown,
   onReplace: (n: number) => void,
   onScan: (n: number) => void,
-): boolean {
+): Promise<boolean> {
   let mutated = false;
   const stack: Array<{ node: unknown; parent: unknown; key: string | number | null }> = [
     { node: rec, parent: null, key: null },
@@ -262,7 +262,7 @@ function walkAndShrinkImages(
     seen.add(node as object);
     if (isBase64Image(node)) {
       onScan(1);
-      const shrunk = shrinkIfOversized(node);
+      const shrunk = await shrinkIfOversized(node);
       if (shrunk) {
         const placeholder = {
           type: "image",
@@ -312,7 +312,7 @@ const MAX_DIM = 2000;
  * null (caller leaves the block alone). Failures return null and log —
  * we don't want a flaky sips call to blow away the block.
  */
-function shrinkIfOversized(block: Base64ImageBlock): string | null {
+async function shrinkIfOversized(block: Base64ImageBlock): Promise<string | null> {
   const tmpBase = join(
     tmpdir(),
     `edmund-heal-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -321,18 +321,17 @@ function shrinkIfOversized(block: Base64ImageBlock): string | null {
   const outPath = `${tmpBase}.jpg`;
   try {
     writeFileSync(srcPath, Buffer.from(block.source.data, "base64"));
-    const dims = readDimsViaSips(srcPath);
-    if (!dims) return null;
-    if (dims.width <= MAX_DIM && dims.height <= MAX_DIM) return null;
-    const res = spawnSync(
-      "sips",
+    const picture = await measurePicture(srcPath);
+    if (!picture) return null;
+    if (picture.width <= MAX_DIM && picture.height <= MAX_DIM) return null;
+    if (!isSafeToUnpack(srcPath, picture)) return null;
+    const res = await runShutIn(
+      "/usr/bin/sips",
       ["-Z", String(MAX_DIM), "-s", "format", "jpeg", srcPath, "--out", outPath],
-      { stdio: ["ignore", "ignore", "pipe"] },
+      { from: srcPath, to: outPath },
     );
-    if (res.status !== 0) {
-      log.warn("heal", "sips downscale failed", {
-        stderr: String(res.stderr ?? "").slice(0, 200),
-      });
+    if (res.code !== 0) {
+      log.warn("heal", "sips downscale failed", { stderr: res.stderr.slice(0, 200) });
       return null;
     }
     if (!existsSync(outPath)) return null;
@@ -341,23 +340,6 @@ function shrinkIfOversized(block: Base64ImageBlock): string | null {
     log.warn("heal", "shrink failed", { err: (err as Error).message });
     return null;
   } finally {
-    const { unlinkSync } = require("node:fs") as typeof import("node:fs");
-    for (const p of [srcPath, outPath]) {
-      try {
-        unlinkSync(p);
-      } catch {}
-    }
+    for (const p of [srcPath, outPath]) rmSync(p, { force: true });
   }
-}
-
-function readDimsViaSips(path: string): { width: number; height: number } | null {
-  const res = spawnSync("sips", ["-g", "pixelWidth", "-g", "pixelHeight", path], {
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  if (res.status !== 0) return null;
-  const out = String(res.stdout ?? "");
-  const w = out.match(/pixelWidth:\s*(\d+)/);
-  const h = out.match(/pixelHeight:\s*(\d+)/);
-  if (!w || !h) return null;
-  return { width: Number(w[1]), height: Number(h[1]) };
 }

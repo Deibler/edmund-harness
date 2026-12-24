@@ -14,6 +14,7 @@ import { bodyLimit } from "hono/body-limit";
 import { buildCookie, clearCookie, requestIsSecure } from "../dashboard/server/auth.ts";
 import { originGuard, securityHeaders } from "../dashboard/server/middleware/csrf.ts";
 import { errorHandler } from "../dashboard/server/middleware/error.ts";
+import { clientKey } from "../dashboard/server/services/clientKey.ts";
 import {
   deepMergeWithSecrets,
   isSecretKey,
@@ -125,6 +126,44 @@ describe("login throttle", () => {
     th.recordSuccess("ip");
     expect(th.check("ip").allowed).toBe(true);
     expect(th.check("other").allowed).toBe(true);
+  });
+});
+
+describe("who a wrong PIN counts against", () => {
+  const from = (address: string) => ({ requestIP: () => ({ address }) });
+  const keyOf = async (env: object | undefined, headers: Record<string, string> = {}) => {
+    const app = new Hono();
+    app.get("/", (c) => c.text(clientKey(c)));
+    return (await app.request("/", { headers }, env)).text();
+  };
+
+  test("a device on the network is its own address, whatever it writes in a header", async () => {
+    const device = from("192.0.2.20");
+    expect(await keyOf(device)).toBe("192.0.2.20");
+    for (const header of ["x-forwarded-for", "x-real-ip", "cf-connecting-ip"]) {
+      expect(await keyOf(device, { [header]: "198.51.100.7" })).toBe("192.0.2.20");
+    }
+  });
+
+  test("what comes through a tunnel on this machine is the visitor the tunnel names", async () => {
+    for (const here of ["127.0.0.1", "::1", "::ffff:127.0.0.1"]) {
+      expect(await keyOf(from(here), { "cf-connecting-ip": "198.51.100.7" })).toBe("198.51.100.7");
+    }
+    expect(await keyOf(from("127.0.0.1"), { "x-forwarded-for": "2001:db8:1:2:3::4" })).toBe(
+      "2001:db8:1:2::/64",
+    );
+    expect(await keyOf(from("127.0.0.1"))).toBe("127.0.0.1");
+  });
+
+  test("the address is asked of the server itself, not of a loose copy of its method", async () => {
+    const server = {
+      address: "192.0.2.21",
+      requestIP() {
+        return { address: this.address };
+      },
+    };
+    expect(await keyOf(server)).toBe("192.0.2.21");
+    expect(await keyOf(undefined)).toBe("unknown");
   });
 });
 

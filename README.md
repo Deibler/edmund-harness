@@ -329,6 +329,7 @@ ReasoningBank, the core versus archival split from MemGPT.
 | Run it as a service, read logs, back up, upgrade | [docs/operations.md](docs/operations.md) |
 | Write a skill or an integration | [docs/skills.md](docs/skills.md), [docs/integrations.md](docs/integrations.md) |
 | The dashboard and the per person portal | [docs/dashboard.md](docs/dashboard.md), [docs/user-portal.md](docs/user-portal.md) |
+| The website people talk to him on | [docs/website.md](docs/website.md) |
 | The private API surface and what it costs you | [docs/private-api.md](docs/private-api.md) |
 | Threat model | [docs/security.md](docs/security.md) |
 | Money | [docs/costs.md](docs/costs.md), [docs/generation-credits.md](docs/generation-credits.md) |

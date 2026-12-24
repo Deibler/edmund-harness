@@ -1,4 +1,5 @@
 import type { Job } from "@/types";
+import { cronWords } from "./cron";
 
 export function fmtLocal(ms: number | null | undefined, tz: string): string {
   if (!ms) return "—";
@@ -89,41 +90,19 @@ export function plural(n: number, one: string, many = `${one}s`): string {
   return `${n.toLocaleString()} ${n === 1 ? one : many}`;
 }
 
-const PORTAL_EVENT_PREFIX = "[PORTAL_SCHEDULE]";
+/** When a job is, in words. */
+export const jobTime = ({ schedule, nextFireMs }: Job, tz: string): string =>
+  schedule.kind === "once"
+    ? `once, ${fmtLocal(schedule.atMs, tz)}`
+    : `${cronWords(schedule.expr)}, next ${fmtLocal(nextFireMs, tz)}`;
 
-/** Mirrors describeJob in the server view: a job in words a person recognises. */
-export function describeJob(job: Job, tz: string): { title: string; when: string; mine: boolean } {
-  const mine = job.systemEvent.startsWith(PORTAL_EVENT_PREFIX);
-  let title: string;
-  if (/^\[(BROWN_NOSE|GHOST)/.test(job.systemEvent) || /brown-nose/i.test(job.systemEvent)) {
-    title = "Queued note from Edmund";
-  } else if (mine) {
-    const m = job.systemEvent.match(/"([\s\S]*)"/);
-    title = m?.[1] ?? "Your scheduled task";
-  } else {
-    const cleaned = job.systemEvent.replace(/^\[[A-Z_]+\]/, "").trim();
-    const head = cleaned.split("\n")[0] ?? cleaned;
-    title = head.length > 140 ? `${head.slice(0, 139)}…` : head || "Scheduled task";
-  }
-  const when =
-    job.schedule.kind === "once"
-      ? `once, ${fmtLocal(job.schedule.atMs, tz)}`
-      : `${cronWords(job.schedule.expr)}, next ${fmtLocal(job.nextFireMs, tz)}`;
-  return { title, when, mine };
-}
+/** An emoji, with what colours it or joins it to the next. */
+const PICTURE =
+  /(?:\p{Emoji_Presentation}|\p{Extended_Pictographic}\uFE0F)(?:\p{Emoji_Modifier}|\uFE0F|\u200D)*/gu;
 
-function cronWords(expr: string): string {
-  const m = expr.match(/^(\d{1,2}) (\*|\d{1,2}) \* \* (\*|\d)$/);
-  if (!m) return `repeats (${expr})`;
-  const [, min, hour, dow] = m;
-  const t = (h: string) => {
-    const hh = Number(h);
-    const ampm = hh >= 12 ? "PM" : "AM";
-    const h12 = hh % 12 === 0 ? 12 : hh % 12;
-    return `${h12}:${String(min).padStart(2, "0")} ${ampm}`;
-  };
-  if (hour === "*") return "every hour";
-  if (dow === "*") return `daily at ${t(hour as string)}`;
-  const days = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-  return `every ${days[Number(dow)]} at ${t(hour as string)}`;
-}
+/** What was written, without the marks that shape it or its pictures: for a line that is only words. */
+export const plainWords = (text: string): string =>
+  text
+    .replace(/```\w*|[*_`#>|]/g, "")
+    .replace(PICTURE, "")
+    .trim();

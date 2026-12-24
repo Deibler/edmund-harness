@@ -14,10 +14,8 @@ import {
 } from "../src/persona/archive.ts";
 import { applySettled, parseOutput } from "../src/persona/maintainer.ts";
 import {
-  aboutKey,
   allSettled,
   composeSettled,
-  keyTerms,
   matchSettled,
   parseSettledInputs,
   parseSettledLine,
@@ -25,9 +23,9 @@ import {
   readSettled,
   settleInFile,
   settledProblem,
-  termsNeeded,
   withSettledSection,
 } from "../src/persona/settled.ts";
+import { aboutKey, keyTerms, termsNeeded } from "../src/util/name-match.ts";
 
 const FILE = [
   "# Sam Example",

@@ -28,7 +28,7 @@ import { integrationExport } from "../../integrations/optional.ts";
 import * as intSettings from "../../integrations/settings.ts";
 import { maybeResizeImage } from "../../media/image-resize.ts";
 import { maybePrepareVideoForSend } from "../../media/video-transcode.ts";
-import { isMirrorSession } from "../../sessions/key.ts";
+import { isMirrorSession, threadOf } from "../../sessions/key.ts";
 import { chatIdFromKey, isGroupSession } from "../../sessions/key.ts";
 import { StateStore } from "../../sessions/store.ts";
 import { resolveTwilioCreds } from "../../sms/creds.ts";
@@ -52,7 +52,7 @@ import type { ToolDef } from "./types.ts";
  * Returns the original path if nothing better is found — caller surfaces the
  * downstream "not found" error as before.
  */
-function resolveAttachmentPath(filePath: string, sandboxPath: string): string {
+export function resolveAttachmentPath(filePath: string, sandboxPath: string): string {
   if (existsSync(filePath)) return filePath;
 
   const slug = basename(sandboxPath);
@@ -376,17 +376,17 @@ const SendLocationInput = z.object({
 });
 
 export function recordToolSend(
-  deps: Pick<ToolContext, "dataDir" | "sessionKey">,
+  deps: Pick<ToolContext, "dataDir" | "sessionKey" | "task">,
   text?: string,
 ): void {
   const atMs = Date.now();
   if (text && !process.env.EDMUND_FRESH_RUN) {
-    recordTurnSend(deps.dataDir, deps.sessionKey, { text, atMs });
+    recordTurnSend(deps.dataDir, threadOf(deps), { text, atMs });
   }
   let state: StateStore | null = null;
   try {
     state = new StateStore(deps.dataDir);
-    state.noteToolSend(deps.sessionKey, atMs);
+    state.noteToolSend(threadOf(deps), atMs);
   } catch (err) {
     console.warn(
       `[send] outbound bookkeeping failed (message already sent): ${String(err).slice(0, 200)}`,
@@ -411,7 +411,7 @@ export function messageTools(ctx: ToolContext): ToolDef[] {
         "Returns any messages that arrived in this chat SINCE this turn started — follow-ups queued while you're already working. Most are also shown to you on their own at your next step ('[SYSTEM — a new message arrived while you're working]'); a photo or file is not, so call this at natural breakpoints of a long task to catch those, and before beginning one (>10s: image gen, video, research, agent spawn) to see if the user added context or pivoted. (Blunt cancels — a bare 'stop'/'never mind' — abort your turn harness-side before you could even peek; this tool is for the softer follow-ups that don't.) Peeking does NOT consume them: when this turn ends you'll get one more pass with these message(s) + the reply you drafted, so you can fold everything into a single coherent response (or keep your draft). If a follow-up is queued and your remaining work is >30s, prefer handoff_current_work over making them wait. Returns 'no pending messages' if nothing is queued.",
       inputSchema: z.object({}),
       handler: async () => {
-        const entries = peekPending(ctx.sessionKey, ctx.dataDir);
+        const entries = peekPending(threadOf(ctx), ctx.dataDir);
         if (entries.length === 0) {
           return { content: [{ type: "text", text: "no pending messages" }] };
         }

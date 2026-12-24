@@ -79,6 +79,10 @@ where every allowlisted contact was the operator.
   token; `edmund portal revoke <handle>` invalidates every link issued so far
   for that person and the next message carries a new one. Erasing a
   conversation from the portal requires typing a word that the server checks.
+- **The website is a listener and an address of its own.** One time link or
+  code from the person's own chat, a cookie no script can read, no route that
+  takes a conversation from the request, and a policy that lets the page load
+  nothing from anywhere else. See [website.md](website.md).
 - **The public listener** serves only the portal and payment
   routes and answers 404 to everything else.
 - **Files are private to your account.** Both processes set a private umask
@@ -109,12 +113,13 @@ where every allowlisted contact was the operator.
 | Conversation turns | Anthropic or OpenAI, through the CLI you are logged into | Every turn |
 | Media generation, transcription, video understanding | OpenRouter, or the provider you configure | When a tool is called or a voice memo arrives |
 | Group messages that don't name the assistant | OpenRouter (Jev), the new message and the eight before it, senders as letters | If `[group_addressing].mode` is on or shadow; see [group-addressing.md](group-addressing.md#what-leaves-the-machine) |
+| Direct conversations, for sorting into topics | OpenRouter, only hosts that keep nothing and train on nothing | If `[topics].enabled`: after a talk goes quiet, and 90 days back the first time. Never a guest or a group |
 | Tool calls to servers under `[mcp_servers]` | The server's `url`, with its configured headers | When the model calls one of its tools; never from guest sessions |
 | Web search | Brave | When the model searches |
 | Web fetch | The URL the model chose | When the model fetches |
 | Payments | Stripe | When a person tops up credits |
 | SMS | Twilio | If the SMS channel is enabled |
-| Portal and share pages | Cloudflare tunnel | If you enable a tunnel |
+| Portal, share pages and the website | Cloudflare tunnel | If you enable a tunnel |
 | Embeddings for recall | Nowhere, by default | The default provider runs locally |
 
 Nothing is sent to the project's author. There is no telemetry.

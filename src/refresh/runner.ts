@@ -129,6 +129,7 @@ export class RefreshWatcher {
       this.recordFailure(s, nowMs, `run: ${run.error}`);
       return;
     }
+    if (!this.stillWanted(s)) return;
     const applied = await this.opts.apply(s, run.value);
     if (!applied.ok) {
       this.recordFailure(s, nowMs, `apply: ${applied.error}`);
@@ -138,7 +139,13 @@ export class RefreshWatcher {
     log.info("refresh", `applied ${s.name}`, { id: s.id, summary: applied.summary });
   }
 
+  /** False once it was cancelled, or erased with its owner, during its own run. */
+  private stillWanted(s: RefreshScript): boolean {
+    return this.opts.store.get(s.id)?.status === "armed";
+  }
+
   private recordFailure(s: RefreshScript, nowMs: number, error: string): void {
+    if (!this.stillWanted(s)) return;
     const failures = s.consecutiveFailures + 1;
     this.opts.store.markRun(s.id, nowMs, { ok: false, error });
     log.warn("refresh", `script failed ${s.name} — failure #${failures}`, {

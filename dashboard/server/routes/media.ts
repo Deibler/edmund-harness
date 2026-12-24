@@ -5,35 +5,10 @@ import { Hono } from "hono";
 import type { ChatDb } from "../../../src/imessage/db.ts";
 import type { ContactBook } from "../../../src/sessions/contacts.ts";
 import type { StateStore } from "../../../src/sessions/store.ts";
+import { mimeOf } from "../services/fileTypes.ts";
 import { listMedia, listMediaForSession, resolveMediaPath } from "../services/mediaIndex.ts";
 
 type Deps = { state: StateStore; contacts: ContactBook; chatDb: ChatDb };
-
-const MIME: Record<string, string> = {
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".webp": "image/webp",
-  ".gif": "image/gif",
-  ".heic": "image/heic",
-  ".mp4": "video/mp4",
-  ".mov": "video/quicktime",
-  ".webm": "video/webm",
-  ".m4v": "video/x-m4v",
-  ".caf": "audio/x-caf",
-  ".m4a": "audio/mp4",
-  ".mp3": "audio/mpeg",
-  ".wav": "audio/wav",
-  ".flac": "audio/flac",
-  ".ogg": "audio/ogg",
-  ".aac": "audio/aac",
-};
-
-function mimeFor(path: string): string {
-  const i = path.lastIndexOf(".");
-  if (i < 0) return "application/octet-stream";
-  return MIME[path.slice(i).toLowerCase()] ?? "application/octet-stream";
-}
 
 export function mediaRoutes(deps: Deps): Hono {
   const app = new Hono();
@@ -63,7 +38,7 @@ export function mediaRoutes(deps: Deps): Hono {
     const file = Bun.file(abs);
     return new Response(file, {
       headers: {
-        "Content-Type": mimeFor(abs),
+        "Content-Type": mimeOf(abs),
         "Content-Length": String(stat.size),
         "Content-Disposition": `inline; filename="${basename(abs)}"`,
         "Cache-Control": "private, max-age=60",

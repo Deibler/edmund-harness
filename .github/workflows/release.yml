@@ -34,7 +34,7 @@ jobs:
         with:
           bun-version: "1.4.5"
       - name: Install
-        run: bun install --frozen-lockfile
+        run: bun install --frozen-lockfile --ignore-scripts
       - name: Version pull request, or tag the release
         uses: changesets/action@v2
         with:

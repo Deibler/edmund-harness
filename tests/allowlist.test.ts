@@ -4,11 +4,17 @@ import { gateInbound, isAssistantMentioned, stripMention } from "../src/gating/a
 import type { InboundMessage } from "../src/imessage/types.ts";
 
 function cfg(
-  over: { dm?: string[]; groups?: string[]; names?: string[]; open?: boolean } = {},
+  over: {
+    dm?: string[];
+    blocked?: string[];
+    groups?: string[];
+    names?: string[];
+    open?: boolean;
+  } = {},
 ): Config {
   return {
     identity: { names: over.names ?? ["edmund", "claude"] },
-    allowlist: { dm: over.dm ?? [], groups: over.groups ?? [] },
+    allowlist: { dm: over.dm ?? [], blocked: over.blocked, groups: over.groups ?? [] },
     // An empty list only means "everyone" when [security] opens it.
     security: { open_dm_allowlist: over.open === true, open_group_allowlist: over.open === true },
     orchestrators: [],
@@ -54,6 +60,16 @@ describe("gateInbound", () => {
       allow: false,
       reason: "not-allowlisted",
     });
+  });
+
+  test("DM: a blocked sender is refused though everybody else is let in, however they are written", () => {
+    const refused = { allow: false, reason: "not-allowlisted" } as const;
+    const open = cfg({ open: true, blocked: ["+1 (555) 111-2222", "Sam.Reyes@Example.com"] });
+    expect(gateInbound(msg({ fromHandle: "+15551112222" }), open)).toEqual(refused);
+    expect(gateInbound(msg({ fromHandle: "sam.reyes@example.com" }), open)).toEqual(refused);
+    expect(gateInbound(msg({ fromHandle: "+15551112223" }), open)).toEqual({ allow: true });
+    const listed = cfg({ dm: ["+15551112222"], blocked: ["+15551112222"] });
+    expect(gateInbound(msg({ fromHandle: "+15551112222" }), listed)).toEqual(refused);
   });
 
   test("group: unregistered chat is rejected", () => {

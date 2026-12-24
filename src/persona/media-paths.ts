@@ -1,5 +1,5 @@
-import { mkdirSync } from "node:fs";
-import { extname, join } from "node:path";
+import { existsSync, mkdirSync, statSync } from "node:fs";
+import { basename, dirname, extname, join } from "node:path";
 
 /**
  * Path helpers for per-session media. Keeps every artifact scoped to the
@@ -52,14 +52,59 @@ function receivedBucket(sourcePath: string): MediaKind {
   return "received-files";
 }
 
+/** Where a received file is copied to: the first name no other file has taken. */
 export function receivedPath(sandboxPath: string, sourcePath: string, messageDate: Date): string {
-  const bucket = receivedBucket(sourcePath);
-  const dir = mediaSubdir(sandboxPath, bucket);
+  mediaSubdir(sandboxPath, receivedBucket(sourcePath));
+  const copies = receivedCopies(sandboxPath, sourcePath, messageDate);
+  const { size } = statSync(sourcePath);
+  const free = (path: string) => !existsSync(path) || statSync(path).size === size;
+  return copies.find(free) ?? copies[0]!;
+}
+
+/** Several photos can come in the same second under the same name (17 of 5,713 did). */
+const SAME_NAME = 9;
+
+/** Every name the copy of a received file can have, the usual one first. Creates nothing. */
+export function receivedCopies(
+  sandboxPath: string,
+  sourcePath: string,
+  messageDate: Date,
+): string[] {
+  const first = receivedCopy(sandboxPath, sourcePath, messageDate);
+  const ext = extname(first);
+  const stem = first.slice(0, first.length - ext.length);
+  const others = Array.from({ length: SAME_NAME - 1 }, (_, i) => `${stem}_${i + 2}${ext}`);
+  return [first, ...others];
+}
+
+/**
+ * A file somebody sent, as the model is told of it. A file can be named
+ * anything, `$(…)` included, and the model puts paths into shell commands. So
+ * it is given the path of the copy, which we named, and apart from it, as a
+ * quoted string, the name it came under.
+ */
+export function describeFile(source: string, copy?: string): string {
+  const name = basename(source);
+  const quoted = JSON.stringify(name.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, "").slice(0, 120));
+  if (copy) return copy.endsWith(`_${name}`) ? copy : `${copy} (sent as ${quoted})`;
+  if (/^[\w .-]+$/.test(name)) return source;
+  return `${dirname(source)} (the file in this folder sent as ${quoted})`;
+}
+
+/** The same for a file of an earlier message: its copy, when one was made. */
+export function describeReceived(sandboxPath: string, source: string, messageDate: Date): string {
+  const size = statSync(source, { throwIfNoEntry: false })?.size;
+  const copies = receivedCopies(sandboxPath, source, messageDate).filter((p) => existsSync(p));
+  const own = copies.find((p) => size === undefined || statSync(p).size === size);
+  return describeFile(source, own);
+}
+
+function receivedCopy(sandboxPath: string, sourcePath: string, messageDate: Date): string {
   const stamp = filenameStamp(messageDate);
   // Keep original basename for recognizability, prefix with timestamp for
   // chronological ordering.
   const base = sourcePath.split("/").pop() ?? "attachment";
-  return join(dir, `${stamp}_${sanitizeFilename(base)}`);
+  return join(sandboxPath, receivedBucket(sourcePath), `${stamp}_${sanitizeFilename(base)}`);
 }
 
 function filenameStamp(d: Date): string {

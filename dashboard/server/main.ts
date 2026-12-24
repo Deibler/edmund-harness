@@ -33,8 +33,10 @@ import { withAccessLog } from "../../src/util/access-log.ts";
 import { useBlocklist } from "../../src/util/blocklist.ts";
 import { prepareDataFolder, strayDatabasesNote } from "../../src/util/data-migrate.ts";
 import { installLogSink } from "../../src/util/log-sink.ts";
+import { withCrowdLimit } from "../../src/web/crowd.ts";
 import { isArtifactPath, readRouterAddress, relayToRouter } from "../../src/web/public-hosts.ts";
 import { loadOrCreateSecret } from "./auth.ts";
+import { startChatSite } from "./chat/site.ts";
 import { authMiddleware } from "./middleware/auth.ts";
 import { originGuard, securityHeaders } from "./middleware/csrf.ts";
 import { errorHandler } from "./middleware/error.ts";
@@ -343,23 +345,42 @@ async function main() {
     // A shelf link, a built page or a mount asked for at the portal's name
     // belongs to the public router: it is handed over before any of the
     // portal's own middleware, so the answer is the router's, untouched.
-    fetch: withAccessLog("portal", (req: Request, srv: unknown) => {
-      const router = isArtifactPath(resolve(config.paths.data_dir), new URL(req.url).pathname)
-        ? readRouterAddress(resolve(config.paths.data_dir))
-        : null;
-      return router ? relayToRouter(req, router) : pub.fetch(req, srv as never);
-    }),
+    fetch: withCrowdLimit(
+      "portal",
+      withAccessLog("portal", (req: Request, srv: unknown) => {
+        const router = isArtifactPath(resolve(config.paths.data_dir), new URL(req.url).pathname)
+          ? readRouterAddress(resolve(config.paths.data_dir))
+          : null;
+        return router ? relayToRouter(req, router) : pub.fetch(req, srv as never);
+      }),
+      // A payment Stripe reports is not refused because strangers are at the door.
+      { evenSo: (req) => new URL(req.url).pathname.startsWith("/pay/") },
+    ),
     idleTimeout: 0,
   });
   console.log(
     `[dashboard] public user listener (portal only) on 127.0.0.1:${config.dashboard.public_port}`,
   );
 
+  // ── The website people talk to Edmund on ([webchat], off by default) ──
+  const chatSite = startChatSite({
+    config,
+    dataDir: config.paths.data_dir,
+    chatDb,
+    contacts,
+    crons,
+    agents,
+    bgJobs,
+    distDir: PORTAL_DIST,
+    mediaDir: BRAND_MEDIA,
+  });
+
   const shutdown = () => {
     console.log("[dashboard] shutting down");
     tail.stop();
     server.stop();
     publicServer.stop();
+    chatSite?.stop();
     crons.close();
     state.close();
     alerts.close();

@@ -12,7 +12,8 @@
  *
  * So each address has a score that fades over a day, and the same counts are
  * kept by /24, by IPv6 /64 and by network against what is normal for the
- * hour. Suspicion is not enough to bother anyone: a bad reputation, a probe
+ * hour. An IPv6 visitor is its /64 (util/network-of.ts): one line can use a
+ * new address for every request, and each would start with a clean score. Suspicion is not enough to bother anyone: a bad reputation, a probe
  * or an odd client only adds to the score, and an address that scores high
  * is blocked quietly. A review is tripped only by harm or by persistence:
  *
@@ -27,6 +28,7 @@
  * This file only counts and decides. Reading the log, blocking and asking
  * the judge are the watch's (src/watch/inbound-watch.ts).
  */
+import { networkOf } from "../../util/network-of.ts";
 import type { Standing } from "./reputation.ts";
 
 export type Hit = {
@@ -75,10 +77,14 @@ const HALF_LIFE_MS = 6 * HOUR;
 export const BLOCK_SCORE = 60;
 const WINDOW_MS = 10 * 60_000;
 const MAX_VISITORS = 20_000;
+const MAX_GROUPS = 5_000;
+/** Refusals in ten minutes that make a brute force: as many are kept as are asked about. */
+const BRUTE_FORCE = 8;
+/** Places one visitor's refusals are kept apart by. */
+const MAX_AREAS = 300;
 
 type Visitor = {
   first: number;
-  last: number;
   score: number;
   scoreAt: number;
   requests: number;
@@ -104,11 +110,8 @@ const REFUSALS = new Set([400, 401, 403, 404, 405, 410, 429]);
 const answered = (status: number) => status >= 200 && status < 400 && !REFUSALS.has(status);
 
 export function subnetOf(ip: string): string {
-  if (ip.includes(":")) {
-    const groups = ip.split(":");
-    return `${groups.slice(0, 4).join(":")}::/64`;
-  }
-  return `${ip.split(".").slice(0, 3).join(".")}.0/24`;
+  const network = networkOf(ip);
+  return network.includes(":") ? network : `${network.split(".").slice(0, 3).join(".")}.0/24`;
 }
 
 /** The first segment of a path, which is where one share or site begins. */
@@ -138,24 +141,17 @@ export class Inbound {
     return [...this.baseline];
   }
 
-  private visitor(ip: string, at: number): Visitor {
-    let v = this.visitors.get(ip);
-    if (!v) {
+  private visitor(who: string, at: number): Visitor {
+    let v = this.visitors.get(who);
+    if (v) {
+      // To the back of the line: at the front is whoever has been quiet longest.
+      this.visitors.delete(who);
+    } else {
       if (this.visitors.size >= MAX_VISITORS) {
-        // Forget whoever has been quiet longest.
-        let oldest = "";
-        let oldestAt = Number.POSITIVE_INFINITY;
-        for (const [key, value] of this.visitors) {
-          if (value.last < oldestAt) {
-            oldest = key;
-            oldestAt = value.last;
-          }
-        }
-        this.visitors.delete(oldest);
+        this.visitors.delete(this.visitors.keys().next().value!);
       }
       v = {
         first: at,
-        last: at,
         score: 0,
         scoreAt: at,
         requests: 0,
@@ -173,14 +169,14 @@ export class Inbound {
         standing: null,
         noted: new Set(),
       };
-      this.visitors.set(ip, v);
     }
+    this.visitors.set(who, v);
     return v;
   }
 
   /** The score of an address now, faded since it was last added to. */
   scoreOf(ip: string, at: number): number {
-    const v = this.visitors.get(ip);
+    const v = this.visitors.get(networkOf(ip));
     return v ? v.score * 0.5 ** ((at - v.scoreAt) / HALF_LIFE_MS) : 0;
   }
 
@@ -214,9 +210,9 @@ export class Inbound {
   /** Take one request into account. */
   observe(hit: Hit): Outcome {
     const at = hit.at;
-    const v = this.visitor(hit.ip, at);
+    const who = networkOf(hit.ip);
+    const v = this.visitor(who, at);
     v.standing ??= this.standingOf(hit.ip);
-    v.last = at;
     v.requests++;
     v.hours.add(Math.floor(at / HOUR));
     if (v.paths.size < 300) v.paths.add(hit.path);
@@ -229,7 +225,7 @@ export class Inbound {
     const review = (reason: ReviewReason, why: string, once = reason as string) => {
       if (v.reviewed.has(once)) return;
       v.reviewed.add(once);
-      reviews.push({ reason, subject: hit.ip, why, record: this.describe(hit.ip, v, at) });
+      reviews.push({ reason, subject: who, why, record: this.describe(who, v, at) });
     };
 
     // --- what it is ------------------------------------------------------------
@@ -256,10 +252,14 @@ export class Inbound {
     const area = areaOf(hit.server, hit.path);
     if (hit.status === 401 || hit.status === 403) {
       v.refused++;
-      v.refusedAt.set(area, (v.refusedAt.get(area) ?? 0) + 1);
-      v.refusedRecent = [...v.refusedRecent.filter((t) => at - t < WINDOW_MS), at];
+      if (v.refusedAt.size < MAX_AREAS || v.refusedAt.has(area)) {
+        v.refusedAt.set(area, (v.refusedAt.get(area) ?? 0) + 1);
+      }
+      v.refusedRecent = [...v.refusedRecent.filter((t) => at - t < WINDOW_MS), at].slice(
+        -BRUTE_FORCE,
+      );
       this.add(v, 4, at);
-      if (v.refusedRecent.length >= 8) {
+      if (v.refusedRecent.length >= BRUTE_FORCE) {
         review("brute-force", `${v.refusedRecent.length} refusals in ten minutes on ${area}`);
       }
       if (v.refusedAt.size >= 2 && v.refused >= 6) {
@@ -320,7 +320,7 @@ export class Inbound {
     const block =
       score >= BLOCK_SCORE && !v.noted.has("blocked")
         ? {
-            target: hit.ip,
+            target: who,
             why: `score ${Math.round(score)}: ${[...v.probeKinds].join(", ") || "refusals and misses"}`,
           }
         : null;
@@ -355,11 +355,7 @@ export class Inbound {
     ];
     for (const [kind, key, limit] of keys) {
       const id = `${kind}:${key}`;
-      let bucket = this.groups.get(id);
-      if (!bucket || at - bucket.start >= WINDOW_MS) {
-        bucket = { start: at, count: 0, ips: new Set() };
-        this.groups.set(id, bucket);
-      }
+      const bucket = this.group(id, at);
       bucket.count++;
       if (bucket.ips.size < 500) bucket.ips.add(hit.ip);
       // One address over the limit is the access log's flood. Many under it is this.
@@ -379,11 +375,7 @@ export class Inbound {
     // A link that has got out: many new addresses on one path at once.
     if (answered(hit.status) && v.requests <= 3) {
       const id = `path:${hit.server} ${hit.path}`;
-      let bucket = this.groups.get(id);
-      if (!bucket || at - bucket.start >= WINDOW_MS) {
-        bucket = { start: at, count: 0, ips: new Set() };
-        this.groups.set(id, bucket);
-      }
+      const bucket = this.group(id, at);
       bucket.ips.add(hit.ip);
       if (bucket.ips.size >= 20 && this.fresh(id, at)) {
         return {
@@ -394,12 +386,19 @@ export class Inbound {
         };
       }
     }
-    if (this.groups.size > 5_000) {
-      for (const [id, bucket] of this.groups) {
-        if (at - bucket.start >= WINDOW_MS) this.groups.delete(id);
-      }
-    }
     return null;
+  }
+
+  /** A group's count for the ten minutes that are running, begun again when they are over. */
+  private group(id: string, at: number): Bucket {
+    const running = this.groups.get(id);
+    if (running && at - running.start < WINDOW_MS) return running;
+    const bucket: Bucket = { start: at, count: 0, ips: new Set() };
+    // Taken out first, so that at the front is always the one begun longest ago.
+    this.groups.delete(id);
+    if (this.groups.size >= MAX_GROUPS) this.groups.delete(this.groups.keys().next().value!);
+    this.groups.set(id, bucket);
+    return bucket;
   }
 
   /** True the first time in an hour that a group is reviewed. */

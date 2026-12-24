@@ -40,10 +40,16 @@ import { wireRecall } from "./boot/wire-recall.ts";
 import { wireRecovery } from "./boot/wire-recovery.ts";
 import { startCallRuntime } from "./calls/runtime.ts";
 import { isBargeIn } from "./channels/barge-in.ts";
-import { deliverReply, setGrokDeliverer, setSmsDeliverer } from "./channels/deliver.ts";
+import {
+  deliverReply,
+  setGrokDeliverer,
+  setSmsDeliverer,
+  setWebsiteDeliverer,
+} from "./channels/deliver.ts";
 import type { Deps } from "./channels/deps.ts";
 import { wakeThread } from "./channels/history.ts";
-import { SessionPipeline } from "./channels/pipeline.ts";
+import { type BatchHandler, SessionPipeline } from "./channels/pipeline.ts";
+import { sanitizeOutbound } from "./channels/sanitize-outbound.ts";
 import { toPendingEntry, writePending } from "./channels/session-queue.ts";
 import { handleBatch, shouldAccept } from "./channels/turn.ts";
 import { startCliWatch } from "./claude/cli-canary.ts";
@@ -122,6 +128,7 @@ import { startSmsServer } from "./sms/server.ts";
 import { SmsStore } from "./sms/store.ts";
 import { ensureTwilioWebhooks } from "./sms/twilio-config.ts";
 import { startDailyCostLine } from "./spend/day-line.ts";
+import { floodAlert } from "./watch/flood-alert.ts";
 import { startWatch } from "./watch/runtime.ts";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -136,15 +143,24 @@ import { RefreshWatcher, buildRefreshRepairEvent } from "./refresh/runner.ts";
 import { RefreshScriptStore } from "./refresh/store.ts";
 import { SessionLocks, sessionLockTimeoutMs } from "./sessions/locks.ts";
 import { StateStore } from "./sessions/store.ts";
+import { startTopics } from "./topics/start.ts";
 import { defaultProbe } from "./triggers/evaluate.ts";
 import { DataTriggerStore } from "./triggers/store.ts";
 import { DataTriggerWatcher } from "./triggers/watcher.ts";
 import { PREFLIGHT_OK, markDaemonReady } from "./util/daemon-restart.ts";
 import { dataFolderProblem, prepareDataFolder, strayDatabasesNote } from "./util/data-migrate.ts";
-import { readChannel, runLogJanitor } from "./util/log-files.ts";
+import { runLogJanitor } from "./util/log-files.ts";
 import { onSyncSpawn, withoutProcessLog } from "./util/log-instrument.ts";
 import { installLogSink } from "./util/log-sink.ts";
 import { log } from "./util/log.ts";
+import { mayUseWebsite } from "./webchat/admission.ts";
+import { WebChannel } from "./webchat/channel.ts";
+import { mediumWhileRunning } from "./webchat/note.ts";
+import { makeWebsiteOffer } from "./webchat/offer.ts";
+import type { PlainKeeper } from "./webchat/plain/keeper.ts";
+import { plainAsker, startPlainWords } from "./webchat/plain/start.ts";
+import { signInNoticesFor } from "./webchat/sign-in-notices.ts";
+import { attachWebTranscript } from "./webchat/transcript.ts";
 
 const CURSOR_KEY = "imessage_rowid";
 
@@ -724,29 +740,7 @@ async function main() {
   exposure.start();
   watchRuntime.setExposureSampler(() => exposure.sample());
 
-  // A scan is the internet's weather and is only recorded. A flood, or
-  // someone refused again and again at a login, is worth being told about:
-  // the servers that see it are other processes, so it is read from the
-  // record they leave.
-  let attacksReadTo = Date.now();
-  const watchAttacks = setInterval(() => {
-    const from = attacksReadTo;
-    attacksReadTo = Date.now();
-    try {
-      for (const r of readChannel(
-        resolve(config.paths.logs_dir),
-        "security",
-        from,
-        attacksReadTo,
-      )) {
-        const kind = String(r.fields?.kind ?? "");
-        // A login being guessed at is the security watch's to review and
-        // block (src/watch/inbound-watch.ts); one address flooding is still told here.
-        if (r.tag !== "inbound" || kind !== "flood") continue;
-        void alert.notify({ category: `inbound-${kind}`, error: r.msg });
-      }
-    } catch {}
-  }, 60_000);
+  const watchAttacks = setInterval(floodAlert(resolve(config.paths.logs_dir), alert), 60_000);
   watchAttacks.unref?.();
 
   // Keep the logs within [logs]: file what rotation moved aside, compress
@@ -780,6 +774,12 @@ async function main() {
   const logTidyTimer = setInterval(tidyLogs, 3_600_000);
   logTidyTimer.unref?.();
 
+  // What each conversation has been about: shown to Edmund when an old one
+  // comes up again, and a page on the website. Inert unless [topics].enabled.
+  const topics = startTopics(config, chatDb, contacts, (key) =>
+    state.getLastCompactAtMs(key as SessionKey),
+  );
+
   const deps: Deps = {
     config,
     state,
@@ -806,6 +806,10 @@ async function main() {
       });
       return shown.note;
     },
+    topicsFor: topics?.noteFor,
+    websiteOffer: config.webchat.enabled
+      ? makeWebsiteOffer({ config, dataDir: config.paths.data_dir, chatDb })
+      : undefined,
     suggestSkills: makeSkillSuggester({
       config,
       dataDir: config.paths.data_dir,
@@ -816,6 +820,60 @@ async function main() {
   // A thread set aside while turns ran on the other CLI is shown what it
   // missed when it is carried on: this is what reads that.
   wireThreadGap(deps, config.paths.data_dir);
+
+  // ── The website ───────────────────────────────────────────────────────
+  // Inert unless [webchat].enabled: no store, no listener, no tools. A person
+  // writes there in their own DM session; see src/webchat/channel.ts. The
+  // site itself is served by the dashboard process (dashboard/server/chat/).
+  // His notes and task names in plain words, for whoever has the page open.
+  let plainWords: PlainKeeper | null = null;
+  const askPlain = config.webchat.enabled ? plainAsker(config) : null;
+  const signInNotices = signInNoticesFor(config, async (key, text) => {
+    const chatGuid = state.getSession(key)?.chatGuid || `any;-;${chatIdFromKey(key)}`;
+    const to = { to: chatIdFromKey(key), isGroup: false };
+    return (await deliverReply({ ...to, chatGuid, text }, config, echoes)).sent > 0;
+  });
+  const website = config.webchat.enabled
+    ? new WebChannel({
+        askPlain,
+        dataDir: config.paths.data_dir,
+        maxMessageChars: config.webchat.max_message_chars,
+        admits: (key) => mayUseWebsite(config, key),
+        chatGuidFor: (key) => state.getSession(key)?.chatGuid,
+        deliver: (key, msg) => deliverToSession(key, msg),
+        interrupt: (key) => {
+          const controller = turnControllers.get(key);
+          if (!controller || controller.signal.aborted) return false;
+          controller.abort("stopped from the website");
+          return true;
+        },
+        presentable: (key, text, unchecked) =>
+          watchRuntime.watch.mayShow(key, unchecked) ? sanitizeOutbound(text) : null,
+        // The watch's own words are read from texts only: a browser left open
+        // must not be able to answer an alert.
+        notHere: (key, text) =>
+          /^\s*lockdown(\s+off)?[\s.!]*$/i.test(text) && watchRuntime.operatorSaid(key, text)
+            ? "LOCKDOWN works only as a text. Send it to Edmund in Messages."
+            : null,
+        opened: (key) => {
+          topics?.opened(key);
+          return plainWords?.opened(key);
+        },
+        announceDevice: () => void signInNotices?.sendOwed(),
+      })
+    : null;
+  if (website && askPlain) {
+    const agents = new AgentStore(config.paths.data_dir);
+    plainWords = startPlainWords(config, website.store.db, { agents, crons }, askPlain);
+  }
+  if (website) {
+    attachWebTranscript(chatDb, config, config.paths.data_dir);
+    setWebsiteDeliverer((key, markdown) => website.reply(key, markdown));
+    deps.website = website;
+  }
+  const runTurn: BatchHandler = website
+    ? website.track((key, batch) => handleBatch(key, batch, deps))
+    : (key, batch) => handleBatch(key, batch, deps);
 
   // Late-bound: the Grok channel is built after the pipeline it feeds.
   let grokRelay: GrokRelay | null = null;
@@ -828,7 +886,7 @@ async function main() {
     // trackGrokTurns lets the Grok channel know when a turn holding one of its
     // requests ends; a batch without one passes straight through.
     handler: trackGrokTurns(
-      (key, batch) => handleBatch(key, batch, deps),
+      (key, batch) => runTurn(key, batch).finally(() => topics?.said(key)),
       () => grokRelay,
     ),
     locks,
@@ -1019,6 +1077,7 @@ async function main() {
           smsHistory: deps.sms?.history,
           cutOff: context.cutOff,
           stopping: () => shuttingDown,
+          website,
         },
       ),
   });
@@ -1379,6 +1438,7 @@ async function main() {
               label: (handle) => contacts.label(handle),
               parent: (guid) => lookupReplyContext(chatDb, guid, msg.chatGuid),
               inject: injectIntoRunningTurn,
+              medium: mediumWhileRunning(msg, website?.isAnswering(key) ?? false),
             });
       writePending(key, msg, config.paths.data_dir, shown ?? undefined);
       // Barge-in: a clear cancel/redirect aborts the in-flight turn NOW
@@ -1416,6 +1476,7 @@ async function main() {
   // message Jev judged to be for the assistant, after the cursor has moved on.
   const routeAccepted = (msg: InboundMessage): void => {
     const key = sessionKeyFor(msg, contacts);
+    website?.textArrived(key, msg.timestampMs);
 
     // An operator's answer to a security alert (OK, UNDO, LOCKDOWN) is
     // acted on here and never becomes a turn: it has to work when the model
@@ -1594,6 +1655,9 @@ async function main() {
     turnControllers,
   });
 
+  website?.replayQueued();
+  signInNotices?.start();
+
   // The boot is done: messages are watched and the backlog is queued. Said in
   // a file, because whoever restarted this daemon is waiting to see it, and a
   // restart that was asked for is answered from here (boot/restart-watch.ts).
@@ -1643,6 +1707,11 @@ async function main() {
     await stopIntegrationRuntimes(integrationRuntimes);
     smsRuntime?.stop();
     grokRuntime?.stop();
+    setWebsiteDeliverer(null);
+    topics?.close();
+    plainWords?.close();
+    website?.close();
+    signInNotices?.stop();
     await callRuntime?.stop();
     creditsMaintenance.stop();
     dataTriggerWatcher?.stop();

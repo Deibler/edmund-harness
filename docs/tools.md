@@ -25,6 +25,8 @@ There are 91 core tools. This page groups them; the source files under
 | `check_incoming` | Peek at messages that arrived while this turn was running |
 | `shelve` | Put a finished file on the person's shelf: a permanent link plus their shelf page, newest first |
 | `activate_typing` | Show the typing indicator |
+| `send_chat_link` | Text the person a sign-in link to [the website](website.md). The model never sees it |
+| `website_sign_ins` | List the browsers signed in there, or sign them out |
 
 ## iMessage actions
 
@@ -52,6 +54,7 @@ imagent drops still returns cleanly, so "accepted" is not the outcome.
 | `catch_me_up` | Summarise what happened in a thread; the recap is stored for recall |
 | `list_attachments` | Attachments in this conversation |
 | `semantic_search`, `memory_search` | Query the recall index |
+| `topics` | What this conversation has been about, and one topic read back in full. If `[topics].enabled` |
 
 ## Memory
 

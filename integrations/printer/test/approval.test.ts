@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ChatDb } from "../../../src/imessage/db.ts";
 import { SmsStore } from "../../../src/sms/store.ts";
+import { WebChatStore } from "../../../src/webchat/store.ts";
+import { sideTranscriptOf } from "../../../src/webchat/transcript.ts";
 import {
   classifyReply,
   findAskGuid,
@@ -655,5 +657,67 @@ describe("a yes after Edmund asked something else", () => {
         "approve",
       );
     });
+  });
+});
+
+describe("an answer written on the website", () => {
+  const web = new WebChatStore(dir);
+  const chatDb = new ChatDb(path);
+  chatDb.side = sideTranscriptOf(web);
+  const guid = `any;-;${APPROVER}`;
+  let next = T + 600_000;
+  const wrote = (body: string, atMs: number, from = APPROVER) =>
+    web.receive({
+      sessionKey: `imessage:dm:${from}`,
+      chatGuid: `any;-;${from}`,
+      fromHandle: from,
+      body,
+      files: [],
+      clientId: crypto.randomUUID(),
+      rowId: -1,
+      atMs,
+    });
+  /** A new ask, well after the last one. */
+  const asked = (action: "start" | "grant" = "start") => {
+    next += 60_000;
+    const askGuid = add(1, { from: null, text: "Can I print the boat? Reply yes", at: next });
+    const ask = { chatGuid: guid, askedMs: next - 1, askGuid, action };
+    return { at: next, decided: () => findDecision(chatDb, ask, [APPROVER]) };
+  };
+
+  test("counts as one in Messages does, and the first of the two decides", () => {
+    const one = asked();
+    wrote("yes", one.at + 1_000);
+    expect(one.decided()).toMatchObject({ verdict: "approve", by: APPROVER, text: "yes" });
+    const two = asked();
+    wrote("yes", two.at + 3_000);
+    add(1, { from: 1, text: "no", at: two.at + 2_000 });
+    expect(two.decided()?.verdict).toBe("decline");
+  });
+
+  test("not from someone else, not before the ask, and not Edmund's own words", () => {
+    const { at, decided } = asked();
+    wrote("yes", at - 5_000);
+    wrote("yes", at + 1_000, OTHER);
+    web.say({ sessionKey: `imessage:dm:${APPROVER}`, chatGuid: guid, body: "yes", atMs: at + 2 });
+    expect(decided()).toBeNull();
+  });
+
+  test("a question he asked there since makes only a plain yes the answer", () => {
+    const { at, decided } = asked();
+    const say = { sessionKey: `imessage:dm:${APPROVER}`, chatGuid: guid };
+    web.say({ ...say, body: "Which colour do you want it in?", atMs: at + 1_000 });
+    wrote("ok the blue one", at + 2_000);
+    expect(decided()).toBeNull();
+    wrote("yes", at + 3_000);
+    expect(decided()?.verdict).toBe("approve");
+  });
+
+  test("letting someone approve their own prints still takes a text", () => {
+    const { at, decided } = asked("grant");
+    wrote("yes", at + 1_000);
+    expect(decided()).toBeNull();
+    add(1, { from: 1, text: "yes", at: at + 2_000 });
+    expect(decided()?.verdict).toBe("approve");
   });
 });

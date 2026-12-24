@@ -14,7 +14,7 @@
  * EDMUND_LOGS_DIR and append to the same files. Hooks `console.*` directly: Bun's console bypasses
  * `process.stdout.write`, so stream-level hooks miss it.
  */
-import { appendFileSync, mkdirSync } from "node:fs";
+import { appendFileSync, mkdirSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { format } from "node:util";
 import { type Channel, channelForTag, isSecurityEvent } from "./log-channels.ts";
@@ -186,6 +186,7 @@ export function uninstallLogSink(): void {
     delete originals[level];
   }
   flows.clear();
+  sizes.clear();
 }
 
 /**
@@ -322,6 +323,38 @@ function flushSuppressed(): void {
   }
 }
 
+// --- how big a day may get -------------------------------------------------
+
+const SIZE_KNOWN_FOR_MS = 2_000;
+const sizes = new Map<string, { at: number; bytes: number }>();
+
+/**
+ * Whether today's file of a channel is still under `maxBytes`. A question for
+ * whoever records what strangers do, asked before writing: nothing is refused
+ * here, and a size that cannot be read counts as room. The file is looked at
+ * once in two seconds at most.
+ */
+export function channelHasRoom(
+  channel: Channel,
+  maxBytes: number,
+  now: number = Date.now(),
+): boolean {
+  if (!sink) return true;
+  const path = channelFile(sink.logsDir, channel, utcDay(now));
+  let known = sizes.get(channel);
+  if (!known || Math.abs(now - known.at) >= SIZE_KNOWN_FOR_MS) {
+    let bytes = 0;
+    try {
+      bytes = statSync(path).size;
+    } catch {
+      // Not written yet today.
+    }
+    known = { at: now, bytes };
+    sizes.set(channel, known);
+  }
+  return known.bytes < maxBytes;
+}
+
 // --- writing ---------------------------------------------------------------
 
 /** Write one event: to the operational log when it has a text line, and to its channel. */
@@ -330,12 +363,13 @@ export function sinkWrite(entry: LogEntry): void {
   if (!s) return;
   const now = Date.now();
   const channel = entry.channel ?? channelForTag(entry.tag);
-  const { pass, notice } = floodCheck(
-    `${channel}|${entry.tag}|${shapeOf(entry.msg)}`,
-    now,
-    entry,
-    channel,
-  );
+  // Requests are kept or counted by who asked (access-log.ts). By shape, one
+  // stranger's flood would drop everybody's lines like it, and a stranger who
+  // asks for a new path each time writes a new shape each time.
+  const { pass, notice } =
+    channel === "net-in"
+      ? { pass: true, notice: null }
+      : floodCheck(`${channel}|${entry.tag}|${shapeOf(entry.msg)}`, now, entry, channel);
   if (notice) writeOne(s, now, notice, "system");
   if (pass) writeOne(s, now, entry, channel);
 }

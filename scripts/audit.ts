@@ -24,8 +24,14 @@ const threshold = (process.argv.find((a) => a.startsWith("--level="))?.split("="
   "high") as Level;
 const attempts = Number(process.argv.find((a) => a.startsWith("--attempts="))?.split("=")[1] ?? 4);
 
-/** package name -> why it is accepted. Revisit when the parent updates. */
-const ALLOWED: Record<string, string> = {};
+/**
+ * Advisory -> why it is accepted. By advisory and not by package, so that the
+ * next one in the same package still fails. Revisit when the parent updates.
+ */
+const ALLOWED: Record<string, string> = {
+  "GHSA-x8j4-g9rr-8j87":
+    "2026-12-23: react-router 6 in dashboard/web matches a very long path slowly. Only the operator opens that dashboard, and the matching runs in their own browser. Fixed in 7.18.3, a major version away.",
+};
 
 function atOrAbove(sev: string | undefined, min: Level): boolean {
   const i = ORDER.indexOf((sev ?? "").toLowerCase() as Level);
@@ -82,8 +88,9 @@ const accepted: string[] = [];
 for (const [pkg, advisories] of Object.entries(report)) {
   for (const a of advisories) {
     if (!atOrAbove(a.severity, threshold)) continue;
-    const line = `${a.severity} ${pkg} ${a.title ?? ""} [${a.vulnerable_versions ?? "?"}]`;
-    if (ALLOWED[pkg]) accepted.push(`${line}\n    accepted: ${ALLOWED[pkg]}`);
+    const id = a.url?.split("/").pop() ?? "";
+    const line = `${a.severity} ${pkg} ${a.title ?? ""} [${a.vulnerable_versions ?? "?"}] ${id}`;
+    if (ALLOWED[id]) accepted.push(`${line}\n    accepted: ${ALLOWED[id]}`);
     else failing.push(line);
   }
 }

@@ -16,6 +16,7 @@ import { SERVER_PREFIX } from "../connections/remote.ts";
 import { sessionServers, sharedStore } from "../connections/servers.ts";
 import * as intSettings from "../integrations/settings.ts";
 import { type SessionTier, hostAccess, tierForSessionKey } from "../security/policy.ts";
+import { conversationKey, taskOf } from "../sessions/key.ts";
 import { log } from "../util/log.ts";
 import { directClaudeEnv } from "./direct-env.ts";
 
@@ -162,8 +163,10 @@ export function pickMcpConfig(
 export function sessionMcpConfig(
   config: Config,
   paths: McpConfigPaths,
-  opts: { tier: SessionTier; browser: boolean; sessionKey: string },
+  given: { tier: SessionTier; browser: boolean; sessionKey: string },
 ): { path: string; connections: string } {
+  // A login is the person's, in every thread of theirs.
+  const opts = { ...given, sessionKey: conversationKey(given.sessionKey) };
   const base = pickMcpConfig(paths, opts);
   if (!mayConnect(config, opts.tier, opts.sessionKey)) return { path: base, connections: "" };
   try {
@@ -380,7 +383,9 @@ export function toolEnv(
     // launch environment only, so it lives here, not in --settings.
     CLAUDE_CODE_TRANSCRIPT_LOCAL_GC: "1",
     EDMUND_CONFIG_PATH: resolve("./config.toml"),
-    EDMUND_SESSION_KEY: sessionKey,
+    EDMUND_SESSION_KEY: conversationKey(sessionKey),
+    // Always set, so that nothing inherits a task from the process around it.
+    EDMUND_TASK: taskOf(sessionKey) ?? "",
     // Always set, so a tool process never has to guess. Guests keep their
     // tier names; everyone else is "operator" or "contact" per [security].
     EDMUND_SESSION_TIER: tier,

@@ -10,9 +10,8 @@
  * the page must work instantly over the tunnel on any phone.
  */
 
-import type { CronJob } from "../../../src/cron/types.ts";
+import type { VisibleJob } from "../../../src/cron/visible.ts";
 import type { ActiveHoursWindow } from "../../../src/ghost/prefs.ts";
-import { isBrownNoseEvent } from "../../../src/ghost/queue.ts";
 import type { PortalIdeas } from "../../../src/ideation/portal.ts";
 import type {
   PortalActivity,
@@ -45,7 +44,7 @@ export type PortalPageData = {
   enabled: boolean;
   hours: ActiveHoursWindow[];
   note: string;
-  jobs: CronJob[];
+  jobs: VisibleJob[];
   media: PortalMediaItem[];
   files: PortalFile[];
   analytics: PortalAnalytics;
@@ -124,27 +123,10 @@ function fmtBytes(n: number): string {
   return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
-const PORTAL_EVENT_PREFIX = "[PORTAL_SCHEDULE]";
-
-function describeJob(job: CronJob, tz: string): { title: string; when: string; mine: boolean } {
-  const mine = job.systemEvent.startsWith(PORTAL_EVENT_PREFIX);
-  let title: string;
-  if (isBrownNoseEvent(job.systemEvent)) {
-    title = "Queued note from Edmund";
-  } else if (mine) {
-    const m = job.systemEvent.match(/"([\s\S]*)"/);
-    title = m?.[1] ?? "Your scheduled task";
-  } else {
-    const cleaned = job.systemEvent.replace(/^\[[A-Z_]+\]/, "").trim();
-    const head = cleaned.split("\n")[0] ?? cleaned;
-    title = head.length > 140 ? `${head.slice(0, 139)}…` : head || "Scheduled task";
-  }
-  const when =
-    job.schedule.kind === "once"
-      ? `once · ${fmtLocal(job.schedule.atMs, tz)}`
-      : `${cronWords(job.schedule.expr)} · next ${fmtLocal(job.nextFireMs, tz)}`;
-  return { title, when, mine };
-}
+const whenOf = (job: VisibleJob, tz: string): string =>
+  job.schedule.kind === "once"
+    ? `once · ${fmtLocal(job.schedule.atMs, tz)}`
+    : `${cronWords(job.schedule.expr)} · next ${fmtLocal(job.nextFireMs, tz)}`;
 
 /** Translate the simple cron exprs the portal creates back into words. */
 function cronWords(expr: string): string {
@@ -828,16 +810,15 @@ function schedulesTab(d: PortalPageData): string {
       ? `<div class="empty">Nothing scheduled right now.</div>`
       : jobs
           .map((j) => {
-            const desc = describeJob(j, d.tz);
             const paused = j.status === "paused";
             return `<div class="row">
               <div style="min-width:0">
-                <div class="t">${esc(desc.title)}${paused ? '<span class="badge amber">paused</span>' : ""}${desc.mine ? '<span class="badge">yours</span>' : ""}</div>
-                <div class="w">${esc(desc.when)}</div>
+                <div class="t">${esc(j.title)}${paused ? '<span class="badge amber">paused</span>' : ""}${j.mine ? '<span class="badge">yours</span>' : ""}</div>
+                <div class="w">${esc(whenOf(j, d.tz))}</div>
               </div>
               <div class="acts">
                 <button class="ghostbtn" data-job="${esc(j.id)}" data-act="${paused ? "resume" : "pause"}">${paused ? "Resume" : "Pause"}</button>
-                ${desc.mine ? `<button class="ghostbtn" style="color:#ff8585" data-job="${esc(j.id)}" data-act="cancel">Delete</button>` : ""}
+                ${j.mine ? `<button class="ghostbtn" style="color:#ff8585" data-job="${esc(j.id)}" data-act="cancel">Delete</button>` : ""}
               </div>
             </div>`;
           })
@@ -1056,6 +1037,10 @@ function tipsTab(d: PortalPageData): string {
 
 // ─── tab: privacy ────────────────────────────────────────────────────
 
+/** Said where the erase is confirmed, here and in user-web's Privacy.tsx: a test holds the two together. */
+const STAYS =
+  "Some things stay: the messages in the Messages app, on your devices and on Edmund’s Mac; his own record of past turns, which the person who runs him keeps; the log of plain text messages (SMS) and whether you asked for none; and what was paid and what the work cost.";
+
 function privacyTab(d: PortalPageData): string {
   return `<section class="tab" id="tab-privacy">
   <h1>Privacy & Data</h1>
@@ -1086,7 +1071,7 @@ function privacyTab(d: PortalPageData): string {
 
   <div class="card">
     <h2>Erase everything</h2>
-    <p class="cap">The full wipe for this chat: workspace, media, ${d.isGroup ? "" : "his notes about you, "}search index, proactive-message history, your schedules, and the running conversation. Your settings on this page (and this link) survive. This cannot be undone.</p>
+    <p class="cap">The full wipe for this chat: workspace, media, ${d.isGroup ? "" : "his notes about you, "}search index, proactive-message history, your schedules, and the running conversation. Your settings on this page (and this link) survive. This cannot be undone. ${STAYS}</p>
     <button class="danger" data-priv="erase-all" data-confirm="ERASE">Erase everything…</button>
   </div>
 </section>`;
@@ -1213,7 +1198,7 @@ $$('button[data-priv]').forEach(btn=>{
     const action=btn.dataset.priv;
     let confirmValue=true;
     if(btn.dataset.confirm){
-      const typed=prompt('This permanently erases everything Edmund has for this chat.\\n\\nType '+btn.dataset.confirm+' to confirm:');
+      const typed=prompt(${JSON.stringify(`This permanently erases what Edmund keeps for this chat. ${STAYS}`)}+'\\n\\nType '+btn.dataset.confirm+' to confirm:');
       if(typed!==btn.dataset.confirm){if(typed!==null)toast('Not confirmed — nothing was deleted');return;}
       confirmValue=typed;
     } else if(!confirm(PRIV_MSGS[action]||'Are you sure?')) return;

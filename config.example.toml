@@ -403,6 +403,38 @@ allow_unknown_senders = false
 # Lines of SMS transcript shown on a cold start (chat.db knows nothing here).
 history_messages = 20
 
+# Topics: what each direct conversation has been about (the ferry, the shed
+# roof), sorted out of its messages ten minutes after a talk goes quiet.
+# Edmund is shown where an old one stands when a message seems to be about it,
+# and reads one back with the `topics` tool. The website below shows the same
+# topics as a page.
+#
+# Off by default: the text of those conversations goes to a small model on
+# OpenRouter, only on hosts that keep none of it and train on none of it. It
+# needs [keys].openrouter. About $0.0001 a talk with the model named here
+# (measured 2026-12-23); the first reading of a conversation goes back 90 days.
+# [topics]
+# enabled = false
+# model = "deepseek/deepseek-v4.1-flash-1214"
+
+# The website: the same conversation as in Messages, from a computer. A person
+# asks Edmund for a link, which works once; a short code texted with it does
+# the same on a computer that has no Messages. See docs/website.md.
+# It has to have an address of its own, with nothing else served there, that a
+# tunnel points at `port` on this machine. Restart the daemon and the
+# dashboard after turning it on.
+# [webchat]
+# enabled = false
+# origin = "https://chat.example.com"
+# port = 4750
+# tiers = ["operator", "contact"]   # never guests
+# link_minutes = 30                 # an unused link stops working
+# idle_days = 14                    # a browser not used for this long is signed out
+# max_days = 90                     # and after this long whatever its use
+# max_upload_mb = 50
+# announce_sign_in = true           # text the person when a browser signs in
+# words_model = "claude-haiku-5-5"  # puts his notes and task names in plain words; "" is off
+
 # Grok (the Tesla's voice assistant) as a way to talk to Edmund. Grok calls a
 # remote MCP tool, ask_edmund, which runs a real turn inside `handle`'s own
 # iMessage DM session (the same conversation and memory as their texts) and
@@ -724,6 +756,11 @@ max_share_days = 30     # a share or tunnel expires within this
 # If empty, DMs from anyone are accepted (not recommended).
 [allowlist]
 dm = ["+15557654321", "friend@icloud.com"]
+# Handles that are never answered in a DM and are signed out of the website
+# within seconds, whatever else would let them in: the list above, an open
+# allowlist ([security].open_dm_allowlist) or a guest key. A person with a
+# number and an address needs both here. Groups they are in still work.
+blocked = []                            # e.g. ["+15550100009"]
 
 # Cross-session relay (the `send_message` MCP tool). Lets a bot in one
 # session text a contact who has their own session; the message routes

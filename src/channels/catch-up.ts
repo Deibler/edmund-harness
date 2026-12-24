@@ -1,7 +1,7 @@
 import type { ChatDb } from "../imessage/db.ts";
 import { formatHistoryLines } from "../imessage/history-format.ts";
 import type { HistoryLine } from "../imessage/history.ts";
-import { getRecentMessages, resolveBeforeRowId } from "../imessage/history.ts";
+import { getMessagesBefore } from "../imessage/history.ts";
 import { listAttachments } from "../imessage/search.ts";
 import { runModelOneShot } from "../model/one-shot.ts";
 import type { ContactBook } from "../sessions/contacts.ts";
@@ -70,15 +70,12 @@ export async function runCatchUp(args: CatchUpArgs): Promise<CatchUpResult> {
   const cap = Math.min(args.maxMessages ?? MAX_MESSAGES, MAX_MESSAGES);
 
   // Pull messages strictly after `sinceMs` and ≤ `untilMs` from every guid
-  // in scope. resolveBeforeRowId gives us the right anchor for the upper
-  // bound; we filter by `timestampMs > sinceMs` after the fetch.
-  const fetched: HistoryLine[] = args.chatGuids.flatMap((g) => {
-    const anchor = resolveBeforeRowId(args.chatDb, g, untilMs + 1);
-    if (anchor <= 0) return [];
-    // Pull generously; we'll trim below. Most chats won't have 500 msgs in
-    // the catch-up window, but cap defensively.
-    return getRecentMessages(args.chatDb, g, anchor, 500);
-  });
+  // in scope; `timestampMs > sinceMs` is filtered after the fetch. Pull
+  // generously, we'll trim below. Most chats won't have 500 msgs in the
+  // catch-up window, but cap defensively.
+  const fetched: HistoryLine[] = args.chatGuids.flatMap((g) =>
+    getMessagesBefore(args.chatDb, g, untilMs + 1, 500),
+  );
 
   const window = fetched
     .filter((l) => l.timestampMs > args.sinceMs)

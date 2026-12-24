@@ -32,6 +32,62 @@ export function isRetiredSession(key: string): boolean {
   return RETIRED_PREFIXES.some((prefix) => key.startsWith(prefix));
 }
 
+/**
+ * A task someone starts on the website is a thread of its own with the same
+ * person: its key is their conversation's with the task's id after it. It has
+ * its own model session, its own queue and its own turns, so it runs beside
+ * the conversation; everything about the person (who they are, their files,
+ * their notes, what they may do) is the conversation's.
+ *
+ * So whatever asks WHO goes through `conversationKey`, and `chatIdFromKey` and
+ * what is built on it already do. Whatever asks WHICH TURN keeps the key whole.
+ */
+const TASK = "#task:";
+
+/** The conversation a key belongs to: the key itself, unless it is a task's. */
+export function conversationKey(key: SessionKey): SessionKey {
+  const at = key.indexOf(TASK);
+  return at < 0 ? key : key.slice(0, at);
+}
+
+/** The id of the task a key is for; null for a conversation. */
+export function taskOf(key: SessionKey): string | null {
+  const at = key.indexOf(TASK);
+  return at < 0 ? null : key.slice(at + TASK.length);
+}
+
+export function taskKey(key: SessionKey, id: string): SessionKey {
+  return `${conversationKey(key)}${TASK}${id}`;
+}
+
+/** SQL for a conversation together with its tasks, over an indexed column; `threadsOf` fills it. */
+export const inThreads = (column: string): string =>
+  `(${column} = ? OR (${column} >= ? AND ${column} < ?))`;
+/** `;` is the character after `:`, so this is every key that begins with the conversation's tasks. */
+export const threadsOf = (key: SessionKey): [string, string, string] => [
+  key,
+  `${key}${TASK}`,
+  `${key}#task;`,
+];
+
+/**
+ * The thread a worker's own processes belong to. `EDMUND_SESSION_KEY` says
+ * whose conversation it is, as it always has; `EDMUND_TASK` which of their
+ * tasks, if any.
+ */
+export function threadFromEnv(env: Record<string, string | undefined> = process.env): SessionKey {
+  const key = env.EDMUND_SESSION_KEY ?? "";
+  return key && env.EDMUND_TASK ? taskKey(key, env.EDMUND_TASK) : key;
+}
+
+/** The thread a tool was called from: the conversation, or one of its tasks. */
+export const threadOf = (at: { sessionKey: SessionKey; task?: string | null }): SessionKey =>
+  at.task ? taskKey(at.sessionKey, at.task) : at.sessionKey;
+
+/** Whether a key is this thread's, or that of a task in it. */
+export const isWithin = (key: SessionKey, thread: SessionKey): boolean =>
+  key === thread || conversationKey(key) === thread;
+
 export type ContactResolver = { canon: (h: string) => string };
 
 export function sessionKeyFor(msg: InboundMessage, contacts?: ContactResolver): SessionKey {
@@ -113,7 +169,8 @@ export function profileIdFromKey(key: SessionKey): string {
   return key.startsWith("sms:group:") ? `sms:${id}` : id;
 }
 
-export function chatIdFromKey(key: SessionKey): string {
+export function chatIdFromKey(session: SessionKey): string {
+  const key = conversationKey(session);
   // SMS first: `sms:dm:` / `sms:group:` would otherwise fall through to the
   // generic return and hand callers the whole key as if it were a handle.
   if (key.startsWith("sms:dm:")) return key.slice("sms:dm:".length);

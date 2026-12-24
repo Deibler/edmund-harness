@@ -2,8 +2,9 @@ import { basename } from "node:path";
 import type { Config } from "../config/config.ts";
 import type { CronStore } from "../cron/store.ts";
 import type { ChatDb } from "../imessage/db.ts";
-import { getRecentMessages } from "../imessage/history.ts";
+import { type HistoryLine, getRecentMessages } from "../imessage/history.ts";
 import { getChatDisplayName } from "../imessage/participants.ts";
+import { mergeLines } from "../imessage/side-transcript.ts";
 import { runModelOneShot } from "../model/one-shot.ts";
 import { groupFilePath, personFilePath } from "../model/persona.ts";
 import type { ContactBook } from "../sessions/contacts.ts";
@@ -196,11 +197,19 @@ export function reviewedThrough(
   lastInboundMs: number,
   history: ReadonlyArray<{ timestampMs: number; fromMe: boolean }>,
 ): number {
-  return Math.min(
-    lastInboundMs,
-    Math.max(0, ...history.filter((m) => !m.fromMe).map((m) => m.timestampMs)),
-  );
+  return Math.min(lastInboundMs, lastFromThem(history));
 }
+
+const lastFromThem = (lines: ReadonlyArray<{ timestampMs: number; fromMe: boolean }>): number =>
+  Math.max(0, ...lines.filter((m) => !m.fromMe).map((m) => m.timestampMs));
+
+/** What someone said in the tasks they opened on the website: about them as much as the rest. */
+const linesInTasks = (
+  sessionKey: SessionKey,
+  limit: number,
+  deps: Pick<MaintenanceDeps, "chatDb">,
+): HistoryLine[] =>
+  deps.chatDb.side?.inTasks(sessionKey, Number.MAX_SAFE_INTEGER, limit) ?? [];
 
 export function maintenanceHistory(
   sessionKey: SessionKey,
@@ -236,16 +245,22 @@ export async function runMaintenance(
   if (!session) return { ok: false, reason: "no session row" };
 
   const lastMaintainedMs = deps.state.getLastMaintainedAtMs(sessionKey);
-  if (session.lastInboundMs <= lastMaintainedMs) {
+  const inTasks = linesInTasks(sessionKey, cfg.recent_messages, deps);
+  const lastHeardMs = Math.max(session.lastInboundMs, lastFromThem(inTasks));
+  if (lastHeardMs <= lastMaintainedMs) {
     return { ok: false, reason: "no new messages since last run" };
   }
 
   const chatGuid = session.chatGuid;
-  const history = maintenanceHistory(sessionKey, chatGuid, cfg.recent_messages, deps);
+  const history = mergeLines(
+    maintenanceHistory(sessionKey, chatGuid, cfg.recent_messages, deps),
+    inTasks,
+    cfg.recent_messages,
+  );
   if (!history.length) return { ok: false, reason: "no messages on this line" };
 
   // Only advance through inbound messages actually included in this prompt.
-  const reviewedThroughMs = reviewedThrough(session.lastInboundMs, history);
+  const reviewedThroughMs = reviewedThrough(lastHeardMs, history);
   if (reviewedThroughMs <= lastMaintainedMs)
     return { ok: false, reason: "no new inbound in history" };
   const isGroup = isGroupSession(sessionKey);

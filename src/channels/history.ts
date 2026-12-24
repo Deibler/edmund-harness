@@ -1,6 +1,6 @@
 import type { WakeThread } from "../cron/wake-thread.ts";
 import { formatHistoryLines, formatParticipantList } from "../imessage/history-format.ts";
-import { type HistoryLine, getRecentMessages, resolveBeforeRowId } from "../imessage/history.ts";
+import { type HistoryLine, getMessagesBefore, getRecentMessages } from "../imessage/history.ts";
 import { getGroupParticipants } from "../imessage/participants.ts";
 import { recentReactionsToMe } from "../imessage/reactions.ts";
 import { lookupReplyContext } from "../imessage/reply-lookup.ts";
@@ -13,9 +13,11 @@ import {
   isMirrorSession,
   isRetiredSession,
   isSmsSession,
+  taskOf,
 } from "../sessions/key.ts";
 import type { SessionKey } from "../sessions/key.ts";
 import { chatGuidsForSession } from "../sessions/session-scope.ts";
+import { isWebInbound } from "../webchat/session.ts";
 import type { Deps } from "./deps.ts";
 
 /**
@@ -187,12 +189,25 @@ export function buildHistoryBundle(
     if (!full) {
       return { lines: [], scope: undefined, invocation: undefined, catchUpNudge: undefined };
     }
-    const lines = getRecentMessages(
-      chatDb,
-      first.chatGuid,
-      historyBefore(first),
-      config.behavior.history_messages,
-    );
+    if (taskOf(sessionKey) !== null) {
+      const lines = taskOpening(sessionKey, first, config.behavior.history_messages, deps);
+      return { lines, scope: undefined, invocation: undefined, catchUpNudge: undefined };
+    }
+    // A website message is in the transcript under its own time, with no row
+    // to stop before: bounding by time keeps the batch out of its own history.
+    const lines = isWebInbound(first)
+      ? getMessagesBefore(
+          chatDb,
+          first.chatGuid,
+          first.timestampMs,
+          config.behavior.history_messages,
+        )
+      : getRecentMessages(
+          chatDb,
+          first.chatGuid,
+          historyBefore(first),
+          config.behavior.history_messages,
+        );
     return {
       lines: formatHistoryLines(lines, contacts),
       scope: undefined,
@@ -218,6 +233,31 @@ export function buildHistoryBundle(
     contacts,
     pointToEarlier: false,
   });
+}
+
+/** Lines of the conversation a task opens with. */
+const BESIDE_A_TASK = 12;
+
+/**
+ * What a task on the website (`webchat/tasks.ts`) starts from: what was said
+ * in it, and the end of the conversation it was opened beside, since people
+ * open one to go on with something they were just talking about.
+ */
+function taskOpening(
+  sessionKey: SessionKey,
+  first: InboundMessage,
+  limit: number,
+  { chatDb, contacts }: Pick<Deps, "chatDb" | "contacts">,
+): string[] {
+  const at = first.timestampMs;
+  const beside = getMessagesBefore(chatDb, first.chatGuid, at, BESIDE_A_TASK);
+  const own = chatDb.side?.inTasks(sessionKey, at, limit) ?? [];
+  const part = (name: string, lines: HistoryLine[]) =>
+    lines.length > 0 ? [`  (${name})`, ...formatHistoryLines(lines, contacts)] : [];
+  return [
+    ...part("your conversation with them lately, beside this task", beside),
+    ...part("said in this task so far", own),
+  ];
 }
 
 /**
@@ -429,12 +469,12 @@ export function recentThreadWindow(
       .history(chatIdFromKey(sessionKey), limit)
       .filter((l) => l.timestampMs > sinceMs && l.timestampMs < beforeMs);
   } else {
-    const beforeRowId = Number.isFinite(beforeMs)
-      ? resolveBeforeRowId(chatDb, chatGuid, beforeMs)
-      : Number.MAX_SAFE_INTEGER;
-    lines = getRecentMessages(chatDb, chatGuid, beforeRowId, limit).filter(
-      (l) => l.timestampMs > sinceMs,
-    );
+    const before = Number.isFinite(beforeMs) ? beforeMs : Number.MAX_SAFE_INTEGER;
+    const said =
+      taskOf(sessionKey) === null
+        ? getMessagesBefore(chatDb, chatGuid, before, limit)
+        : (chatDb.side?.inTasks(sessionKey, before, limit) ?? []);
+    lines = said.filter((l) => l.timestampMs > sinceMs);
   }
   let formatted = formatHistoryLines(lines, contacts);
   if (opts.budgetChars !== undefined) {

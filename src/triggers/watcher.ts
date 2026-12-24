@@ -205,6 +205,8 @@ export class DataTriggerWatcher {
     // Record BEFORE firing so a crash mid-fire can't double-fire.
     this.opts.store.markChecked(t.id, nowMs, result.state, null);
     const newStatus = this.opts.store.recordFire(t.id, nowMs, result.state);
+    // Cancelled, or erased with the person it was for, while the probe ran.
+    if (newStatus === "canceled") return;
     log.info("trigger", `FIRED id=${t.id} (${t.name}) → ${t.sessionKey}`);
     const event = t.agent
       ? buildAgentFireEvent(t, result.summary, newStatus)

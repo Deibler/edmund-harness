@@ -68,7 +68,7 @@ export function sessionsRoutes(deps: Deps): Hono {
     const key = decodeURIComponent(c.req.param("key"));
     const rec = deps.state.getSession(key);
     if (!rec) return c.json({ error: "not found" }, 404);
-    deps.state.setClaudeSessionId(key, null);
+    deps.state.forgetThreads(key);
     return c.json({ ok: true });
   });
 

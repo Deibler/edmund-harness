@@ -36,7 +36,7 @@
     "edmund": "bun run cli/main.ts",
     "dev": "bun --watch run src/main.ts",
     "logs": "tail -F logs/daemon.log",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p dashboard/tsconfig.json",
     "test": "bun test --parallel=6 --timings=node_modules/.cache/test-timings.json --update-timings ./tests/ ./integrations/",
     "test:changed": "bun test --parallel=6 --changed=origin/main ./tests/ ./integrations/",
     "ci": "sh scripts/ci-local.sh",

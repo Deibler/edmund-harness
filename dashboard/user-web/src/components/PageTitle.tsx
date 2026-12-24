@@ -7,14 +7,16 @@ export function PageTitle({
   aside,
 }: { title: string; lede?: ReactNode; aside?: ReactNode }) {
   return (
-    <div className="mb-6 flex items-start justify-between gap-4">
-      <div className="min-w-0">
-        <h1 className="text-[1.75rem] leading-tight">{title}</h1>
-        {lede ? (
-          <p className="mt-1.5 text-[15px] leading-relaxed text-muted-foreground">{lede}</p>
-        ) : null}
+    <div data-words="" className="mb-6">
+      <div className="flex items-center justify-between gap-4">
+        <h1 className="min-w-0 text-[1.75rem] leading-tight">{title}</h1>
+        {aside ? <div className="shrink-0">{aside}</div> : null}
       </div>
-      {aside ? <div className="shrink-0 pt-1">{aside}</div> : null}
+      {lede ? (
+        <p className="mt-1.5 max-w-[68ch] text-[15px] leading-relaxed text-pretty text-muted-foreground">
+          {lede}
+        </p>
+      ) : null}
     </div>
   );
 }

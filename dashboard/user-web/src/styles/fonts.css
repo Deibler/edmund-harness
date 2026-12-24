@@ -1,0 +1,27 @@
+/*
+ * Served from here, so a work PC shows the same letters as a Mac. Both are
+ * under the SIL Open Font License (fonts/LICENSE.txt). The two stand-ins take
+ * the same room, so nothing moves if a font arrives a moment late.
+ */
+@font-face {
+  font-family: "Newsreader";
+  src: url("../fonts/newsreader.woff2") format("woff2");
+  font-weight: 300 600;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Hanken Grotesk";
+  src: url("../fonts/hanken-grotesk.woff2") format("woff2");
+  font-weight: 400 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Newsreader Stand-in";
+  src: local("Georgia");
+  size-adjust: 92%;
+}
+@font-face {
+  font-family: "Hanken Stand-in";
+  src: local("Arial");
+  size-adjust: 98%;
+}

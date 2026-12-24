@@ -56,6 +56,24 @@ describe("which known probes a request matches", () => {
     expect(threatSignals("GET", "/", "masscan/1.3")).toEqual(["scanner"]);
   });
 
+  test("a query is recognised however its spaces are written", () => {
+    for (const space of [" ", "+", "%20", "%09"]) {
+      const query = ["select", "name", "from", "users"].join(space);
+      expect(threatSignals("GET", `/search?q=${query}`, CHROME)).toEqual(["injection"]);
+    }
+    // The digits of "%20" are not a space on their own.
+    expect(threatSignals("GET", "/files/select2.min.js?v=20from", CHROME)).toEqual([]);
+  });
+
+  test("a long address made to be slow to read is not", () => {
+    const started = performance.now();
+    for (const word of ["select%20", "select+", "union%20all%20", "/.well-known/"]) {
+      for (let i = 0; i < 10; i++) threatSignals("GET", `/?q=${word.repeat(1_700)}`, CHROME);
+    }
+    // 1.3 s before 2026-12-23, on the thread that answers everybody.
+    expect(performance.now() - started).toBeLessThan(100);
+  });
+
   test("ordinary requests match nothing", () => {
     for (const address of [
       "/",

@@ -41,6 +41,18 @@ export type GuestGateContext = {
   nowMs?: number;
 };
 
+const listed = (handles: string[] | undefined, handle: string): boolean =>
+  handles?.some((h) => normalizeHandle(h) === normalizeHandle(handle)) ?? false;
+
+/** Whether someone may write to the assistant without being a guest. An empty
+ *  list admits everyone only when [security].open_dm_allowlist is set, and
+ *  nobody on `blocked`. */
+export function isAllowlistedDm(handle: string, config: Config): boolean {
+  const { dm, blocked } = config.allowlist;
+  if (listed(blocked, handle)) return false;
+  return (dm.length === 0 && config.security?.open_dm_allowlist === true) || listed(dm, handle);
+}
+
 /**
  * Decide whether the assistant should process this inbound message.
  *
@@ -72,11 +84,10 @@ export function gateInbound(msg: InboundMessage, config: Config, guests?: GuestG
 
   // Same rule for DMs: an empty allowlist admits everyone only when
   // [security].open_dm_allowlist is set. Guest access below is unaffected.
-  const allowed =
-    (config.allowlist.dm.length === 0 && config.security?.open_dm_allowlist === true) ||
-    config.allowlist.dm.some((h) => normalizeHandle(h) === normalizeHandle(msg.fromHandle));
-  if (allowed) return { allow: true };
-  if (guests && config.guest_access.enabled && msg.fromHandle) {
+  if (isAllowlistedDm(msg.fromHandle, config)) return { allow: true };
+  // A guest key is no way round being blocked.
+  const blocked = listed(config.allowlist.blocked, msg.fromHandle);
+  if (guests && config.guest_access.enabled && msg.fromHandle && !blocked) {
     return gateGuestDm(msg, config, guests);
   }
   return { allow: false, reason: "not-allowlisted" };

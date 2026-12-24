@@ -49,6 +49,14 @@ export function formatHistoryLines(
   return out;
 }
 
+/** The end of a list of lines, as much as fits, and how many were left off. */
+export function lastThatFit(lines: string[], chars: number): { kept: string[]; left: number } {
+  let from = lines.length;
+  let used = 0;
+  while (from > 0 && used + lines[from - 1]!.length < chars) used += lines[--from]!.length + 1;
+  return { kept: lines.slice(from), left: from };
+}
+
 /** Map handles to display names via ContactBook, dedupe, preserve input order. */
 export function formatParticipantList(handles: string[], contacts: ContactBook): string[] {
   const seen = new Set<string>();

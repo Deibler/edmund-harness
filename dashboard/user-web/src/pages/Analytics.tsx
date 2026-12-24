@@ -58,7 +58,7 @@ export function Analytics({ data }: { data: PortalPageData }) {
           <Stat value={a.media.images} label="images" />
           <Stat value={a.media.videos} label="videos" />
           <Stat value={a.media.audio} label="voice memos" />
-          <Stat value={a.files.count} label={`files, ${fmtBytes(a.files.bytes)}`} />
+          <Stat value={a.files.count} label={`recent files, ${fmtBytes(a.files.bytes)}`} />
           <Stat value={a.files.artifacts} label="artifacts" />
           <Stat
             value={a.schedules.active}

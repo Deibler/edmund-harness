@@ -120,16 +120,6 @@ export function orchestratorRoutes(opts: { repoRoot: string }): Hono {
       return { file, source: "missing" as const, size: 0, mtimeMs: 0 };
     });
 
-  const backupFile = (path: string, label: string): string | null => {
-    if (!existsSync(path)) return null;
-    const backupDir = resolve(personaDir, ".backups");
-    mkdirSync(backupDir, { recursive: true });
-    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-    const backup = resolve(backupDir, `${label}.${stamp}`);
-    writeFileSync(backup, readFileSync(path));
-    return backup;
-  };
-
   // GET / → full orchestrator summary
   app.get("/", async (c) => {
     const raw = readConfigRaw();

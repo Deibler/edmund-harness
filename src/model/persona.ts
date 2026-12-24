@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { normalizeHandle } from "../sessions/key.ts";
 
 // mtime-keyed cache for persona markdown. The daemon re-reads these files
 // every turn so edits land without a restart, but reading 30+ KB of static
@@ -115,8 +116,16 @@ const SHARED_PROMPT_VERSION = "v2026.12.21.c";
  * Tagged because knip does not resolve those importers and reports this as
  * unused; removing it fails the typecheck immediately.
  */
-export function personFilePath(handle: string): string {
-  return join(PEOPLE_DIR, `${slugify(handle)}.md`);
+export function personFilePath(handle: string, dir = PEOPLE_DIR): string {
+  const path = join(dir, `${slugify(handle)}.md`);
+  if (!handle.includes("@")) return path;
+  // Two addresses can come to one name (a.b@… and a_b@…): the file says whose
+  // it is, and the other one gets a file of its own.
+  const owner = readOptional(path)?.match(/^- \*\*Handle:\*\* (\S+)/m)?.[1];
+  const whose = normalizeHandle(handle);
+  if (!owner || normalizeHandle(owner) === whose) return path;
+  const mark = new Bun.CryptoHasher("sha256").update(whose).digest("hex").slice(0, 8);
+  return join(dir, `${slugify(handle)}-${mark}.md`);
 }
 
 /**
@@ -148,11 +157,10 @@ function resolvePersonFile(
   rawHandle: string | null,
 ): Persona["person"] {
   if (!rawHandle) return undefined;
-  const slug = slugify(rawHandle);
   const path = personFilePath(rawHandle);
   const body = readOptional(path);
   if (!body) return undefined;
-  return { name: senderLabel ?? rawHandle, slug, path, body };
+  return { name: senderLabel ?? rawHandle, slug: basename(path, ".md"), path, body };
 }
 
 export function readOptional(path: string): string | undefined {

@@ -1,6 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildSchedule } from "../dashboard/server/routes/portal.ts";
@@ -107,7 +115,7 @@ describe("portal sandbox file access", () => {
   const KEY = "imessage:dm:+19995550042";
   const root = sandboxDir(KEY);
 
-  test("listSessionFiles excludes media dirs and ghost telemetry", () => {
+  test("listSessionFiles excludes media dirs and ghost telemetry", async () => {
     mkdirSync(join(root, "images"), { recursive: true });
     mkdirSync(join(root, "brownnose", "drafts"), { recursive: true });
     mkdirSync(join(root, "project"), { recursive: true });
@@ -126,10 +134,38 @@ describe("portal sandbox file access", () => {
     );
     writeFileSync(join(root, "project", "cadlib", "vendor", "internal.py"), "pass");
 
-    const files = listSessionFiles(KEY);
+    const files = await listSessionFiles(KEY);
     const rels = files.map((f) => f.relPath).sort();
     expect(rels).toEqual(["README.md", "brownnose/drafts/plan.md", "project/report.pdf"]);
     expect(files.find((f) => f.relPath === "project/report.pdf")?.isArtifact).toBe(true);
+  });
+
+  // Held by its source: at a size a test can make, a listing that holds the
+  // thread and one that does not both take some 5 ms.
+  test("the listing never reads the disk while the process waits", () => {
+    const source = readFileSync(
+      join(import.meta.dir, "../dashboard/server/services/portalData.ts"),
+      "utf8",
+    );
+    const listing = /export async function listSessionFiles[\s\S]*?\n}\n[\s\S]*?\n}\n/.exec(
+      source,
+    )![0];
+    expect(listing).toContain("async function fileAt");
+    expect(listing).not.toMatch(/Sync\(/);
+  });
+
+  test("a folder of thousands of frames does not fill the page", async () => {
+    const KEY2 = "imessage:dm:+19995550043";
+    const root2 = sandboxDir(KEY2);
+    const frames = join(root2, "video", "frames");
+    mkdirSync(frames, { recursive: true });
+    for (let i = 0; i < 2_500; i++) writeFileSync(join(frames, `${i}.jpg`), "");
+    writeFileSync(join(root2, "plan.md"), "# plan");
+    utimesSync(join(root2, "plan.md"), new Date(), new Date(Date.now() + 60_000));
+    const files = await listSessionFiles(KEY2);
+    expect(files).toHaveLength(2_000);
+    expect(files[0]?.relPath).toBe("plan.md");
+    rmSync(root2, { recursive: true, force: true });
   });
 
   test("resolveSessionFile refuses traversal and symlink escapes", () => {
@@ -148,14 +184,14 @@ describe("portal sandbox file access", () => {
     expect(resolveSessionFile(KEY, "leak-link.txt")).toBeNull();
   });
 
-  test("wipeMedia removes media dirs only; wipeFiles removes the rest", () => {
-    expect(listSessionFiles(KEY).length).toBeGreaterThan(0);
+  test("wipeMedia removes media dirs only; wipeFiles removes the rest", async () => {
+    expect((await listSessionFiles(KEY)).length).toBeGreaterThan(0);
     const media = wipeMedia(KEY);
     expect(media.removed).toBe(1); // images/photo.png
-    expect(listSessionFiles(KEY).length).toBeGreaterThan(0); // files untouched
+    expect((await listSessionFiles(KEY)).length).toBeGreaterThan(0); // files untouched
 
     const files = wipeFiles(KEY);
     expect(files.removed).toBeGreaterThan(0);
-    expect(listSessionFiles(KEY)).toHaveLength(0);
+    expect(await listSessionFiles(KEY)).toHaveLength(0);
   });
 });

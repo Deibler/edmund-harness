@@ -633,6 +633,44 @@ FAILED at once and why 3 to 28 seconds later, so every stop had been
 recorded as a failure. One event gets one report, sent when its cause is
 known (`settle`, `src/ends.ts`).
 
+## Half of a conversation may not be in chat.db
+What a person writes on the website (`src/webchat/`, `docs/website.md`) is in
+their own session and in `data/db/webchat.db`, never in chat.db. Every history
+reader takes a `ChatDb`, so the other half hangs from it: a process that opens
+`chat.db` to read what somebody said calls `attachWebTranscript` on it. Two
+that did not were found before the site went live (2026-12-23): the printer's
+approval check, which would have ignored a "yes" typed there, and the screen
+guard's request reader, which would have judged a request made there as made by
+nobody. Raw SQL against `message` sees Messages only.
+
+A task opened on the website is a session keyed `<the person's key>#task:<id>`
+(`src/sessions/key.ts`). Ask `conversationKey` for anything about the person,
+and use the whole key for what is said, run or woken. In a tool server
+`EDMUND_SESSION_KEY` is the person's and `threadOf` gives the thread. A handle
+does not say which thread: code that worked one out from the handle put a
+task's answers in the conversation on the day it went live, and no test saw it
+because the tests called the last step themselves with the right key.
+
+Three more things measured that day:
+
+- **Messages in iCloud takes attachments off this Mac.** 81 of the newest 600
+  in one conversation were still in Messages' folder; after a day or two only
+  name, size and path are left in chat.db. `dashboard/server/chat/attachments.ts`
+  finds the copy made on arrival or the original that was sent (`sent_files`).
+- **A sandbox can hold hundreds of thousands of files.** Listing one for a page
+  held the dashboard's only thread for 116 s. `listSessionFiles` is bounded and
+  asynchronous now; anything else that walks a sandbox to answer a request has
+  to be both.
+- **`dashboard/user-web/dist` is live.** A build into it is a deploy, of the
+  portal and the website both. Build to a scratch folder and hand it to
+  `scripts/webchat-demo.ts --dist`.
+
+A phone emulated in Chrome does not show what an iPhone does with its own bars.
+The brown band under the site in Safari (2026-12-23) was found by giving a
+`WKWebView` on this Mac `obscuredContentInsets` and reading
+`_sampledBottomFixedPositionContentColor`: the same engine makes the same
+choice, and it can be asked before and after a change.
+
 ## The printer's tools are loaded by live sessions as you edit them
 Each conversation's tool server imports `integrations/printer/` when its
 worker starts, and the daemon's printer runtime keeps what it loaded at
@@ -640,7 +678,8 @@ boot. So a save is live for the next worker at once, before any restart:
 add an export before the import that uses it, and never break a guard in
 the checkout to see a test fail. Break it in a copy (`rsync` the tree
 without `node_modules`, `sandbox`, `data`, `logs`, `persona` and `.git`,
-link `node_modules`: 36 MB, a few seconds); the one test that fails there on
+link `node_modules`: 36 MB, a few seconds; anchor the names, `/persona`, or
+`src/persona` stays behind too and every test fails for that, not your break); the one test that fails there on
 its own asks `git` about an ignore rule. And do not run a suite in the
 background while editing what it reads.
 

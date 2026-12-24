@@ -26,7 +26,7 @@ import { watchDir } from "../security/watch/state.ts";
 import { atomicWriteFileSync } from "../util/atomic-write.ts";
 import { block } from "../util/blocklist.ts";
 import { classifyClient, threatSignals } from "../util/inbound-signals.ts";
-import { readChannel } from "../util/log-files.ts";
+import { ChannelTail } from "../util/log-files.ts";
 import { log } from "../util/log.ts";
 import { type Incident, newIncidentId } from "./incidents.ts";
 import type { Verdict } from "./judge.ts";
@@ -138,7 +138,7 @@ export class InboundWatch {
   readonly inbound: Inbound;
   private readonly reputation: Reputation;
   private self: Self = { v4: [], v6: [] };
-  private cursor: number;
+  private readonly requests: ChannelTail;
   private timers: ReturnType<typeof setInterval>[] = [];
   private pumping = false;
   private reviewTimes: number[] = [];
@@ -159,7 +159,7 @@ export class InboundWatch {
     } catch {}
     this.inbound = new Inbound((ip) => this.reputation.lookup(ip), baseline);
     this.self = readSelf(deps.dataDir);
-    this.cursor = this.now();
+    this.requests = new ChannelTail(deps.logsDir, "net-in", this.now());
   }
 
   start(): void {
@@ -225,10 +225,7 @@ export class InboundWatch {
     if (this.pumping) return;
     this.pumping = true;
     try {
-      const from = this.cursor;
-      const to = this.now();
-      this.cursor = to;
-      for (const record of readChannel(this.deps.logsDir, "net-in", from, to)) {
+      for (const record of this.requests.read(this.now())) {
         const hit = hitOf(record.ts, (record.fields ?? {}) as NetInFields, this.self);
         if (hit) await this.take(hit);
       }
@@ -268,13 +265,21 @@ export class InboundWatch {
     // Brute force and a spread-out flood are serious on their face; the judge adds a sentence when it can.
     const onItsFace = review.reason === "brute-force" || review.reason === "flood";
     let verdict: Verdict | null = null;
-    if (this.reviewTimes.length < REVIEWS_PER_HOUR) {
+    const room = this.reviewTimes.length < REVIEWS_PER_HOUR;
+    if (room) {
       this.reviewTimes.push(now);
       this.counts.reviewed++;
       verdict = await this.deps.judge(review.record, review.why).catch(() => null);
     }
-    const serious = onItsFace || verdict?.verdict === "serious";
+    const enforcing = this.deps.mode === "enforce";
+    // An address can be blocked, and so can the /64 one line has. A wider
+    // network or a path cannot be, from here.
+    const target = /^[0-9a-f.:]+(?:\/64)?$/i.test(review.subject) ? review.subject : null;
+    const serious = (onItsFace && room) || verdict?.verdict === "serious";
     if (!serious && (!verdict || verdict.verdict === "benign")) {
+      // Past the hour's reviews it is still blocked, and written down, but it is
+      // no incident: a crowd of them would push the real ones off the list.
+      if (onItsFace && target && enforcing) block(target, review.why, now + BLOCK_MS, now);
       log.event("security", "watch", `reviewed ${review.subject}: ${review.why}`, {
         kind: "inbound-review",
         reason: review.reason,
@@ -283,7 +288,6 @@ export class InboundWatch {
       });
       return;
     }
-    const enforcing = this.deps.mode === "enforce";
     const incident: Incident = {
       id: newIncidentId(),
       at: now,
@@ -299,8 +303,6 @@ export class InboundWatch {
       status: "open",
       ...(DOCUMENTATION.test(review.subject) ? { drill: true as const } : {}),
     };
-    // An address can be blocked. A network or a path cannot be, from here.
-    const target = /^[0-9a-f.:]+$/i.test(review.subject) ? review.subject : null;
     if (serious && target && enforcing) {
       block(target, review.why, now + BLOCK_MS, now);
       incident.did.push("blocked it for a day");

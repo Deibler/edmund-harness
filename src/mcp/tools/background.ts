@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isWithin, threadOf } from "../../sessions/key.ts";
 import type { ToolContext } from "../context.ts";
 import type { ToolDef } from "./types.ts";
 
@@ -29,7 +30,7 @@ export function backgroundTools(ctx: ToolContext): ToolDef[] {
         const job = ctx.bgJobs.get(args.job_id);
         // A job belongs to the session that started it. Another session's id
         // reads as unknown rather than as forbidden, so existence does not leak.
-        if (!job || job.sessionKey !== ctx.sessionKey) {
+        if (!job || !isWithin(job.sessionKey, threadOf(ctx))) {
           return {
             content: [{ type: "text", text: `No bg job with id ${args.job_id}` }],
             isError: true,
@@ -58,7 +59,7 @@ export function backgroundTools(ctx: ToolContext): ToolDef[] {
         "List recent background tool jobs for this conversation (newest first). Use when the user asks 'what are you working on?' or to surface in-flight work.",
       inputSchema: ListInput,
       handler: (args) => {
-        const jobs = ctx.bgJobs.listForSession(ctx.sessionKey, 20);
+        const jobs = ctx.bgJobs.listForSession(threadOf(ctx), 20);
         const filtered = args?.status ? jobs.filter((j) => j.status === args.status) : jobs;
         if (filtered.length === 0) {
           return { content: [{ type: "text", text: "no background jobs" }] };

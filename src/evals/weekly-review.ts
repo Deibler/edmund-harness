@@ -4,7 +4,9 @@ import { join } from "node:path";
 import { CONTROL_SENTINELS } from "../channels/sanitize-outbound.ts";
 import type { ChatDb } from "../imessage/db.ts";
 import { decodeMessageText } from "../imessage/decode.ts";
+import { taskOf } from "../sessions/key.ts";
 import { readOpsLog } from "../util/log-files.ts";
+import { withoutSignIn } from "../util/sign-in-text.ts";
 
 /**
  * The weekly review: a handful of numbers from the systems of record and a
@@ -112,7 +114,7 @@ function listChats(dataDir: string): Chat[] {
         is_group: number;
       }>
     )
-      .filter((r) => /(^|:)(dm|group):/.test(r.session_key))
+      .filter((r) => /(^|:)(dm|group):/.test(r.session_key) && taskOf(r.session_key) === null)
       .map((r) => ({
         sessionKey: r.session_key,
         chatGuid: r.chat_guid,
@@ -138,7 +140,7 @@ function loadMessages(chatDb: ChatDb, chatGuid: string, sinceMs: number): Review
     .all(chatGuid, sinceNs);
   return rows.map((r) => ({
     fromMe: r.from_me === 1,
-    text: decodeMessageText(r.text, r.body),
+    text: withoutSignIn(decodeMessageText(r.text, r.body), r.from_me === 1),
     ms: r.date / 1_000_000 + 978_307_200_000,
   }));
 }

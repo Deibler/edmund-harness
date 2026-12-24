@@ -1,5 +1,5 @@
 import type { ChatDb } from "../imessage/db.ts";
-import { type HistoryLine, getRecentMessages, resolveBeforeRowId } from "../imessage/history.ts";
+import { type HistoryLine, getMessagesBefore } from "../imessage/history.ts";
 import type { ContactBook } from "../sessions/contacts.ts";
 import { type SessionKey, chatIdFromKey, isSmsSession } from "../sessions/key.ts";
 import { chatGuidsForSession } from "../sessions/session-scope.ts";
@@ -167,9 +167,7 @@ export function unpromptedMessages(
         deps.chatDb,
         deps.contacts ?? SELF_ONLY_CONTACTS,
       );
-      lines = guids.flatMap((g) =>
-        getRecentMessages(deps.chatDb, g, resolveBeforeRowId(deps.chatDb, g, toMs + 1), 40),
-      );
+      lines = guids.flatMap((g) => getMessagesBefore(deps.chatDb, g, toMs + 1, 40));
     }
   } catch {
     return [];

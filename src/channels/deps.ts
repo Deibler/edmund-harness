@@ -13,6 +13,7 @@ import type { SessionKey } from "../sessions/key.ts";
 import type { SessionLocks } from "../sessions/locks.ts";
 import type { StateStore } from "../sessions/store.ts";
 import type { SkillSuggester } from "../skills/suggest.ts";
+import type { WebTurnWatcher } from "../webchat/channel.ts";
 import type { SessionPipeline } from "./pipeline.ts";
 
 /**
@@ -60,6 +61,9 @@ export type Deps = {
       outcome: "tool-only" | "silent" | "error" | "interrupted" | "delivered",
     ) => void | Promise<void>;
   };
+  /** The website, told of every turn as it runs. Present only when [webchat]
+   *  is enabled. */
+  website?: WebTurnWatcher;
   /** Brown-nose observer (Phase 4): notified after every successful
    *  outbound so the ghost can plant a future hook based on the
    *  freshly-finished exchange. */
@@ -115,6 +119,13 @@ export type Deps = {
    * (`src/persona/settled-beside.ts`).
    */
   settledNamed?: (sessionKey: SessionKey, text: string) => string | null;
+  /** Earlier topics an incoming message may be about, or null (`src/topics/notes.ts`). */
+  topicsFor?: (sessionKey: SessionKey, text: string, newThread: boolean) => string | null;
+  /** What to say of the website on this turn, or null (`src/webchat/offer.ts`). */
+  websiteOffer?: (
+    sessionKey: SessionKey,
+    turn: import("../webchat/offer.ts").OfferTurn,
+  ) => string | null;
   /**
    * Which skills an incoming message is a job for, if any
    * (`makeSkillSuggester`). Always resolves, within its own deadline, and to

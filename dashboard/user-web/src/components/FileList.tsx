@@ -26,7 +26,6 @@ export function FileList({
     const list = needle ? files.filter((f) => f.relPath.toLowerCase().includes(needle)) : files;
     return list.slice(0, MAX_ROWS);
   }, [files, q]);
-  const truncated = files.length - Math.min(files.length, MAX_ROWS);
 
   if (files.length === 0) return <Empty>{emptyText}</Empty>;
 
@@ -39,10 +38,9 @@ export function FileList({
         placeholder={`Search ${noun}`}
         className="h-11 bg-card text-[15px]"
       />
-      {truncated > 0 && !q ? (
+      {files.length > MAX_ROWS && !q ? (
         <p className="mt-2 text-[13px] text-muted-foreground">
-          Showing the newest {MAX_ROWS.toLocaleString()}. {truncated.toLocaleString()} older files
-          stay in the workspace.
+          Showing the newest {MAX_ROWS.toLocaleString()}. Older files stay in the workspace.
         </p>
       ) : null}
       <div className="mt-3 overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10">

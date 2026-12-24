@@ -1,0 +1,403 @@
+/*
+ * The place to talk: the field at the bottom, and over it the conversation, a
+ * task, or the home page with what matters now (chat/shell/Talk.tsx, chat/home/).
+ */
+@layer components {
+  /* What takes another's place comes in under it as that fades: never a cut,
+     and never both in the way of a press. */
+  .layer {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    transition:
+      opacity var(--calm) var(--ease),
+      translate 420ms var(--ease);
+  }
+  .layer[data-away] {
+    visibility: hidden;
+    opacity: 0;
+    translate: 0 0.75rem;
+    pointer-events: none;
+    transition:
+      opacity var(--quick) linear,
+      visibility 0s var(--quick),
+      translate 0s var(--quick);
+  }
+  .talk-field {
+    position: relative;
+    width: 100%;
+    max-width: var(--reading-width);
+    margin-inline: auto;
+    padding: 0.25rem 0.75rem max(0.75rem, env(safe-area-inset-bottom));
+  }
+  @media (min-width: 40rem) {
+    .talk-field {
+      padding: 0.25rem 1.5rem 1.25rem;
+    }
+  }
+
+  /* While a phone's keyboard is up (lib/keyboard.ts) the page over the field goes
+     under the bar at the top, and a finger on what cannot scroll moves nothing. */
+  html[data-keyboard] .layer:has(> .home) {
+    overflow: clip;
+    mask-image: linear-gradient(to bottom, transparent, black 1.5rem);
+  }
+  html[data-keyboard] :is(.top-bar, .talk-field) {
+    touch-action: none;
+  }
+  html[data-keyboard="moving"] .composer-field textarea {
+    caret-color: transparent;
+  }
+
+  /* A task's window with nothing in it yet */
+  .blank {
+    display: grid;
+    width: 100%;
+    max-width: 34rem;
+    height: 100%;
+    align-content: center;
+    gap: 0.75rem;
+    margin-inline: auto;
+    padding: 0 1.5rem 6%;
+    text-align: center;
+    text-wrap: balance;
+  }
+  .blank h1 {
+    font-size: clamp(1.75rem, 1.25rem + 2vw, 2.5rem);
+    font-weight: 350;
+    line-height: 1.12;
+    letter-spacing: -0.03em;
+  }
+  .blank p {
+    line-height: 1.5;
+    color: color-mix(in srgb, var(--foreground) 74%, transparent);
+  }
+  .blank p button {
+    text-decoration: underline;
+    text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
+    text-underline-offset: 0.2em;
+  }
+
+  /* The way back to the end, over the last line */
+  .to-latest {
+    position: absolute;
+    bottom: 0.875rem;
+    left: 50%;
+    display: inline-flex;
+    min-width: 2.5rem;
+    height: 2.5rem;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    border-radius: 999px;
+    padding-inline: 0.75rem;
+    background: var(--popover);
+    box-shadow:
+      inset 0 0 0 1px color-mix(in srgb, var(--foreground) 10%, transparent),
+      0 8px 24px -10px color-mix(in srgb, var(--glass-shadow) 70%, transparent);
+    font-size: 0.875rem;
+    font-weight: 500;
+    outline: none;
+    transform: translateX(-50%);
+    transition:
+      opacity var(--calm) var(--ease),
+      translate var(--calm) var(--ease),
+      visibility 0s;
+  }
+  .to-latest[data-away] {
+    visibility: hidden;
+    opacity: 0;
+    translate: 0 0.5rem;
+    transition-delay: 0s, 0s, var(--calm);
+  }
+  .to-latest:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+  .to-latest svg {
+    width: 1rem;
+    height: 1rem;
+  }
+
+  /* Home: a greeting, the board under it, and suggestions right over the field */
+  .home {
+    display: grid;
+    height: 100%;
+    grid-template-rows: 1fr auto auto 0.9fr auto;
+    overflow: hidden auto;
+    padding-inline: 0.75rem;
+  }
+  /* What fits is decided by the room there is over the field, on any screen */
+  .layer:has(> .home) {
+    container: home / size;
+  }
+  .home > header {
+    grid-row: 2;
+    padding-block: 0.25rem clamp(0.875rem, 4cqh, 2.5rem);
+    text-align: center;
+  }
+  .home h1 {
+    font-size: clamp(1.875rem, 1.25rem + 2.4vw, 3rem);
+    font-weight: 350;
+    line-height: 1.1;
+    letter-spacing: -0.03em;
+    text-wrap: balance;
+  }
+  .home > header p {
+    padding-top: 0.375rem;
+    color: color-mix(in srgb, var(--foreground) 74%, transparent);
+  }
+
+  .board {
+    display: grid;
+    width: 100%;
+    max-width: var(--board-width);
+    grid-row: 3;
+    grid-auto-rows: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: stretch;
+    gap: 0.75rem;
+    margin-inline: auto;
+    /* Words stand on it, so less of the cloth shows through than in a control. */
+    --glass-veil: 0.8;
+    --glass-metal: var(--glass-metal-deep);
+  }
+
+  /* One thing: what kind it is, the thing itself, and a line about it */
+  .glance {
+    position: relative;
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    padding: 0.875rem 1.125rem 1rem;
+    transition: scale 520ms var(--ease);
+  }
+  .liquid > .glance {
+    border-radius: 2.25rem;
+  }
+  .glance-label {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.8125rem;
+    line-height: 1.5rem;
+    color: color-mix(in srgb, var(--foreground) 72%, transparent);
+  }
+  /* The one that waits for them is filled with copper */
+  .glance[data-drop="metal"] {
+    color: var(--primary-foreground);
+    --primary: currentColor;
+  }
+  .glance[data-drop="metal"] :is(.glance-label, .glance-line) {
+    color: inherit;
+  }
+  .liquid:not([data-on]) > .glance[data-drop="metal"] {
+    background: var(--glass-metal);
+  }
+  .glance-mark {
+    display: grid;
+    width: 1.125rem;
+    height: 1.125rem;
+    flex: none;
+    place-items: center;
+    overflow: hidden;
+    border-radius: 0.25rem;
+  }
+  .glance-mark :is(svg, img) {
+    width: 1rem;
+    height: 1rem;
+    object-fit: cover;
+    color: var(--primary);
+  }
+  .glance-value {
+    padding-top: 0.25rem;
+    text-align: left;
+    font-family: var(--font-heading);
+    font-size: 1.1875rem;
+    font-weight: 450;
+    line-height: 1.2;
+    letter-spacing: -0.015em;
+    outline: none;
+    overflow-wrap: anywhere;
+  }
+  /* Not on the button itself: Safari limits no lines there, and a message ran to ten */
+  .glance-words {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+  /* The whole drop is its button */
+  .glance-value::after {
+    position: absolute;
+    inset: 0;
+    border-radius: 2.25rem;
+    content: "";
+  }
+  .glance:has(.glance-value:focus-visible)::after {
+    position: absolute;
+    inset: -3px;
+    border-radius: 2.4375rem;
+    outline: 2px solid var(--ring);
+    pointer-events: none;
+    content: "";
+  }
+  .glance-value [data-number] {
+    font-size: 2.125rem;
+    font-weight: 380;
+    line-height: 1;
+    letter-spacing: -0.035em;
+  }
+  .glance-value small {
+    padding-left: 0.3125rem;
+    font-family: var(--font-sans);
+    font-size: 0.875rem;
+    font-weight: 500;
+    letter-spacing: 0;
+  }
+  .glance-line {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    padding-top: 0.3125rem;
+    font-size: 0.8125rem;
+    line-height: 1.35;
+    color: color-mix(in srgb, var(--foreground) 76%, transparent);
+  }
+  .glance-corner {
+    position: absolute;
+    z-index: 1;
+    top: 0.5rem;
+    right: 0.625rem;
+    display: flex;
+    align-items: center;
+  }
+  .glance-label {
+    padding-right: 1.5rem;
+  }
+  @media (min-width: 48rem) {
+    .glance:has([data-slot="button"]) .glance-label {
+      padding-right: 3.25rem;
+    }
+  }
+
+  @media (min-width: 60rem) {
+    .home {
+      padding-inline: 1.5rem;
+    }
+    .board {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 0.875rem;
+    }
+    .glance {
+      min-height: 8.75rem;
+      padding: 1rem 1.5rem 1.125rem;
+    }
+    .glance-value {
+      font-size: 1.375rem;
+    }
+    .glance-value [data-number] {
+      font-size: 2.5rem;
+    }
+    .glance-line {
+      font-size: 0.875rem;
+    }
+  }
+  /* In two columns the one that waits has a whole row, so all it asks can be read */
+  @media (max-width: 59.99rem) {
+    .glance[data-drop="metal"] {
+      grid-column: span 2;
+    }
+    .board:has([data-drop="metal"]) .glance:nth-of-type(n + 6) {
+      display: none;
+    }
+  }
+  @media (hover: hover) and (prefers-reduced-motion: no-preference) {
+    .glance:hover {
+      scale: 1.018;
+    }
+  }
+  .glance:active {
+    scale: 0.985;
+  }
+  /* Less room shows fewer, not the tops of more */
+  @container home (max-height: 33rem) and (max-width: 59.99rem) {
+    .glance:nth-of-type(n + 5) {
+      display: none;
+    }
+    .board:has([data-drop="metal"]) .glance:nth-of-type(n + 4) {
+      display: none;
+    }
+  }
+  @container home (max-height: 32rem) and (min-width: 60rem) {
+    .glance:nth-of-type(n + 4) {
+      display: none;
+    }
+  }
+  @container home (max-height: 36rem) and (max-width: 59.99rem) {
+    .home > header {
+      padding-bottom: 0.75rem;
+    }
+    .home:has([data-drop="metal"]) > header p {
+      display: none;
+    }
+  }
+  @container home (max-height: 25rem) {
+    .home > header p,
+    .glance:nth-of-type(n + 3) {
+      display: none;
+    }
+  }
+  /* A window as low as this has room for the field and the way to it */
+  @container home (max-height: 22.5rem) {
+    .board {
+      display: none;
+    }
+  }
+
+  .suggestions {
+    display: flex;
+    grid-row: 5;
+    gap: 0.5rem;
+    overflow-x: auto;
+    margin-inline: -0.75rem;
+    padding: 1rem 0.75rem 0.5rem;
+  }
+  /* In the middle where they fit, from the first one on where they do not */
+  .suggestions > :first-child {
+    margin-left: auto;
+  }
+  .suggestions > :last-child {
+    margin-right: auto;
+  }
+  .suggestions button {
+    display: inline-flex;
+    height: 2.25rem;
+    flex: none;
+    align-items: center;
+    gap: 0.5rem;
+    border-radius: 999px;
+    padding-inline: 0.8125rem 1rem;
+    background: color-mix(in srgb, var(--glass-tint) 72%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--foreground) 11%, transparent);
+    font-size: 0.875rem;
+    outline: none;
+    transition: background-color var(--quick);
+  }
+  @media (hover: hover) {
+    .suggestions button:hover {
+      background: var(--accent);
+    }
+  }
+  .suggestions button:focus-visible {
+    box-shadow: 0 0 0 2px var(--ring);
+  }
+  .suggestions svg {
+    width: 0.9375rem;
+    height: 0.9375rem;
+    color: var(--primary);
+  }
+}

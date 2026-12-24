@@ -8,7 +8,7 @@ import { configureSendVerification } from "../imessage/actions/verify.ts";
 import { invoke } from "../imessage/bridge/index.ts";
 import { collectIntegrationTools, integrationToolSkills } from "../integrations/host.ts";
 import { initRegistryFromConfig } from "../integrations/registry.ts";
-import { isSubagentSession } from "../sessions/key.ts";
+import { isSubagentSession, threadOf } from "../sessions/key.ts";
 import { installLogSinkFromEnv } from "../util/log-sink.ts";
 import { humanMs, log, snippet } from "../util/log.ts";
 import { protectStdout } from "../util/stdio-safety.ts";
@@ -38,12 +38,15 @@ import { shelfTools } from "./tools/shelf.ts";
 import { skillRegistryTools } from "./tools/skill-registry.ts";
 import { skillTools } from "./tools/skills.ts";
 import { smsLineTools } from "./tools/sms-line.ts";
+import { taskTools } from "./tools/tasks.ts";
+import { topicTools } from "./tools/topics.ts";
 import { triggerTools } from "./tools/triggers.ts";
 import type { ToolDef, ToolResult } from "./tools/types.ts";
 import { typingTools } from "./tools/typing.ts";
 import { videoTools } from "./tools/video.ts";
 import { voiceTools } from "./tools/voice.ts";
 import { webTools } from "./tools/web.ts";
+import { onWebsite, websiteTools } from "./tools/website.ts";
 import { zodToJsonSchema } from "./zod-to-json.ts";
 
 async function main() {
@@ -127,7 +130,7 @@ async function main() {
   const annotate = skillAnnotator({
     config: ctx.config,
     dataDir: ctx.dataDir,
-    sessionKey: ctx.sessionKey,
+    sessionKey: threadOf(ctx),
     toolSkills: toolSkillsFor(tools, ctx.config),
     canRead: toolMap.has("read_skill"),
   });
@@ -287,11 +290,14 @@ function assembleByTier(ctx: ToolContext): ToolDef[] {
   return [
     ...(guest ? [] : cronTools(ctx)),
     ...(guest ? [] : historyTools(ctx)),
+    ...(guest ? [] : topicTools(ctx)),
     ...(guest ? [] : semanticRecallTools(ctx)),
     ...(guest ? [] : personTools(ctx)),
     ...voiceTools(ctx),
     ...videoTools(ctx),
-    ...messageTools(ctx),
+    ...onWebsite(messageTools(ctx), ctx),
+    ...(subagent || guest ? [] : websiteTools(ctx)),
+    ...(subagent || guest ? [] : taskTools(ctx)),
     ...(guest ? [] : shelfTools(ctx)),
     // A person's own MCP servers. Not for guests, and not for a sub-agent:
     // a login belongs to the conversation its person made it in.

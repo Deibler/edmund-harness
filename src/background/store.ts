@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { openDb } from "../db/open.ts";
+import { inThreads, threadsOf } from "../sessions/key.ts";
 import { genId } from "../util/ids.ts";
 
 /**
@@ -249,8 +250,18 @@ export class BgJobStore {
 
   listForSession(sessionKey: string, limit = 20): BgJob[] {
     const rows = this.db
-      .query("SELECT * FROM bg_jobs WHERE session_key = ? ORDER BY created_at DESC LIMIT ?")
-      .all(sessionKey, limit) as RawRow[];
+      .query(
+        `SELECT * FROM bg_jobs WHERE ${inThreads("session_key")} ORDER BY created_at DESC LIMIT ?`,
+      )
+      .all(...threadsOf(sessionKey), limit) as RawRow[];
+    return rows.map(rowToJob);
+  }
+
+  /** Every job of a conversation and its tasks. Returns them, for their processes and files. */
+  erase(sessionKey: string): BgJob[] {
+    const rows = this.db
+      .query(`DELETE FROM bg_jobs WHERE ${inThreads("session_key")} RETURNING *`)
+      .all(...threadsOf(sessionKey)) as RawRow[];
     return rows.map(rowToJob);
   }
 

@@ -21,6 +21,7 @@
  * happens anyway.
  */
 
+import { sanitizeInbound } from "../imessage/sanitize.ts";
 import type { InboundMessage, ReplyContext } from "../imessage/types.ts";
 import { envelopeStamp } from "../util/clock.ts";
 import { log, shortSession } from "../util/log.ts";
@@ -58,6 +59,8 @@ export function midTurnNote(
   senderLabel: string,
   isGroup: boolean,
   parent?: ReplyContext | null,
+  /** How it came, when that is not how the turn is answering. */
+  medium?: string | null,
 ): string | null {
   if (
     msg.replyToGuid &&
@@ -73,14 +76,15 @@ export function midTurnNote(
 
   const lines = [
     "[SYSTEM — a new message arrived while you're working]",
-    `${senderLabel} · ${envelopeStamp(new Date(msg.timestampMs))}:`,
+    `${senderLabel}${medium ? ` (${medium})` : ""} · ${envelopeStamp(new Date(msg.timestampMs))}:`,
     ...(msg.replyToGuid && parent
       ? [
           `(reply to message id ${parent.msgGuid}, ${parent.fromMe ? "you" : parent.fromHandle}) ${JSON.stringify(parent.text.trim().slice(0, 600))}`,
         ]
       : []),
-    ...(text ? [text] : []),
-    ...transcripts.map((t) => `(voice note) ${t.trim()}`),
+    // As in a turn's own envelope: their words must not read as one of our notes.
+    ...(text ? [sanitizeInbound(text)] : []),
+    ...transcripts.map((t) => `(voice note) ${sanitizeInbound(t.trim())}`),
   ];
   if (msg.msgGuid) lines.push(`(message id ${msg.msgGuid})`);
   const guidance = [
@@ -110,6 +114,7 @@ export function showToRunningTurn(
     parent?: (guid: string) => ReplyContext | null;
     label: (handle: string) => string | null | undefined;
     inject: (sessionKey: string, text: string) => InjectResult;
+    medium?: string | null;
   },
 ): string | null {
   try {
@@ -119,6 +124,7 @@ export function showToRunningTurn(
       sender,
       msg.isGroup,
       msg.replyToGuid ? deps.parent?.(msg.replyToGuid) : null,
+      deps.medium,
     );
     if (!note) return null;
     const r = deps.inject(sessionKey, note);

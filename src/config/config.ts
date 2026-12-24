@@ -16,6 +16,11 @@ export const ConfigSchema = z.object({
   allowlist: z.object({
     dm: z.array(z.string()).default([]),
     groups: z.array(z.string()).default([]),
+    /**
+     * Handles that may not write to the assistant or use the website, whatever
+     * else would let them in: `dm`, an open allowlist, a guest key.
+     */
+    blocked: z.array(z.string()).default([]),
   }),
   /**
    * Trust decisions, in one place. The defaults are the safe choice for a new
@@ -1195,6 +1200,55 @@ export const ConfigSchema = z.object({
           }),
         )
         .default({}),
+    })
+    .prefault({}),
+  /**
+   * `[webchat]`: the conversation as a website, for people at a computer.
+   * Off by default and inert when off. A person's texts and what they write
+   * on the site are one conversation (src/webchat/).
+   *
+   * `origin` must be a hostname of its own. The portal's host also serves
+   * pages the assistant builds, and a script in one of those would share an
+   * origin with the conversation; the site refuses to start there.
+   */
+  webchat: z
+    .object({
+      enabled: z.boolean().default(false),
+      /** The site's public address, e.g. "https://chat.example.com". */
+      origin: z.string().default(""),
+      /** Loopback port the site listens on (the tunnel's target). */
+      port: z.number().int().positive().default(4750),
+      /** Whose conversations may be opened there. Guests' never are. */
+      tiers: z.array(z.enum(["operator", "contact"])).default(["operator", "contact"]),
+      /** How long an unused sign-in link works. It works once. */
+      link_minutes: z.number().int().positive().max(1_440).default(30),
+      /** A browser not used for this many days is signed out. */
+      idle_days: z.number().int().positive().default(14),
+      /** A browser is signed out after this many days whatever its use. */
+      max_days: z.number().int().positive().default(90),
+      max_upload_mb: z.number().int().positive().max(95).default(50),
+      max_message_chars: z.number().int().positive().default(16_000),
+      /** Text the person when a browser signs in to their conversation. */
+      announce_sign_in: z.boolean().default(true),
+      /** Puts his notes on the person, and the names of background tasks, in
+       *  plain words for the site. Each is worded once. "" turns it off. */
+      words_model: z.string().default("claude-haiku-5-5"),
+    })
+    .prefault({}),
+  /**
+   * `[topics]`: what each direct conversation has been about, sorted out of
+   * its messages once it goes quiet (src/topics/). Edmund is shown an old one
+   * when a message names it and reads them with `topics`; the website shows
+   * them as a page. The first reading goes back 90 days.
+   *
+   * Off unless turned on, because the text of those conversations goes to a
+   * model on OpenRouter ([keys].openrouter), on hosts that keep none of it.
+   */
+  topics: z
+    .object({
+      enabled: z.boolean().default(false),
+      /** An OpenRouter name. It has to be cheap: this runs after every talk. */
+      model: z.string().default("deepseek/deepseek-v4.1-flash-1214"),
     })
     .prefault({}),
   /**

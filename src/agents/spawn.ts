@@ -197,7 +197,7 @@ export function relaunchAgent(
   );
 }
 
-export type TeamMember = { role: string; task: string };
+export type TeamMember = { role: string; task: string; title?: string };
 
 /**
  * Spawn a coordinated team. All members share a `team_id`, a shared-scratch
@@ -233,6 +233,7 @@ export function spawnTeam(
         parentSessionKey,
         task: m.task,
         role: m.role,
+        title: m.title,
         teamId,
       },
       sharedDir,

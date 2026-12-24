@@ -169,7 +169,7 @@ Sub-agents have the same tool palette. When an agent calls `cf_screenshot`, `cf_
 To run browser capture in the background and surface the result:
 
 ```
-spawn_agent(task: "Screenshot https://example.com full-page and return the file path")
+spawn_agent(title: "Screenshot of the page", task: "Screenshot https://example.com full-page and return the file path")
 ```
 
 The agent calls `cf_screenshot`, writes the result, and returns the path in its final text. You then `read_agent_result(id)` and `send_attachment(file_path)`.

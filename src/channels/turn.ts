@@ -58,8 +58,15 @@ import { pipeline as watchPipeline } from "../security/watch/bus.ts";
 import { isVoiceLive, spokenSessionFor, voiceBindingFor } from "../sessions/call-binding.ts";
 import type { ContactBook } from "../sessions/contacts.ts";
 import type { EchoCache } from "../sessions/echo-cache.ts";
-import { type SessionKey, chatIdFromKey, profileIdFromKey } from "../sessions/key.ts";
+import {
+  type SessionKey,
+  chatIdFromKey,
+  conversationKey,
+  profileIdFromKey,
+  taskOf,
+} from "../sessions/key.ts";
 import { isMirrorSession, isSmsSession } from "../sessions/key.ts";
+import { chatGuidsForSession } from "../sessions/session-scope.ts";
 import { isSessionStale } from "../sessions/staleness.ts";
 import { skillIndexFor } from "../skills/index-text.ts";
 import { lateSuggestion, takeSuggestion } from "../skills/suggest.ts";
@@ -68,6 +75,8 @@ import { genId } from "../util/ids.ts";
 import { beginTurn, endTurn, withLogContext } from "../util/log-context.ts";
 import { humanCount, log, shortSession, snippet } from "../util/log.ts";
 import { prefetchLinks } from "../web/link-prefetch.ts";
+import type { OfferTurn } from "../webchat/offer.ts";
+import { joinWebTurn, repliesOnWebsite, webTurnOf } from "../webchat/session.ts";
 import { clearCompact, registerCompact } from "./compact-gate.ts";
 import { deliverReply } from "./deliver.ts";
 import type { Deps } from "./deps.ts";
@@ -549,6 +558,9 @@ async function handleBatchInner(
   // Only a spoken request is read on the line, so only it hides the typing bubble:
   // a tell_edmund / report_to_edmund reply is a text, and the owner may watch for it.
   const grokOnly = grokTurn?.spoken === true && !grokTurn.alsoText;
+  // Website messages ride here too, and where the reply goes is decided the
+  // same way: from what this turn answers, which a parked text can change.
+  let webTurn = webTurnOf(batch);
 
   const sessionBefore = state.getSession(key);
   const stale = isSessionStale(sessionBefore, config.behavior.session_idle_hours);
@@ -755,7 +767,12 @@ async function handleBatchInner(
   const typing =
     // SMS has no typing-indicator concept and the TypingSession target would
     // be a synthetic `sms:` guid the iMessage bridge cannot resolve.
-    config.behavior.auto_typing && !mirrorTurn && !callVoice && !isSmsSession(key) && !grokOnly
+    config.behavior.auto_typing &&
+    !mirrorTurn &&
+    !callVoice &&
+    !isSmsSession(key) &&
+    !grokOnly &&
+    !repliesOnWebsite(webTurn)
       ? new TypingSession({
           isGroup,
           // The GUID the message arrived on, for DMs as much as groups: a bare
@@ -847,6 +864,7 @@ async function handleBatchInner(
             text,
             chatGuid: first.chatGuid,
             grok: grokTurn,
+            website: repliesOnWebsite(webTurn) ? key : undefined,
           },
           config,
           echoes,
@@ -895,6 +913,7 @@ async function handleBatchInner(
         // Spoken only if this turn began on the call (sessions/call-binding.ts).
         sessionKey: spokenSessionFor(key, callVoice),
         grok: grokTurn,
+        website: repliesOnWebsite(webTurn) ? key : undefined,
       },
       config,
       echoes,
@@ -992,16 +1011,18 @@ async function handleBatchInner(
       // The text transcript does not contain a spoken reply.
       // A call reaches them through its own end-of-call path.
       const texted = delivery.medium !== "voice";
-      if (!guest && texted) deps.ghostObserver?.onMainReplied(key);
+      const inTask = taskOf(key) !== null;
+      if (!guest && texted && !inTask) deps.ghostObserver?.onMainReplied(key);
       // Persona-file maintainer: same trigger shape (60-120s deferred,
       // dedup'd per session). Updates persona/people/<handle>.md (DMs)
       // or persona/groups/<slug>.md (groups). Runs regardless of
       // brown-nose state — memory hygiene is decoupled from proactive
       // outreach. Skipped for guest tiers: conversation-scoped memory only.
-      if (!guest && texted) deps.personMaintainer?.onMainReplied(key);
+      // What someone says in a task is about them as much as what they text.
+      if (!guest && texted) deps.personMaintainer?.onMainReplied(conversationKey(key));
       // Ideations: same trigger and the same exclusions. The observer itself
       // admits only configured people in one-to-one iMessage chats.
-      if (!guest && texted) deps.ideationObserver?.onMainReplied(key);
+      if (!guest && texted && !inTask) deps.ideationObserver?.onMainReplied(key);
     }
   };
 
@@ -1026,6 +1047,7 @@ async function handleBatchInner(
   // re-enqueues those, so the draft only covers up to prevFoldedMax.
   let foldedMax = Math.max(...batch.map((m) => m.rowId));
   let prevFoldedMax = foldedMax;
+  let prevWebTurn = webTurn;
 
   // Parked messages a run of this turn was shown mid-turn and saw
   // (mid-turn.ts). The model answered them then, or folded them into this
@@ -1036,6 +1058,7 @@ async function handleBatchInner(
   const drainUnanswered = (): PendingEntry[] => {
     const { seen, rest } = splitSeenMidTurn(drainPending(key, config.paths.data_dir), seenMidTurn);
     for (const e of seen) state.deleteInboundAck(e.rowId);
+    deps.website?.seen(seen.map((e) => e.msgGuid));
     if (seen.length > 0) {
       console.log(`[mid-turn] ${shortSession(key)} ${seen.length} message(s) seen within the turn`);
     }
@@ -1274,7 +1297,19 @@ async function handleBatchInner(
     if (recallResult.deepLines.length > 0) autoRecallDeepLines = recallResult.deepLines;
     // By name, where recall is by likeness. Only on a message that just came
     // in (the same condition as recall), and never for a guest.
-    const settledNote = eligible ? settledNamedIn(deps, key, mediaEnrichment.queryText) : undefined;
+    const said = mediaEnrichment.queryText;
+    const settledNote = eligible ? settledNamedIn(deps, key, said) : undefined;
+    const topicsNote =
+      eligible && iter === 0 ? topicsForIn(deps, key, said, !claudeSessionId) : undefined;
+    // Not after an outage: "at work now" is no longer true of what waited.
+    const websiteOffer =
+      iter === 0 && !isGroup && !guest && !callVoice && !mirrorTurn && !opts?.catchUp
+        ? websiteOfferIn(deps, key, () => ({
+            messages: cleaned,
+            hasPicture: inboundImagePaths.length > 0,
+            chatGuids: chatGuidsForSession(key, chatDb, contacts),
+          }))
+        : undefined;
     if (!guest && !callVoice && transcripts.size) {
       for (const m of cleaned) {
         const voice = inboundQueryText([{ ...m, text: "" }], transcripts);
@@ -1338,9 +1373,10 @@ async function handleBatchInner(
       catchUpNudge: opts?.catchUp
         ? buildDowntimeNudge(opts.catchUp.count, opts.catchUp.downtimeMs)
         : historyBundle.catchUpNudge,
-      reactionLines: iter === 0 ? buildReactionLines(key, deps) : [],
+      reactionLines: iter === 0 && taskOf(key) === null ? buildReactionLines(key, deps) : [],
       transcripts,
       attachmentNotes,
+      attachmentCopies: inboundAttachmentMap,
       replies,
       // Recent sandbox media: only inject when the inbound actually plausibly
       // needs it. Fires when (a) the turn carries a fresh attachment, (b) the
@@ -1359,6 +1395,8 @@ async function handleBatchInner(
       autoRecallTimeLines,
       autoRecallTimeLabel: recallResult.timeScopeLabel ?? undefined,
       settledNote,
+      topicsNote,
+      websiteOffer,
       skillSuggestions,
     });
     // Offer at most one capability per turn, and only on the first model
@@ -1366,7 +1404,7 @@ async function handleBatchInner(
     // re-picking would spend several chances on one conversation.
     if (iter === 0 && !guest) {
       heldPage = deps.ideationObserver?.heldPageBlock(key) ?? null;
-      pendingOffer = heldPage ? null : pickOffer(key, announceDeps);
+      pendingOffer = heldPage || websiteOffer ? null : pickOffer(key, announceDeps);
     }
     const offerBlock = heldPage?.block ?? pendingOffer?.block;
     const withAnnouncement = offerBlock ? `${baseEnvelope}\n${offerBlock}` : baseEnvelope;
@@ -1393,7 +1431,9 @@ async function handleBatchInner(
     // What this conversation's fresh scheduled jobs sent since its last
     // turn (cron/fresh-notes.ts). Taken once, on the first pass.
     const freshFires = iter === 0 ? freshFireBlock(deps.crons, key) : null;
-    const withFreshFires = freshFires ? `${freshFires}\n\n${withGuestBuffer}` : withGuestBuffer;
+    // And what happened in the tasks this person has open beside it.
+    const taskNews = iter === 0 ? newsOfTasks(deps, key, coldStart) : null;
+    const withFreshFires = [freshFires, taskNews, withGuestBuffer].filter(Boolean).join("\n\n");
     const envelope =
       isCoalesce && prevDraft
         ? `${coalesceNote(prevDraft, sent)}\n\n---\n\n${withFreshFires}`
@@ -1530,10 +1570,12 @@ async function handleBatchInner(
           if (activity === "working") acknowledgment?.working();
           lateSkills?.poke();
           if (mirrorTurn) void deps.mirrorLifecycle?.onActivity(modelTurn.id, activity, detail);
+          deps.website?.activity(key, activity, detail);
         },
         onTextDelta: (text) => {
           if (mirrorTurn) void deps.mirrorLifecycle?.onTextDelta(modelTurn.id, text);
           callVoice?.onTextDelta(modelTurn.id, text);
+          deps.website?.text(key, text);
         },
         // On a call every message is already spoken as it arrives
         // (onTextDelta), so a note sent too would be said twice.
@@ -1578,10 +1620,14 @@ async function handleBatchInner(
     // Spend ledger: one row per model invocation (coalesce iterations each
     // count — each is a real API-spending run). Best-effort, never throws.
     recordSpend(config.paths.data_dir, {
-      sessionKey: key,
+      sessionKey: conversationKey(key),
       // Guest turns are tagged per campaign (`guest:<key>`, plain `guest`
       // for vouched) so the lifetime max_spend_usd cap can sum them.
-      subsystem: guest ? guestSpendSubsystem(guest.campaign?.key ?? null) : "turn",
+      subsystem: guest
+        ? guestSpendSubsystem(guest.campaign?.key ?? null)
+        : taskOf(key) === null
+          ? "turn"
+          : "task",
       ...resumedRunSpend(result),
       durMs: Date.now() - turnStartedAt,
       contextTokens: result.ok ? (result.contextTokens ?? null) : null,
@@ -1648,6 +1694,7 @@ async function handleBatchInner(
       }
       if (mirrorTurn) await deps.mirrorLifecycle?.onSettled(modelTurn.id, "error");
       callVoice?.onTurnSettled(modelTurn.id, "error");
+      deps.website?.failed(key);
       return;
     }
     claudeSessionId = result.claudeSessionId;
@@ -1757,6 +1804,8 @@ async function handleBatchInner(
     if (isCoalesce && prevDraft && sentinelAt(replyText, "KEEP_DRAFT")) {
       const leftovers = drainUnanswered().map((e) => pendingToInbound(e, first));
       reEnqueue([...messages, ...leftovers]);
+      webTurn = prevWebTurn;
+      deps.website?.joined(key, webTurn);
       await sendDeliver(prevDraft, draftThroughMs);
       // No compact trip here on purpose: this path ALWAYS re-enqueues at
       // least `messages`, so a turn is already queued behind us — the
@@ -1781,6 +1830,10 @@ async function handleBatchInner(
         foldedMax = Math.max(foldedMax, ...messages.map((m) => m.rowId));
         // A parked text is a real iMessage: the reply now answers it too.
         if (grokTurn && messages.some((m) => !isGrokAnyInbound(m))) grokTurn.alsoText = true;
+        prevWebTurn = webTurn;
+        webTurn = joinWebTurn(webTurn, messages, true);
+        deps.website?.joined(key, webTurn);
+        deps.website?.clear(key);
         continue;
       }
     }
@@ -1904,6 +1957,54 @@ export function inboundQueryText(
     .filter(Boolean)
     .join(" ")
     .trim();
+}
+
+/** `deps.topicsFor`, which must never cost a turn. */
+export function topicsForIn(
+  deps: Pick<Deps, "topicsFor">,
+  key: SessionKey,
+  text: string,
+  newThread: boolean,
+): string | undefined {
+  if (!deps.topicsFor || !text.trim()) return undefined;
+  try {
+    return deps.topicsFor(key, text, newThread) ?? undefined;
+  } catch (err) {
+    log.warn("topics", "looking up earlier topics failed", {
+      err: (err as Error).message.slice(0, 200),
+    });
+    return undefined;
+  }
+}
+
+/** `deps.website.newsOfTasks`, which must never cost a turn. */
+export function newsOfTasks(
+  deps: Pick<Deps, "website">,
+  key: SessionKey,
+  newThread: boolean,
+): string | null {
+  try {
+    return deps.website?.newsOfTasks(key, newThread) ?? null;
+  } catch (err) {
+    log.warn("webchat", "the news of tasks was left out", { err: (err as Error).message });
+    return null;
+  }
+}
+
+/** `deps.websiteOffer`, which must never cost a turn. */
+export function websiteOfferIn(
+  deps: Pick<Deps, "websiteOffer">,
+  key: SessionKey,
+  turn: () => OfferTurn,
+): string | undefined {
+  try {
+    return deps.websiteOffer?.(key, turn()) ?? undefined;
+  } catch (err) {
+    log.warn("webchat", "deciding whether to bring up the website failed", {
+      err: (err as Error).message.slice(0, 200),
+    });
+    return undefined;
+  }
 }
 
 /** `deps.settledNamed`, which must never cost a turn. */

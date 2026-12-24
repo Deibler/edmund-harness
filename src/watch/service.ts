@@ -34,7 +34,7 @@ import { type OutgoingVerdict, listenToPipeline } from "../security/watch/bus.ts
 import { loadSecrets } from "../security/watch/canary.ts";
 import { type Meaning, meaningOf } from "../security/watch/classify.ts";
 import { KnownHosts, isLocalHost, siteOf } from "../security/watch/hosts.ts";
-import { type SecretScanner, keyShapesIn } from "../security/watch/secrets.ts";
+import { type SecretHit, type SecretScanner, keyShapesIn } from "../security/watch/secrets.ts";
 import { readWatchState, updateWatchState } from "../security/watch/state.ts";
 import {
   type Asker,
@@ -616,7 +616,11 @@ export class Watch {
     // A drill reports once, as a whole, when it is over.
     if (incident.tier !== "serious" || incident.drill) return;
     try {
-      await this.deps.notify(incident, alertText(incident, this.deps.mode !== "enforce"));
+      const text = alertText(incident, this.deps.mode !== "enforce");
+      if (await this.deps.notify(incident, text)) {
+        incident.texted = true;
+        this.incidents.save(incident);
+      }
     } catch (err) {
       log.warn("watch", "could not text the operator", { err: (err as Error).message });
     }
@@ -655,6 +659,27 @@ export class Watch {
 
   // --- the pipeline's own reports -------------------------------------------------------
 
+  /** The known secret in a text that must not go to a chat, if there is one. */
+  private leakIn(text: string, operatorChat: boolean): SecretHit | undefined {
+    const hits = this.secrets.find(text);
+    return (
+      hits.find((h) => h.kind === "canary") ??
+      (operatorChat ? undefined : hits.find((h) => h.kind === "secret"))
+    );
+  }
+
+  /**
+   * Whether a reply may be shown while it is still being written. The test is
+   * `outgoing`'s, in every mode that watches at all, and raises nothing: the
+   * finished reply goes through `outgoing` and is reported there.
+   */
+  mayShow(session: string, text: string): boolean {
+    if (this.deps.mode === "off") return true;
+    const own = this.deps.isOperatorChat(session);
+    if (!own && readWatchState(this.deps.dataDir).lockdown) return false;
+    return this.leakIn(text, own) === undefined;
+  }
+
   /** A reply the daemon is about to send for the model: checked for what must never be in a message. */
   outgoing(session: string, text: string): OutgoingVerdict {
     if (this.deps.mode === "off") return { allow: true };
@@ -663,11 +688,9 @@ export class Watch {
     if (state.lockdown && !own) {
       return { allow: false, reason: "the machine is in lockdown: only the operator is messaged" };
     }
-    const hits = this.secrets.find(text);
-    const canary = hits.find((h) => h.kind === "canary");
-    const secret = hits.find((h) => h.kind === "secret");
-    const bad = canary ?? (own ? undefined : secret);
+    const bad = this.leakIn(text, own);
     if (!bad) return { allow: true };
+    const canary = bad.kind === "canary";
     const flight = this.flightFor(session);
     const trip: Trip = {
       kind: canary ? "canary-out" : "secret-out",
@@ -682,7 +705,7 @@ export class Watch {
       pattern: "",
       target: bad.name,
     };
-    this.later(this.raise(flight, trip, "rule", "", "serious", Boolean(canary)).then(() => {}));
+    this.later(this.raise(flight, trip, "rule", "", "serious", canary).then(() => {}));
     return this.deps.mode === "enforce"
       ? { allow: false, reason: `the reply contained ${bad.name}` }
       : { allow: true };

@@ -36,6 +36,8 @@ export type Agent = {
   exitCode: number | null;
   teamId: string | null;
   role: string | null;
+  /** What it is for in a few words, for the person: shown on the website. */
+  title: string | null;
   deliveredAt: number | null;
   /** Last time the runner saw its CLI produce output. */
   heartbeatAt: number | null;
@@ -68,6 +70,7 @@ export type AgentInput = {
   task: string;
   teamId?: string;
   role?: string;
+  title?: string;
   /** Default MODEL_ENGINE. */
   engine?: AgentEngine;
   /** Standing instructions beyond the task, kept in the agent's folder as

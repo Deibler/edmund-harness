@@ -49,10 +49,6 @@ const ALLOWED: Record<string, { calls: number; why: string }> = {
     calls: 1,
     why: "`codex --version`, only when the Codex backend is chosen",
   },
-  "src/claude/healers.ts": {
-    calls: 2,
-    why: "`sips` on an image the API refused for its size, after that failure",
-  },
   "src/util/data-layout.ts": {
     calls: 1,
     why: "`lsof` for a data migration (CLI) and the boot guard",

@@ -33,14 +33,13 @@ import {
   SETTLED_STATUSES,
   type SettledEntry,
   type SettledInput,
-  aboutKey,
   allSettled,
   composeSettled,
-  keyTerms,
   parseSettledInputs,
   parseSettledLine,
   settleInFile,
 } from "./settled.ts";
+import { aboutKey, keyTerms } from "../util/name-match.ts";
 
 const BACKFILL_BATCH_CHARS = 48_000;
 

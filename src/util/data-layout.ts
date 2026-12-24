@@ -111,6 +111,18 @@ export const DATA_LAYOUT: DataEntry[] = [
     "MCP servers people connected for themselves, each with the login saved for it.",
   ),
 
+  db(
+    "db/webchat.db",
+    "src/webchat/store.ts",
+    "What was said on the website, and the browsers signed in to it (hashes only).",
+  ),
+
+  db(
+    "db/topics.db",
+    "src/topics/store.ts",
+    "What each conversation has been about; made again from the messages if it is lost.",
+  ),
+
   // --- run/ ---
   state(
     "run/mcp.json",
@@ -132,6 +144,11 @@ export const DATA_LAYOUT: DataEntry[] = [
     "run/public-router.json",
     "src/web/public-hosts.ts",
     "Where the public router listens, and the key the portal's listener relays with.",
+  ),
+  state(
+    "run/webchat-door.json",
+    "src/webchat/door.ts",
+    "Where the website reaches the daemon, and the key it presents there.",
   ),
   state(
     "run/resource-status.json",
@@ -338,6 +355,7 @@ export const DATA_LAYOUT: DataEntry[] = [
     "The security watch: incidents, what the operator allowed, paused chats, known sites, registered doors.",
   ),
   folder("sms-media", "src/sms/", "Attachments received by SMS."),
+  folder("webchat", "src/webchat/files.ts", "Files sent on the website, both ways."),
   folder(".trash", "src/util/data-layout.ts", "What a clean moved aside; emptied after 30 days."),
 ];
 

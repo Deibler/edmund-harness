@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { withAgentHeartbeat } from "../agents/keep-alive.ts";
 import type { ToolContext } from "../mcp/context.ts";
-import { isSubagentSession } from "../sessions/key.ts";
+import { isSubagentSession, threadOf } from "../sessions/key.ts";
 import { BG_EXECUTORS } from "./registry.ts";
 import { spawnBgJob } from "./spawn.ts";
 
@@ -35,7 +35,7 @@ export async function dispatchOrRun(
         store: ctx.bgJobs,
         crons: ctx.cron,
         dataDir: ctx.dataDir,
-        sessionKey: ctx.sessionKey,
+        sessionKey: threadOf(ctx),
         sandboxPath: ctx.sandboxPath,
         toolName,
         args,

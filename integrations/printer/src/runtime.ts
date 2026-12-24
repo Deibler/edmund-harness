@@ -19,6 +19,7 @@ import { withAccessLog } from "../../../src/util/access-log.ts";
 import { atomicWriteFileSync } from "../../../src/util/atomic-write.ts";
 import { log } from "../../../src/util/log.ts";
 import { registerMount, unregisterMount } from "../../../src/web/mounts.ts";
+import { attachWebTranscript } from "../../../src/webchat/transcript.ts";
 import { type PrinterConfig, isConfigured } from "../config.ts";
 import { type Decision, type SmsRecord, findDecision, isSmsChat, smsRecord } from "./approval.ts";
 import { CameraHostProcess, writeLiveTokens } from "./camera-server.ts";
@@ -155,6 +156,7 @@ export class PrinterRuntime {
   ) {
     this.store = new PrinterStore(dataDir);
     this.chatDb = new ChatDb(config.paths.chat_db);
+    attachWebTranscript(this.chatDb, config, dataDir);
     this.errorDb = loadErrorDb(dataDir);
     this.link = new PrinterLink({
       host: cfg.host,

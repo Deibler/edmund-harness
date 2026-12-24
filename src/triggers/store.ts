@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { openDb } from "../db/open.ts";
+import { inThreads, threadsOf } from "../sessions/key.ts";
 import { type AgentHandoff, parseHandoff } from "../util/agent-handoff.ts";
 import { genId } from "../util/ids.ts";
 
@@ -228,17 +229,22 @@ export class DataTriggerStore {
       .run(nowMs, state === undefined ? null : JSON.stringify(state), err, err, id);
   }
 
-  /** Record a fire. One-shot triggers flip to done. Returns new status. */
+  /**
+   * Record a fire. One-shot triggers flip to done. Returns the new status:
+   * "canceled" when the trigger was cancelled or erased during its own check,
+   * and then nothing may be sent. The UPDATE itself decides that, because both
+   * come from another process.
+   */
   recordFire(id: string, nowMs: number, state: Record<string, unknown>): TriggerStatus {
-    const t = this.get(id);
-    if (!t) return "canceled";
-    const status: TriggerStatus = t.oneShot ? "done" : "armed";
-    this.db
-      .query(
-        "UPDATE triggers SET last_fired_ms = ?, fire_count = fire_count + 1, state_json = ?, status = ?, last_error = NULL, consecutive_failures = 0 WHERE id = ?",
+    const row = this.db
+      .query<{ status: TriggerStatus }, [number, string, string]>(
+        `UPDATE triggers SET last_fired_ms = ?, fire_count = fire_count + 1, state_json = ?,
+           status = CASE WHEN one_shot = 1 THEN 'done' ELSE 'armed' END,
+           last_error = NULL, consecutive_failures = 0
+         WHERE id = ? AND status = 'armed' RETURNING status`,
       )
-      .run(nowMs, JSON.stringify(state), status, id);
-    return status;
+      .get(nowMs, JSON.stringify(state), id);
+    return row?.status ?? "canceled";
   }
 
   cancel(id: string, sessionKey?: string): boolean {
@@ -277,6 +283,13 @@ export class DataTriggerStore {
       .query("SELECT COUNT(*) AS n FROM triggers WHERE status = 'armed'")
       .get() as { n: number };
     return row.n;
+  }
+
+  /** Every trigger of a conversation and its tasks, armed or not. Returns how many. */
+  erase(sessionKey: string): number {
+    return this.db
+      .query(`DELETE FROM triggers WHERE ${inThreads("session_key")}`)
+      .run(...threadsOf(sessionKey)).changes;
   }
 
   close(): void {

@@ -36,6 +36,7 @@ import {
   type Incident,
   type UndoStep,
   alertMarker,
+  alertSignature,
   newIncidentId,
   readReply,
 } from "./incidents.ts";
@@ -115,6 +116,12 @@ export function releasePauses(dataDir: string, mode: Config["watch"]["mode"]): s
   return paused;
 }
 
+/** Text the operator about an incident, once for each thing worth telling apart. */
+export const textOperator =
+  (alert: Pick<OperatorAlert, "sendText">) =>
+  (incident: Incident, text: string): Promise<boolean> =>
+    alert.sendText({ category: "security", signature: alertSignature(incident), text });
+
 export function startWatch(deps: WatchRuntimeDeps): WatchRuntime {
   const { config, dataDir, repoRoot } = deps;
   const mode = config.watch.mode;
@@ -164,8 +171,7 @@ export function startWatch(deps: WatchRuntimeDeps): WatchRuntime {
         timeoutMs: 45_000,
       }),
     holdMs: config.watch.hold_seconds * 1000,
-    notify: (incident, text) =>
-      deps.alert.sendText({ category: "security", signature: incident.id, text }),
+    notify: textOperator(deps.alert),
     stopTurn: async (session, reason) => {
       const aborted = deps.interruptTurn(session, reason);
       const evicted = await evictWarmWorker(session, reason).catch(() => false);
@@ -207,7 +213,7 @@ export function startWatch(deps: WatchRuntimeDeps): WatchRuntime {
   const operatorSaid = (session: string, text: string): (() => Promise<string>) | null => {
     if (mode === "off" || !isOperatorChat(session)) return null;
     const open = watch.incidents.open();
-    const newest = open[0];
+    const newest = open.find((i) => i.texted);
     const lastSaidWasAlert =
       newest !== undefined &&
       findRecentMessageByText(deps.chatDb, deps.chatGuidsOf(session), alertMarker(newest.id), {

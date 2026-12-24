@@ -1,0 +1,59 @@
+import type { Config } from "../config/config.ts";
+import { isAllowlistedDm } from "../gating/allowlist.ts";
+import { tierForSessionKey } from "../security/policy.ts";
+import { isLockedDown } from "../security/watch/state.ts";
+import { chatIdFromKey, isDmSession } from "../sessions/key.ts";
+
+/**
+ * Why a conversation may not be opened on the website. `off` is the site and
+ * not the person: it may be back in a minute, so nobody's sign-ins end for it.
+ * The other two end them.
+ */
+export type Refusal = "off" | "lockdown" | "person";
+
+/**
+ * Whether a conversation may be opened on the website, and if not, why: an
+ * iMessage DM of someone in the allowed tiers may, while there is no lockdown.
+ * A group is no one person's to open, a guest's access is a campaign's to end,
+ * and the SMS line is its own place.
+ *
+ * Asked again on every message and every page. The site asks with the config
+ * as it is now (`dashboard/server/chat/site.ts`), so taking someone off the
+ * allowlist or out of a tier closes the site to them without a restart.
+ */
+export function websiteRefusal(config: Config, sessionKey: string): Refusal | null {
+  if (!config.webchat?.enabled) return "off";
+  const dataDir = config.paths?.data_dir;
+  if (dataDir && isLockedDown(dataDir)) return "lockdown";
+  if (!isDmSession(sessionKey) || !sessionKey.startsWith("imessage:dm:")) return "person";
+  if (!isAllowlistedDm(chatIdFromKey(sessionKey), config)) return "person";
+  const tier = tierForSessionKey(config, sessionKey);
+  return (config.webchat.tiers as readonly string[]).includes(tier) ? null : "person";
+}
+
+export const mayUseWebsite = (config: Config, sessionKey: string): boolean =>
+  websiteRefusal(config, sessionKey) === null;
+
+const parsed = (address: string | undefined): URL | null => {
+  try {
+    return new URL(address?.trim() ?? "");
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * The site's origin without a trailing slash, or null when it is not an
+ * address the site may use: https (or this machine), and a hostname nothing
+ * else here is served on. The other hosts serve pages the assistant builds,
+ * and a script in one of those would share an origin with the conversation.
+ */
+export function siteOrigin(config: Config): string | null {
+  const url = parsed(config.webchat?.origin);
+  if (!url) return null;
+  if (url.hostname === "localhost" || url.hostname === "127.0.0.1") return url.origin;
+  const taken = [config.dashboard?.external_url, config.shelf?.origin, config.sms?.public_base_url]
+    .map((address) => parsed(address)?.hostname)
+    .includes(url.hostname);
+  return url.protocol === "https:" && !taken ? url.origin : null;
+}

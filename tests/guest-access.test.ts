@@ -137,6 +137,14 @@ describe("key scanning and activation", () => {
     expect(scanForCampaignKey("opensesame2026", c, NOW)).toBeNull();
   });
 
+  test("a key is no way round being blocked", () => {
+    const c = cfg({});
+    c.allowlist.blocked = [GUEST];
+    const gate = gateInbound(msg({ text: "opensesame2026" }), c, { store, nowMs: NOW });
+    expect(gate).toEqual({ allow: false, reason: "not-allowlisted" });
+    expect(resolveDmTier(GUEST, c, store, NOW)).toBe("unknown");
+  });
+
   test("key in the FIRST message activates and admits that same turn", () => {
     const events: string[] = [];
     const gate = gateInbound(msg({ text: "hi, opensesame2026 sent me" }), cfg({}), {

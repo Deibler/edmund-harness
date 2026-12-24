@@ -25,7 +25,7 @@ import {
   pluginDirArgs,
   tierForSessionKey,
 } from "../security/policy.ts";
-import type { SessionKey } from "../sessions/key.ts";
+import { type SessionKey, threadFromEnv } from "../sessions/key.ts";
 import type { StateStore } from "../sessions/store.ts";
 import type { PlanAllowance, PlanTokens } from "../spend/ledger.ts";
 import { DEBUG, humanCount, humanMs, log, snippet } from "../util/log.ts";
@@ -1235,7 +1235,7 @@ function runProcess(
     // session's own directory. Absolute paths are not confined; see
     // disallowedBuiltinTools for what is.
     const cwd = env.EDMUND_SANDBOX_PATH;
-    const sessionKey = env.EDMUND_SESSION_KEY ?? "?";
+    const sessionKey = threadFromEnv(env) || "?";
     const resumeArg = args.indexOf("--resume");
     const isResume = resumeArg !== -1;
     const started = Date.now();

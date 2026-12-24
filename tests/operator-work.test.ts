@@ -185,6 +185,7 @@ describe("looking up a previous deliverable", () => {
       sessionKey: ownerKey,
       sessionTier: "operator",
       chatGuids: ["current"],
+      sandboxPath: dir,
     } as ToolContext).find((t) => t.name === "list_attachments")!;
     const local = JSON.stringify(await list.handler(list.inputSchema.parse({})));
     expect(local).toContain("poster_current.png");

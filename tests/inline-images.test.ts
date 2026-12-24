@@ -6,11 +6,12 @@
  * now; the proof is a timer that keeps firing while a large photo is shrunk.
  */
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { prepareInlineImages } from "../src/model/inline-images.ts";
 import { runCommand } from "../src/util/run-command.ts";
+import { blankPng } from "./helpers/pictures.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "inline-images-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -67,6 +68,16 @@ describe("prepareInlineImages", () => {
     expect(converted?.mediaType).toBe("image/jpeg");
     expect(kept?.preparedPath).toBe(small);
     expect(kept?.mediaType).toBe("image/png");
+  });
+
+  test("leaves out one too large to unpack, whatever its name says, and keeps the others", async () => {
+    // 72 million pixels in a file of 100 KB. The name used to be read for the size.
+    const huge = join(dir, "x pixelWidth: 1 pixelHeight: 1 .png");
+    writeFileSync(huge, blankPng(12_000, 6_000));
+    const small = await photo("beside", 40, 30);
+    const kept = await prepareInlineImages([huge, small], dir);
+    expect(kept.map((i) => i.sourcePath)).toEqual([small]);
+    expect(existsSync(join(dir, "x pixelWidth: 1 pixelHeight: 1 .png.cap2000.jpg"))).toBe(false);
   });
 
   test("skips a missing file", async () => {

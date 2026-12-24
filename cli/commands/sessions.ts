@@ -175,7 +175,7 @@ async function resetSession(state: StateStore, key: string): Promise<void> {
     fail("no such session");
     process.exit(1);
   }
-  state.setClaudeSessionId(key, null);
+  state.forgetThreads(key);
   ok(`cleared provider thread for ${key} — next turn will cold-start.`);
 }
 

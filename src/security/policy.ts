@@ -9,7 +9,7 @@
  */
 
 import type { Config } from "../config/config.ts";
-import { chatIdFromKey, isDmSession, normalizeHandle } from "../sessions/key.ts";
+import { chatIdFromKey, conversationKey, isDmSession, normalizeHandle } from "../sessions/key.ts";
 import { isLockedDown } from "./watch/state.ts";
 
 export type HostAccess = Config["security"]["model_host_access"];
@@ -109,7 +109,7 @@ export function tierForSessionKey(
   guestTier: "keyed-guest" | "vouched" | null = null,
 ): SessionTier {
   if (guestTier) return guestTier;
-  const dm = sessionKey.match(/^(?:imessage:dm:|sms:dm:|orch:[^:]+:dm:)(.+)$/);
+  const dm = conversationKey(sessionKey).match(/^(?:imessage:dm:|sms:dm:|orch:[^:]+:dm:)(.+)$/);
   if (dm) return tierForAllowlisted(config, dm[1]);
   if (/^(?:imessage:group:|sms:group:|orch:[^:]+:group:)/.test(sessionKey))
     return tierForGroup(config);

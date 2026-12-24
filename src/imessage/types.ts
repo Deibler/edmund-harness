@@ -26,6 +26,8 @@ export type InboundMessage = {
   service: string;
   /** If this is a threaded reply or quote, the parent message's GUID. */
   replyToGuid: string | null;
+  /** The task or topic a website message was written from (src/webchat/). */
+  about?: { kind: "agent" | "topic" | "task"; id: string; title: string } | null;
   /** Set when a group message that doesn't name the assistant was let in
    *  because Jev judged it to be for him (see gating/address-check.ts). */
   unnamedWake?: UnnamedWake;

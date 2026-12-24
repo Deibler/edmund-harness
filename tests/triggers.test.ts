@@ -369,6 +369,50 @@ describe("DataTriggerWatcher", () => {
     expect(fired.length).toBe(2);
   });
 
+  /** One tick in which `during` happens while the probe is out, as another
+   *  process would do it: through a store of its own. */
+  async function tickWhile(during: (elsewhere: DataTriggerStore) => void) {
+    const elsewhere = new DataTriggerStore(dir);
+    try {
+      const w = makeWatcher(() => {
+        during(elsewhere);
+        return { n: 9 };
+      });
+      await w.tick(1_000_000);
+      return w;
+    } finally {
+      elsewhere.close();
+    }
+  }
+
+  test("one that is cancelled during its own check neither fires nor arms itself again", async () => {
+    const t = arm();
+    const w = await tickWhile((elsewhere) => elsewhere.cancel(t.id));
+    expect(fired).toEqual([]);
+    expect(store.get(t.id)?.status).toBe("canceled");
+    await w.tick(9_000_000);
+    expect(fired).toEqual([]);
+  });
+
+  test("one that is erased during its own check does not fire and is not written back", async () => {
+    const t = arm();
+    await tickWhile((elsewhere) => elsewhere.erase(KEY));
+    expect(fired).toEqual([]);
+    expect(store.get(t.id)).toBeNull();
+  });
+
+  test("one that is left alone fires once a check, and a one-shot only once", async () => {
+    const again = arm({ cooldownMs: 0 });
+    const once = arm({ name: "just once", oneShot: true });
+    const w = makeWatcher(() => ({ n: 9 }));
+    await w.tick(1_000_000);
+    expect(fired.length).toBe(2);
+    await w.tick(2_000_000);
+    expect(fired.length).toBe(3);
+    expect(store.get(again.id)).toMatchObject({ status: "armed", fireCount: 2 });
+    expect(store.get(once.id)).toMatchObject({ status: "done", fireCount: 1 });
+  });
+
   test("probe errors are recorded on the trigger, loop survives", async () => {
     const t = arm();
     const w = new DataTriggerWatcher({

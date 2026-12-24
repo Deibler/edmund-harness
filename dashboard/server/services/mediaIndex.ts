@@ -6,9 +6,10 @@
 
 import { readdirSync, realpathSync, statSync } from "node:fs";
 import type { Stats } from "node:fs";
-import { extname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { sandboxDir } from "../../../src/persona/sandbox.ts";
 import type { MediaItem } from "../types.ts";
+import { kindOf } from "./fileTypes.ts";
 import type { LabelDeps } from "./labels.ts";
 import { sessionLabel } from "./labels.ts";
 
@@ -21,14 +22,6 @@ const RECEIVED_DIRS = [
   "received-audio",
   "received-files",
 ] as const;
-
-function classify(path: string): MediaItem["kind"] {
-  const ext = extname(path).toLowerCase();
-  if ([".png", ".jpg", ".jpeg", ".webp", ".gif", ".heic"].includes(ext)) return "image";
-  if ([".mp4", ".mov", ".webm", ".m4v"].includes(ext)) return "video";
-  if ([".caf", ".m4a", ".mp3", ".wav", ".flac", ".ogg", ".aac"].includes(ext)) return "audio";
-  return "other";
-}
 
 function safeList(dir: string): string[] {
   try {
@@ -66,7 +59,7 @@ function collectForSession(sessionKey: string, root: string, deps: LabelDeps): M
       items.push({
         sessionKey,
         sessionLabel: label,
-        kind: classify(p),
+        kind: kindOf(p),
         direction: "generated",
         path: p,
         relativeUrl: relUrl(p, root),
@@ -83,7 +76,7 @@ function collectForSession(sessionKey: string, root: string, deps: LabelDeps): M
       items.push({
         sessionKey,
         sessionLabel: label,
-        kind: classify(p),
+        kind: kindOf(p),
         direction: "received",
         path: p,
         relativeUrl: relUrl(p, root),

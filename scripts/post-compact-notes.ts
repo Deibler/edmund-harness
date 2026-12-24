@@ -8,14 +8,15 @@
  * reasoning). Each hook's context has its own 10,000 characters.
  *
  * Run by the CLI as `bun <this file>`, with the worker's environment
- * (EDMUND_SESSION_KEY, EDMUND_DATA_DIR). It prints nothing on any failure:
+ * (EDMUND_SESSION_KEY and EDMUND_TASK, EDMUND_DATA_DIR). It prints nothing on any failure:
  * a missing note must never cost the turn.
  */
 import { loadConfig } from "../src/config/config.ts";
 import { notesAfterCompaction } from "../src/persona/after-compaction.ts";
+import { threadFromEnv } from "../src/sessions/key.ts";
 
 function main(): void {
-  const sessionKey = process.env.EDMUND_SESSION_KEY;
+  const sessionKey = threadFromEnv();
   if (!sessionKey) return;
   const dataDir =
     process.env.EDMUND_DATA_DIR ??

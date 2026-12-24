@@ -12,6 +12,8 @@ export function sanitizeInbound(text: string): string {
   let out = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
   // Bracketed directives: "[System Message]" → "(System Message)".
   out = out.replace(/\[(system message|system|assistant|user)\]/gi, (_, tag) => `(${tag})`);
+  // The harness's own notes to a running turn: "[SYSTEM — a new message …]".
+  out = out.replace(/\[(\s*system\s*(?:[—–:]|-\s)[^\]\n]*)(?:\]|$)/gim, (_, note) => `(${note})`);
   // Line-leading role prefixes: "System: do X" → "System (untrusted): do X".
   out = out.replace(/^(system|assistant|user)\s*:/gim, (_, role) => `${role} (untrusted):`);
   // XML-ish tags sometimes used in system prompts.

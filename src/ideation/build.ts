@@ -83,7 +83,12 @@ export function startBuild(
       deps.agents,
       deps.config.paths.data_dir,
       ensureSandbox(sessionKey, null),
-      { parentSessionKey: sessionKey, task: builderTask(row, name), role: "ideation" },
+      {
+        parentSessionKey: sessionKey,
+        task: builderTask(row, name),
+        role: "ideation",
+        title: row.title,
+      },
       undefined,
       (key, sandbox) => ({
         ...toolEnv(deps.config, key, sandbox),

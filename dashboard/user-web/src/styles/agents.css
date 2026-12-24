@@ -1,0 +1,168 @@
+/*
+ * Agents: the helpers Edmund sends off (chat/tasks/). They have no colour of
+ * their own. What tells one from him is where it stands and that it says so: at
+ * the side under "Working now", or on a page that is only looked at (read-only.css).
+ */
+@layer components {
+  /* At the right of the page, in the margin that is empty anyway: nothing makes
+     way for it (chat/tasks/beside.ts). A thinner pane than the menu. */
+  .working-rail {
+    position: absolute;
+    z-index: 1;
+    top: 0.25rem;
+    right: 1rem;
+    display: flex;
+    width: min(var(--side-width), (100% - var(--middle)) / 2 - var(--side-gap));
+    max-height: calc(100% - 1.25rem);
+    flex-direction: column;
+    overflow: hidden;
+    border-radius: var(--float-radius);
+    background: color-mix(in srgb, var(--glass-tint) 38%, transparent);
+    transition:
+      opacity var(--calm) var(--ease),
+      visibility 0s;
+  }
+  .working-rail[data-away] {
+    visibility: hidden;
+    opacity: 0;
+    transition-delay: 0s, var(--calm);
+  }
+  .working-rail > header {
+    display: flex;
+    height: 2.5rem;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.25rem 0.375rem 0 0.875rem;
+  }
+  .working-rail h2 {
+    font-family: var(--font-sans);
+    font-size: 0.75rem;
+    font-weight: 500;
+    letter-spacing: 0;
+    color: var(--muted-foreground);
+  }
+  .working-rail > div {
+    display: grid;
+    min-height: 0;
+    align-content: start;
+    gap: 0.75rem;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 0 0.25rem 0.375rem;
+  }
+
+  /* One at work: what for, how long, and what it is doing */
+  :is(.agent-row, .task-row) {
+    display: grid;
+    width: 100%;
+    grid-template: "mark title when" auto ". line line" auto / auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0.0625rem 0.625rem;
+    border-radius: 0.875rem;
+    padding: 0.5rem 0.625rem;
+    text-align: left;
+    line-height: 1.4;
+    outline: none;
+    transition: background-color var(--quick);
+  }
+  :is(.agent-row, .task-row) > strong {
+    overflow: hidden;
+    font-size: 0.875rem;
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .agent-step {
+    grid-area: line;
+    overflow: hidden;
+    font-size: 0.8125rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--muted-foreground);
+  }
+
+  /* One that is over: what it was, and what came of it */
+  .task-row {
+    border-radius: 0;
+    padding: 0.625rem 1rem;
+  }
+  .task-row > strong {
+    font-size: 0.9375rem;
+  }
+  .task-line {
+    display: -webkit-box;
+    grid-area: line;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    font-size: 0.8125rem;
+    color: var(--muted-foreground);
+  }
+  .line-card > .task-row + .task-row {
+    border-top: 1px solid color-mix(in srgb, var(--foreground) 7%, transparent);
+  }
+  .ruled .task-row {
+    align-content: center;
+    border-bottom: 1px solid color-mix(in srgb, var(--foreground) 8%, transparent);
+  }
+  @media (hover: hover) {
+    :is(button.task-row, .agent-row:not(:disabled)):hover {
+      background: color-mix(in srgb, var(--foreground) 5%, transparent);
+    }
+  }
+  .agent-row[aria-current] {
+    background: color-mix(in srgb, var(--foreground) 9%, transparent);
+  }
+  :is(.agent-row, .task-row):focus-visible {
+    box-shadow: inset 0 0 0 2px var(--ring);
+  }
+
+  .working-group > h3 {
+    overflow: hidden;
+    padding: 0 0.625rem 0.125rem;
+    font-family: var(--font-sans);
+    font-size: 0.75rem;
+    font-weight: 500;
+    letter-spacing: 0;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--muted-foreground);
+  }
+  /* Where there is no room in the margin: a list of its own on the page */
+  .working-here {
+    display: grid;
+    min-height: 0;
+    align-content: start;
+    gap: 0.75rem;
+    overflow-y: auto;
+    border-radius: 1.25rem;
+    margin-top: 1.25rem;
+    padding: 0.75rem 0.375rem;
+    background: color-mix(in srgb, var(--card) 90%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--foreground) 7%, transparent);
+  }
+
+  /* The ring that turns, around how many */
+  .working-count {
+    position: relative;
+    display: grid;
+    width: 1.375rem;
+    height: 1.375rem;
+    flex: none;
+    place-items: center;
+    font-size: 0.6875rem;
+    font-weight: 600;
+    line-height: 1;
+    color: var(--foreground);
+  }
+  .working-count::before {
+    position: absolute;
+    inset: 0;
+    border: 1.5px solid color-mix(in oklch, var(--primary) 28%, transparent);
+    border-top-color: var(--primary);
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+    content: "";
+  }
+}

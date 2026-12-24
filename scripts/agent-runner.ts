@@ -42,8 +42,9 @@
 
 import { type ChildProcess, spawn } from "node:child_process";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { followUpPrompt, peekInbox, takeInbox } from "../src/agents/inbox.ts";
+import { agentRecorder } from "../src/agents/record.ts";
 import {
   agentBriefPath,
   configuredAgentModel,
@@ -307,6 +308,9 @@ const heartbeat = (): void => {
 // Set when SIGTERM arrives, so the CLI's exit that follows is not reported
 // as an ordinary finish.
 let stopping = false;
+/** For whoever watches it on the website. */
+const record = agentRecorder(dirname(logPath));
+
 let proc: ChildProcess | null = null;
 
 /** Run the CLI once on a prompt, and resolve with its exit code. */
@@ -318,7 +322,11 @@ function runCli(cliArgs: string[], prompt: string): Promise<number | null> {
     let stdoutBuf = "";
     interruptedForInbox = false;
     const cwd = engineRun ? engineRun.cwd : resolve(sandbox);
-    const sessionEnv = { EDMUND_SESSION_KEY: `agent:${id}`, EDMUND_SANDBOX_PATH: cwd };
+    const sessionEnv = {
+      EDMUND_SESSION_KEY: `agent:${id}`,
+      EDMUND_TASK: "",
+      EDMUND_SANDBOX_PATH: cwd,
+    };
     // An engine's executable was resolved when its run was prepared.
     const child = spawn(
       engineRun ? engineRun.executable : backend === "codex" ? codexExecutable() : "claude",
@@ -373,6 +381,7 @@ function readLine(line: string): void {
   appendLog(`[stream] ${line.slice(0, 500)}`);
   try {
     const evt = JSON.parse(line) as StreamEvent;
+    record.observe(evt);
     if (engineRun) {
       try {
         engineRun.observe(evt);
@@ -603,6 +612,7 @@ async function deliverFollowUps(code: number | null): Promise<number | null> {
     }
     const messages = takeInbox(sandbox);
     appendLog(`[agent-runner] delivering ${messages.length} message(s) from the parent`);
+    for (const m of messages) record.told(m.text);
     last = await runCli(resumeArgs(session), followUpPrompt(messages));
   }
   return last;

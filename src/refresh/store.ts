@@ -196,6 +196,12 @@ export class RefreshScriptStore {
     return Number(res.changes) > 0;
   }
 
+  /** Every script of a conversation, armed or not. Returns how many. */
+  erase(sessionKey: string): number {
+    return this.db.query("DELETE FROM refresh_scripts WHERE session_key = ?").run(sessionKey)
+      .changes;
+  }
+
   close(): void {
     this.db.close();
   }

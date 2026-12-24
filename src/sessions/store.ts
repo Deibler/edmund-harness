@@ -2,7 +2,14 @@ import type { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { openDb } from "../db/open.ts";
-import { type SessionKey, isRetiredSession, normalizeHandle } from "./key.ts";
+import {
+  type SessionKey,
+  inThreads,
+  isRetiredSession,
+  normalizeHandle,
+  taskOf,
+  threadsOf,
+} from "./key.ts";
 
 export type SessionRecord = {
   sessionKey: SessionKey;
@@ -543,6 +550,14 @@ export class StateStore {
     );
   }
 
+  /** Its memory of what was said, on either CLI: the thread it is on and the one set aside. */
+  forgetThreads(sessionKey: SessionKey): void {
+    this.q(
+      `UPDATE sessions SET claude_session_id = NULL, session_backend = NULL,
+         system_prompt_hash = NULL, model_threads = NULL WHERE session_key = ?`,
+    ).run(sessionKey);
+  }
+
   /** Atomically persist the provider and its opaque thread id. */
   setModelSession(
     sessionKey: SessionKey,
@@ -686,7 +701,7 @@ export class StateStore {
 
   listSessions(): SessionRecord[] {
     const rows = this.q(`${SESSION_SELECT_COLS} ORDER BY last_inbound_ms DESC`).all();
-    return (rows as SessionRecord[]).filter((s) => !isRetiredSession(s.sessionKey));
+    return (rows as SessionRecord[]).filter(isConversation);
   }
 
   /**
@@ -702,7 +717,7 @@ export class StateStore {
          WHERE last_inbound_ms > last_outbound_ms AND last_inbound_ms < ?
          ORDER BY last_inbound_ms DESC`,
     ).all(before);
-    return (rows as SessionRecord[]).filter((s) => !isRetiredSession(s.sessionKey));
+    return (rows as SessionRecord[]).filter(isConversation);
   }
 
   /**
@@ -711,9 +726,32 @@ export class StateStore {
    * callers (e.g. `edmund sessions wipe`) handle that separately.
    */
   deleteSession(sessionKey: SessionKey): void {
-    this.q("DELETE FROM replayed_inbound WHERE session_key = ?").run(sessionKey);
-    this.q("DELETE FROM pending_outbox WHERE session_key = ?").run(sessionKey);
-    this.q("DELETE FROM sessions WHERE session_key = ?").run(sessionKey);
+    // Its tasks go with it.
+    for (const table of ["replayed_inbound", "pending_outbox", "sessions"]) {
+      this.q(`DELETE FROM ${table} WHERE ${inThreads("session_key")}`).run(
+        ...threadsOf(sessionKey),
+      );
+    }
+  }
+
+  /**
+   * What an erase takes from here: a conversation's tasks, its model's
+   * threads, and every table with words in it. Its own row stays, and so does
+   * which messages were answered: without them old messages would be answered
+   * again. Returns every thread there was, the conversation first.
+   */
+  eraseThreads(sessionKey: SessionKey): SessionKey[] {
+    const [key, from, to] = threadsOf(sessionKey);
+    return this.db.transaction(() => {
+      for (const table of ["pending_outbox", "inbound_ack", "compaction_state"]) {
+        this.q(`DELETE FROM ${table} WHERE ${inThreads("session_key")}`).run(key, from, to);
+      }
+      const tasks = this.q(
+        "DELETE FROM sessions WHERE session_key >= ? AND session_key < ? RETURNING session_key",
+      ).all(from, to) as Array<{ session_key: SessionKey }>;
+      this.forgetThreads(key);
+      return [key, ...tasks.map((t) => t.session_key)];
+    })();
   }
 
   /**
@@ -894,6 +932,10 @@ export class StateStore {
  * aliasing identical between `getSession` and `listSessions` so a future
  * column add only has to happen here.
  */
+/** A conversation with a person or a group: not a removed feature's row, and not one of their tasks. */
+const isConversation = (s: SessionRecord): boolean =>
+  !isRetiredSession(s.sessionKey) && taskOf(s.sessionKey) === null;
+
 const SESSION_SELECT_COLS = `
   SELECT
     session_key              AS sessionKey,

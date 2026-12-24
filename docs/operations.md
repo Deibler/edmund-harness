@@ -202,6 +202,14 @@ one line with their number and timing. An open dashboard tab would otherwise
 write a quarter of a million identical lines a day. A request that changes
 something, and one that is refused or fails, is always its own record.
 
+A stranger can ask as often as they like, so what they can have written down
+has an end (`src/util/access-log.ts`): a path is cut at 200 characters, one
+client (an IPv6 /64) has 2,000 records in ten minutes, and past 256 MB in a day
+what comes through a tunnel is only counted. What somebody signed in to the
+website does and refused tries at signing in are written whatever the others
+used up. The first time a limit is reached is a line in `security`, which the
+size limit on the whole log folder does not delete.
+
 ### What they cannot see
 
 Requests made by a child process: the model CLI talking to its API, the
@@ -296,7 +304,8 @@ State is in `data/db/state.db`. Do not edit it by hand while the daemon runs.
 | A worker is misbehaving | Dashboard, Daemon page, flush the pool; or restart the daemon |
 | Sends are refused with `chat_mismatch` | Do not relax the guard. Restart Messages through the daemon (it will do so itself), and check `chat.db` for where earlier sends landed |
 | Someone should stop hearing from it proactively | `edmund sessions brownnose disable <key>`, or they can do it in their portal |
-| A person wants their data gone | Their portal has erase actions; or delete their person file and sandbox and `edmund sessions wipe <key>` |
+| Somebody must not write any more, or use the website | Put every number and address of theirs in `[allowlist] blocked` |
+| A person wants their data gone | Their portal has erase actions, and says what stays; or delete their person file and sandbox and `edmund sessions wipe <key>` |
 
 ## Alerts
 

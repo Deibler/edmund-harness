@@ -41,6 +41,7 @@ code looks the way it does, rather than how to operate it.
 | Write an integration | [integrations.md](integrations.md), [integrations/README.md](../integrations/README.md) |
 | The operator dashboard | [dashboard.md](dashboard.md) |
 | The per person portal | [user-portal.md](user-portal.md) |
+| The website people talk to him on, and topics | [website.md](website.md) |
 | Per person generation credits | [generation-credits.md](generation-credits.md) |
 | The SMS channel | [sms-channel.md](sms-channel.md) |
 | Contribute a change | [development.md](development.md), [CONTRIBUTING.md](../CONTRIBUTING.md) |

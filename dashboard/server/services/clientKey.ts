@@ -1,25 +1,13 @@
 import type { Context } from "hono";
+import { callerOf } from "../../../src/util/access-log.ts";
+import { networkOf } from "../../../src/util/network-of.ts";
 
 /**
- * A stable key for the remote client, for throttles. Behind the tunnel the
- * only truthful address is the first X-Forwarded-For entry; direct on the
- * LAN it is the socket address Bun reports. Falls back to a shared bucket
- * rather than skipping the throttle.
+ * Who a request counts against, for throttles. Bun hands its server to the
+ * app as `c.env`, which is what knows the address a request came from. With
+ * no address at all everybody is one, and nobody goes uncounted.
  */
 export function clientKey(c: Context): string {
-  const fwd = c.req.header("x-forwarded-for");
-  if (fwd) {
-    const first = fwd.split(",")[0]?.trim();
-    if (first) return first;
-  }
-  const real = c.req.header("x-real-ip");
-  if (real) return real.trim();
-  try {
-    const server = (
-      c.env as { requestIP?: (r: Request) => { address?: string } | null } | undefined
-    )?.requestIP;
-    const addr = server?.(c.req.raw)?.address;
-    if (addr) return addr;
-  } catch {}
-  return "unknown";
+  const { ip, via } = callerOf(c.req.raw, c.env);
+  return networkOf(via ?? ip ?? "unknown");
 }

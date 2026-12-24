@@ -88,6 +88,14 @@ export const CONFIG_LAYOUT: LayoutTier[] = [
       { name: "mirror", note: "The smart mirror: its own model, voice and connection." },
       { name: "sms", note: "The SMS line (Twilio)." },
       {
+        name: "topics",
+        note: "What each conversation has been about, kept for Edmund and for the website.",
+      },
+      {
+        name: "webchat",
+        note: "The website where people talk to Edmund from a computer, in the same conversation.",
+      },
+      {
         name: "grok",
         note: "Talk to Edmund from Grok, the car's voice assistant, over a tunnelled MCP connector.",
       },

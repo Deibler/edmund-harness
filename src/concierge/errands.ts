@@ -162,6 +162,16 @@ export class ErrandStore {
   setFollowupCronId(id: string, cronId: string | null): void {
     this.db.query("UPDATE errands SET followup_cron_id=? WHERE id=?").run(cronId, id);
   }
+
+  /** What a conversation asked of others. What others asked of it is theirs, and stays. */
+  erase(sessionKey: string): number {
+    return this.db.query("DELETE FROM errands WHERE originator_session = ?").run(sessionKey)
+      .changes;
+  }
+
+  close(): void {
+    this.db.close();
+  }
 }
 
 function fromRow(row: Row): Errand {

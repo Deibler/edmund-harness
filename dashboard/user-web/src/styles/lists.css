@@ -1,0 +1,186 @@
+/*
+ * Lists a screen at a time (chat/parts/Pager.tsx), and what stands in them: a
+ * board of topics and of work, a gallery, an agenda, a notebook.
+ */
+@layer components {
+  .pager {
+    display: flex;
+    min-width: 0;
+    min-height: 0;
+    flex: 1;
+    flex-direction: column;
+  }
+  /* The edge of a leaf (Pager.tsx) stands outside the page's own */
+  .page > .pager {
+    margin-inline: -0.5rem;
+  }
+  .pager-track {
+    display: flex;
+    min-height: 0;
+    flex: 1;
+    overflow: auto hidden;
+    overscroll-behavior-x: contain;
+    scroll-snap-type: x mandatory;
+    /* Its size is the room there is, and never what is in it. */
+    contain: size;
+  }
+  .pager-leaf {
+    display: grid;
+    height: 100%;
+    flex: 0 0 100%;
+    align-content: start;
+    scroll-snap-align: start;
+    scroll-snap-stop: always;
+  }
+  .pager-leaf > li {
+    display: grid;
+    min-width: 0;
+    min-height: 0;
+  }
+  .pager-nav {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    gap: 0.75rem;
+    padding-top: 0.25rem;
+    font-size: 0.875rem;
+    color: var(--muted-foreground);
+  }
+  .pager-nav[data-one] {
+    visibility: hidden;
+  }
+
+  /* The end of what was said, on the page of what it was about */
+  .excerpt {
+    display: grid;
+    justify-items: start;
+    gap: 0.75rem;
+    padding-top: 1.75rem;
+  }
+  .excerpt > div {
+    /* It begins with a day, which brings room of its own */
+    margin-top: -1.75rem;
+    width: 100%;
+    max-height: min(24rem, 42vh);
+    overflow: hidden;
+    mask-image: linear-gradient(to bottom, black calc(100% - 3rem), transparent);
+  }
+
+  /* Reminders and notes: a ruled sheet, as tall as what is written on it */
+  .ruled .pager-leaf {
+    align-self: start;
+    border-radius: 1.5rem;
+    background: color-mix(in srgb, var(--card) 92%, transparent);
+    background-clip: content-box;
+    column-gap: 1.5rem !important;
+  }
+  .ruled .pager-leaf[data-short] {
+    height: auto;
+  }
+  .agenda-entry,
+  .note-line {
+    border-bottom: 1px solid color-mix(in srgb, var(--foreground) 8%, transparent);
+  }
+  /* The day, what, and when: each in a column of its own */
+  .agenda-entry {
+    display: grid;
+    width: 100%;
+    min-width: 0;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 1rem;
+    padding-inline: 1rem 1.25rem;
+    text-align: left;
+    line-height: 1.35;
+    outline: none;
+    transition: background-color var(--quick);
+  }
+  .agenda-what > span {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    font-size: 0.875rem;
+    color: var(--muted-foreground);
+  }
+  .agenda-when {
+    display: grid;
+    justify-items: end;
+    font-size: 0.9375rem;
+  }
+  .agenda-when small {
+    max-width: 7.5rem;
+    text-align: right;
+    text-wrap: balance;
+    font-size: 0.8125rem;
+    color: var(--muted-foreground);
+  }
+  .day-mark[data-empty] {
+    height: 0;
+    background: none;
+  }
+  .note-line {
+    display: grid;
+    width: 100%;
+    grid-template: "title when" auto "line line" auto / minmax(0, 1fr) auto;
+    align-content: center;
+    gap: 0.125rem 0.75rem;
+    border-radius: 0;
+    padding-inline: 1rem;
+    text-align: left;
+    outline: none;
+    transition: background-color var(--quick);
+  }
+  :is(.note-line, .agenda-what) strong {
+    display: block;
+    overflow: hidden;
+    font-family: var(--font-heading);
+    font-size: 1.0625rem;
+    font-weight: 500;
+    line-height: 1.3;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .note-line > span {
+    display: -webkit-box;
+    grid-area: line;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    font-size: 0.875rem;
+    line-height: 1.35;
+    color: var(--muted-foreground);
+  }
+  /* Nothing over it: the line is what there is to read */
+  .note-line:not(:has(strong)) > span {
+    font-size: 0.9375rem;
+    color: var(--foreground);
+  }
+  @media (hover: hover) {
+    :is(.note-line, .agenda-entry):hover {
+      background: color-mix(in srgb, var(--foreground) 4%, transparent);
+    }
+  }
+  :is(.note-line, .agenda-entry):focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: -2px;
+  }
+  /* His own words, under the plain ones */
+  .exact {
+    margin-top: 1.5rem;
+    border-left: 2px solid color-mix(in srgb, var(--primary) 45%, transparent);
+    padding-left: 1rem;
+    font-size: 0.9375rem;
+    line-height: 1.5;
+  }
+  .exact figcaption {
+    padding-bottom: 0.25rem;
+    font-size: 0.8125rem;
+    color: var(--muted-foreground);
+  }
+  .exact blockquote {
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+  }
+}

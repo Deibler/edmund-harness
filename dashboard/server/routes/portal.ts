@@ -1,10 +1,11 @@
 import { resolve } from "node:path";
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
 import { AnnouncementStore } from "../../../src/announce/store.ts";
 import type { Config } from "../../../src/config/config.ts";
 import type { CreditStore } from "../../../src/credits/store.ts";
 import type { CronStore } from "../../../src/cron/store.ts";
 import type { JobSchedule } from "../../../src/cron/types.ts";
+import { PORTAL_EVENT_PREFIX, asShown, visibleJobs } from "../../../src/cron/visible.ts";
 import { resolveIntensity } from "../../../src/ghost/intensity.ts";
 import {
   type ActiveHoursWindow,
@@ -16,18 +17,20 @@ import { getGroupParticipants } from "../../../src/imessage/participants.ts";
 import { loadPersona } from "../../../src/model/persona.ts";
 import { sandboxDir } from "../../../src/persona/sandbox.ts";
 import { privacyConfirmed } from "../../../src/portal/privacy-confirm.ts";
-import { portalUrl, verifyPortalParts } from "../../../src/portal/token.ts";
+import { portalUrl, publicBaseUrl, verifyPortalParts } from "../../../src/portal/token.ts";
 import type { ContactBook } from "../../../src/sessions/contacts.ts";
 import type { SessionKey } from "../../../src/sessions/key.ts";
 import { chatIdFromKey, isGroupSession } from "../../../src/sessions/key.ts";
 import { chatGuidsForSession } from "../../../src/sessions/session-scope.ts";
 import type { StateStore } from "../../../src/sessions/store.ts";
 import { RateLimiter } from "../../../src/web/rate-limit.ts";
+import { pageWithPreview } from "../link-preview.ts";
+import { clientKey } from "../services/clientKey.ts";
+import { eraseAll } from "../services/erase.ts";
 import { sessionLabel } from "../services/labels.ts";
 import { listMediaForSession } from "../services/mediaIndex.ts";
 import { createTopUp, portalActivityFor, portalCreditsFor } from "../services/portalCredits.ts";
 import {
-  eraseAll,
   listSessionFiles,
   resetConversation,
   resolveSessionFile,
@@ -45,7 +48,6 @@ import {
   renderPortalPage,
   simplePage,
 } from "../views/portalPage.ts";
-import { portalIndexHtml } from "./portalStatic.ts";
 
 type Deps = {
   secret: Buffer;
@@ -62,7 +64,6 @@ type Deps = {
   spaIndexHtml?: string;
 };
 
-const PORTAL_EVENT_PREFIX = "[PORTAL_SCHEDULE]";
 const MAX_PORTAL_JOBS = 10;
 
 /**
@@ -87,19 +88,8 @@ export function portalRoutes(deps: Deps): Hono {
   const fileLimiter = new RateLimiter({ max: 400, windowMs: 60_000 });
   const GONE = "This link is invalid. Ask Edmund to send you a fresh settings link.";
 
-  const clientIp = (c: Parameters<Parameters<Hono["get"]>[1]>[0]): string =>
-    // Behind the cloudflared tunnel every TCP peer is localhost — the real
-    // client IP arrives in CF-Connecting-IP.
-    c.req.header("cf-connecting-ip") ||
-    c.req.header("x-forwarded-for")?.split(",")[0]?.trim() ||
-    c.req.header("x-real-ip") ||
-    "unknown";
-
-  const auth = (
-    c: Parameters<Parameters<Hono["get"]>[1]>[0],
-    limiter: RateLimiter = pageLimiter,
-  ): SessionKey | null => {
-    if (!limiter.allow(clientIp(c))) return null;
+  const auth = (c: Context, limiter: RateLimiter = pageLimiter): SessionKey | null => {
+    if (!limiter.allow(clientKey(c))) return null;
     const { key, token } = c.req.param() as { key: string; token: string };
     return verifyPortalParts(
       deps.secret,
@@ -116,14 +106,17 @@ export function portalRoutes(deps: Deps): Hono {
   app.get("/:key/:token", async (c) => {
     const sessionKey = auth(c);
     if (!sessionKey) return c.html(simplePage(GONE), 404);
-    const spa = deps.spaIndexHtml ? portalIndexHtml(deps.spaIndexHtml) : null;
+    const origin = publicBaseUrl(deps.config);
+    const spa = deps.spaIndexHtml
+      ? await pageWithPreview({ distDir: deps.spaIndexHtml, page: "portal", origin })
+      : null;
     if (spa) {
-      return new Response(Bun.file(spa), {
+      return new Response(spa, {
         headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
       });
     }
     const credits = await creditsFor(sessionKey);
-    return c.html(renderPortalPage(buildPageData(deps, sessionKey, c.req.path, credits)));
+    return c.html(renderPortalPage(await buildPageData(deps, sessionKey, c.req.path, credits)));
   });
 
   // Everything the page shows, as JSON — what the React portal fetches.
@@ -132,7 +125,7 @@ export function portalRoutes(deps: Deps): Hono {
     if (!sessionKey) return c.json({ error: "invalid link" }, 404);
     const credits = await creditsFor(sessionKey);
     const basePath = c.req.path.replace(/\/data$/, "");
-    return c.json(buildPageData(deps, sessionKey, basePath, credits));
+    return c.json(await buildPageData(deps, sessionKey, basePath, credits));
   });
 
   // Best-effort like skills/news: a page that 500s because OpenRouter is
@@ -291,14 +284,10 @@ export function portalRoutes(deps: Deps): Hono {
   app.post("/:key/:token/cron/:id/resume", (c) => cronAction(deps, c, "resume"));
   app.post("/:key/:token/cron/:id/cancel", (c) => cronAction(deps, c, "cancel"));
 
-  function cronAction(
-    d: Deps,
-    c: Parameters<Parameters<Hono["post"]>[1]>[0],
-    act: "pause" | "resume" | "cancel",
-  ) {
+  function cronAction(d: Deps, c: Context, act: "pause" | "resume" | "cancel") {
     const sessionKey = auth(c);
     if (!sessionKey) return c.json({ error: "invalid link" }, 404);
-    const id = c.req.param("id");
+    const id = c.req.param("id") ?? "";
     const job = d.crons.get(id);
     if (!job || job.sessionKey !== sessionKey) return c.json({ error: "no such job" }, 404);
     if (act === "cancel") {
@@ -352,7 +341,7 @@ export function portalRoutes(deps: Deps): Hono {
           });
         }
         case "erase-all": {
-          const r = eraseAll({ sessionKey, ...deps });
+          const r = await eraseAll({ sessionKey, ...deps });
           return c.json({
             ok: true,
             summary: `Erased: ${r.detail.join(", ") || "nothing to erase"}`,
@@ -372,12 +361,12 @@ export function portalRoutes(deps: Deps): Hono {
 
 // ─── page data assembly ──────────────────────────────────────────────
 
-function buildPageData(
+async function buildPageData(
   deps: Deps,
   sessionKey: SessionKey,
   path: string,
   credits: PortalCredits | null,
-): PortalPageData {
+): Promise<PortalPageData> {
   const isGroup = isGroupSession(sessionKey);
   const basePath = path.replace(/\/+$/, "");
   const label = sessionLabel(sessionKey, { contacts: deps.contacts, chatDb: deps.chatDb });
@@ -413,10 +402,8 @@ function buildPageData(
     mtimeMs: m.mtimeMs,
   }));
 
-  const files = listSessionFiles(sessionKey);
-  const jobs = deps.crons
-    .listForPortal(sessionKey)
-    .filter((j) => !j.systemEvent.startsWith("[POKE") && !j.systemEvent.startsWith("Self-poke:"));
+  const files = await listSessionFiles(sessionKey);
+  const jobs = visibleJobs(deps.crons, sessionKey).map(asShown);
 
   // Skills this conversation can actually use, and the feature log. Both are
   // best-effort: a portal page that 500s because an announcement db is

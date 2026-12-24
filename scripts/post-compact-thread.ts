@@ -19,7 +19,7 @@
  * already in sight (recentThreadWindow).
  *
  * Run by the CLI as `bun <this file>`, with the worker's environment
- * (EDMUND_SESSION_KEY, EDMUND_CONFIG_PATH, EDMUND_DATA_DIR). It prints
+ * (EDMUND_SESSION_KEY and EDMUND_TASK, EDMUND_CONFIG_PATH, EDMUND_DATA_DIR). It prints
  * nothing on any failure: a missing thread must never cost the turn.
  */
 import {
@@ -31,16 +31,18 @@ import { loadConfig } from "../src/config/config.ts";
 import { ChatDb } from "../src/imessage/db.ts";
 import { AddressBook } from "../src/sessions/address-book.ts";
 import { ContactBook } from "../src/sessions/contacts.ts";
-import type { SessionKey } from "../src/sessions/key.ts";
+import { threadFromEnv } from "../src/sessions/key.ts";
 import { LearnedNames } from "../src/sessions/learned-names.ts";
 import { chatGuidsForSession } from "../src/sessions/session-scope.ts";
+import { attachWebTranscript } from "../src/webchat/transcript.ts";
 
 function main(): void {
-  const sessionKey = process.env.EDMUND_SESSION_KEY as SessionKey | undefined;
+  const sessionKey = threadFromEnv();
   if (!sessionKey) return;
   const config = loadConfig(process.env.EDMUND_CONFIG_PATH ?? "./config.toml");
   const dataDir = process.env.EDMUND_DATA_DIR ?? config.paths.data_dir;
   const chatDb = new ChatDb(config.paths.chat_db);
+  attachWebTranscript(chatDb, config, dataDir);
   const contacts = new ContactBook(config.contacts, new AddressBook(), new LearnedNames(dataDir));
   const chatGuid = chatGuidsForSession(sessionKey, chatDb, contacts)[0];
   if (!chatGuid) return;

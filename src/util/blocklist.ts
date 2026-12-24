@@ -12,6 +12,7 @@
  */
 import { readFileSync, statSync } from "node:fs";
 import { atomicWriteFileSync } from "./atomic-write.ts";
+import { networkOf } from "./network-of.ts";
 
 type Block = { until: number; why: string; since: number };
 type Blocks = Record<string, Block>;
@@ -44,8 +45,8 @@ function read(): Blocks {
 
 /** The /24 of an IPv4 address or the /64 of an IPv6 one. */
 function subnetKey(ip: string): string {
-  if (ip.includes(":")) return `${ip.split(":").slice(0, 4).join(":")}::/64`;
-  return `${ip.split(".").slice(0, 3).join(".")}.0/24`;
+  const network = networkOf(ip);
+  return network.includes(":") ? network : `${network.split(".").slice(0, 3).join(".")}.0/24`;
 }
 
 /** Why an address is blocked now, or null when it is not. */

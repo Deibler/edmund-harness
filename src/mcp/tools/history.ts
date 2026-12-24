@@ -3,10 +3,11 @@ import { basename } from "node:path";
 import { z } from "zod";
 import { runCatchUp } from "../../channels/catch-up.ts";
 import { formatHistoryLines } from "../../imessage/history-format.ts";
-import { countBefore, getRecentMessages, resolveBeforeRowId } from "../../imessage/history.ts";
+import { countBefore, getMessagesBefore } from "../../imessage/history.ts";
 import { getMessage, listAttachments, searchMessages } from "../../imessage/search.ts";
 import { findTopicShifts } from "../../imessage/segment.ts";
 import { persistEpisodicSummary } from "../../memory/summary-writer.ts";
+import { describeFile, describeReceived } from "../../persona/media-paths.ts";
 import { isOperatorDm } from "../../security/policy.ts";
 import { dmKeyFor, normalizeHandle } from "../../sessions/key.ts";
 import { chatGuidsForSession } from "../../sessions/session-scope.ts";
@@ -194,7 +195,7 @@ export function historyTools(ctx: ToolContext): ToolDef[] {
         if (!m) return textResult(`not found: ${args.msg_guid}`);
         const who = m.fromMe ? "You" : (ctx.contacts.label(m.fromHandle) ?? m.fromHandle);
         const attachments = m.attachments
-          .map((a) => `  ${a.path}${a.mime ? ` (${a.mime})` : ""}`)
+          .map((a) => `  ${shown(ctx, a.path, m)}${a.mime ? ` (${a.mime})` : ""}`)
           .join("\n");
         return textResult(
           [
@@ -234,11 +235,9 @@ export function historyTools(ctx: ToolContext): ToolDef[] {
           ? guidToTimestamp(ctx, args.before_msg_guid)
           : args.before_time;
         const effectiveMs = beforeMs ?? Date.now();
-        const all = ctx.chatGuids.flatMap((g) => {
-          const anchor = resolveBeforeRowId(ctx.chatDb, g, effectiveMs);
-          if (anchor <= 0) return [];
-          return getRecentMessages(ctx.chatDb, g, anchor, args.limit);
-        });
+        const all = ctx.chatGuids.flatMap((g) =>
+          getMessagesBefore(ctx.chatDb, g, effectiveMs, args.limit),
+        );
         // Re-sort merged result chronologically and tail-cap to limit.
         all.sort((a, b) => a.timestampMs - b.timestampMs);
         const lines = all.slice(-args.limit);
@@ -255,14 +254,14 @@ export function historyTools(ctx: ToolContext): ToolDef[] {
         // Continuation hint: how many messages remain before the oldest in
         // this slice, so the model knows whether another call would yield
         // more.
-        const oldestRowId = all.length > 0 ? Math.min(...lines.map((l) => l.rowId)) : 0;
+        const oldestMs = lines[0]!.timestampMs;
         const moreRemaining = ctx.chatGuids.reduce(
-          (sum, g) => sum + countBefore(ctx.chatDb, g, oldestRowId),
+          (sum, g) => sum + countBefore(ctx.chatDb, g, oldestMs),
           0,
         );
         const tail =
           moreRemaining > 0
-            ? `\n\n(${moreRemaining} earlier message${moreRemaining === 1 ? "" : "s"} exist; call again with before_time=${new Date(lines[0]!.timestampMs).toISOString()} to page back further)`
+            ? `\n\n(${moreRemaining} earlier message${moreRemaining === 1 ? "" : "s"} exist; call again with before_time=${new Date(oldestMs).toISOString()} to page back further)`
             : "";
         return textResult(`${rendered.join("\n")}${tail}`);
       },
@@ -329,12 +328,18 @@ export function historyTools(ctx: ToolContext): ToolDef[] {
         if (hits.length === 0) return textResult("no attachments");
         const lines = hits.map((h) => {
           const who = h.fromMe ? "You" : (ctx.contacts.label(h.fromHandle) ?? h.fromHandle);
-          return `${new Date(h.timestampMs).toISOString()}  ${who}  ${h.mimeType || "?"}  ${h.filePath}`;
+          return `${new Date(h.timestampMs).toISOString()}  ${who}  ${h.mimeType || "?"}  ${shown(ctx, h.filePath, h)}`;
         });
         return textResult(lines.join("\n"));
       },
     },
   ];
+}
+
+/** A file of an earlier message. What he sent himself was never copied. */
+function shown(ctx: ToolContext, path: string, of: { fromMe: boolean; timestampMs: number }) {
+  if (of.fromMe) return describeFile(path);
+  return describeReceived(ctx.sandboxPath, path, new Date(of.timestampMs));
 }
 
 function textResult(text: string) {

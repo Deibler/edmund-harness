@@ -11,7 +11,7 @@
 import type { Database } from "bun:sqlite";
 import { join } from "node:path";
 import { openDb } from "../db/open.ts";
-import type { SessionKey } from "../sessions/key.ts";
+import { type SessionKey, inThreads, threadsOf } from "../sessions/key.ts";
 import type { CallConversation, CallDirection, CallRecord, Utterance } from "./types.ts";
 
 const SCHEMA = `
@@ -129,6 +129,33 @@ export class CallStore {
     }
   }
 
+  /**
+   * A conversation's calls, with everything said and noted in them. A call it
+   * asked for in someone else's conversation is theirs: only who asked, and
+   * the words of the asking, go from it. Returns how many calls there were.
+   */
+  erase(sessionKey: SessionKey): number {
+    const mine = threadsOf(sessionKey);
+    const run = (sql: string, ...args: string[]) => this.db.query(sql).run(...args).changes;
+    return this.db.transaction(() => {
+      const ours = `call_id IN (SELECT id FROM calls WHERE ${inThreads("session_key")})`;
+      run(`DELETE FROM utterances WHERE ${ours}`, ...mine);
+      run(`DELETE FROM call_notes WHERE ${ours}`, ...mine);
+      run(`DELETE FROM call_commands WHERE ${inThreads("session_key")}`, ...mine);
+      run(
+        `DELETE FROM call_requests WHERE ${inThreads("session_key")} OR ${inThreads("requested_by")}`,
+        ...mine,
+        ...mine,
+      );
+      const calls = run(`DELETE FROM calls WHERE ${inThreads("session_key")}`, ...mine);
+      run(
+        `UPDATE calls SET requested_by = NULL, reason = NULL WHERE ${inThreads("requested_by")}`,
+        ...mine,
+      );
+      return calls;
+    })();
+  }
+
   close(): void {
     this.db.close();
   }
@@ -241,9 +268,13 @@ export class CallStore {
       .map(toRecord);
   }
 
+  /** Kept only while its call is: one erased while they talk takes the rest of what is said with it. */
   addUtterance(callId: string, utterance: Utterance): void {
     this.db
-      .query("INSERT INTO utterances (call_id, speaker, text, at_ms, heard) VALUES (?, ?, ?, ?, ?)")
+      .query(
+        `INSERT INTO utterances (call_id, speaker, text, at_ms, heard)
+         SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS (SELECT 1 FROM calls WHERE id = ?1)`,
+      )
       .run(callId, utterance.speaker, utterance.text, utterance.atMs, utterance.heard ? 1 : 0);
   }
 

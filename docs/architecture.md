@@ -246,7 +246,7 @@ compaction threshold, a compaction is deferred until after delivery.
 | `src/integrations/` | Registry, manifests, access control, optional exports |
 | `src/alerts/`, `src/announce/`, `src/web/`, `src/util/` | Operator alerts, capability announcements, SSRF-guarded fetch, shared helpers |
 | `cli/` | The `edmund` command |
-| `dashboard/` | Operator dashboard and per-person portal |
+| `dashboard/` | Operator dashboard, per-person portal and [the website](website.md) |
 | `integrations/`, `skills/`, `persona.example/` | Optional packages, the skill catalog, the persona template |
 
 ## Layers
@@ -262,6 +262,7 @@ nobody placed, and on a new import cycle between files.
 | Features that use other features | `background`, `ideation` |
 | Features on the pipeline | `calls`, `credits`, `evals`, `ghost`, `recovery`, `watch` |
 | The turn pipeline | `agents`, `channels`, `relay` |
+| The website | `webchat` |
 | What a turn recalls | `memory` |
 | What a turn reads and schedules | `cron`, `persona`, `research`, `skills` |
 | The model runtime | `model` (with `claude`, `codex`), `alerts`, `gating` |

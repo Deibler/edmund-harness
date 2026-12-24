@@ -1,5 +1,6 @@
 import { statSync, watch } from "node:fs";
 import { log } from "../util/log.ts";
+import { withoutSignIn } from "../util/sign-in-text.ts";
 import { extractAppleTranscript } from "./apple-transcript.ts";
 import { startBridgeEvents } from "./bridge-events.ts";
 import type { ChatDb } from "./db.ts";
@@ -408,9 +409,13 @@ function rowToMessage(r: Row, attachStmt: AttachmentStmt): InboundMessage | null
   // not something anyone typed. Left in, a caption-less image whose files
   // never materialised would pass the emptiness check below on the strength
   // of a placeholder alone and be delivered as a message saying nothing.
-  const text = decodeMessageText(r.text, r.attributed_body)
+  const written = decodeMessageText(r.text, r.attributed_body)
     .replaceAll(ATTACHMENT_PLACEHOLDER, "")
     .trim();
+  // A phone without tapbacks sends one as words, with the message it is on in
+  // them, and that can be a live sign-in link. Our own rows stay as they are:
+  // they are compared with what was sent (sessions/echo-cache.ts).
+  const text = r.from_me === 1 ? written : withoutSignIn(written, false);
   const timestampMs = Math.floor(r.date_ns / 1_000_000) + 978_307_200_000;
   const home = process.env.HOME ?? "";
   const attachments: string[] = [];

@@ -1037,6 +1037,28 @@ export class VectorStore {
     return rows.map((r) => r.ref);
   }
 
+  /**
+   * Up to `limit` refs of the rows filed under these chats, or under refs that
+   * begin so, and dated no later than `untilMs`. An erase asks for a slice at
+   * a time. By index on both sides, so a slice costs the same in a chat of ten
+   * rows and one of 275,000; the `+` keeps the date from being the index used.
+   */
+  refsOf(from: { chats: string[]; prefixes: string[] }, untilMs: number, limit: number): string[] {
+    const refs = new Set<string>();
+    const add = (where: string, ...args: string[]) => {
+      if (refs.size >= limit) return;
+      const rows = this.db
+        .prepare<{ ref: string }, (string | number)[]>(
+          `SELECT ref FROM rows WHERE ${where} AND +ts <= ? LIMIT ?`,
+        )
+        .all(...args, untilMs, limit - refs.size);
+      for (const r of rows) refs.add(r.ref);
+    };
+    for (const chat of from.chats) add("chat_guid = ?", chat);
+    for (const prefix of from.prefixes) add("ref >= ? AND ref < ?", prefix, `${prefix}\uffff`);
+    return [...refs];
+  }
+
   /** Delete rows (and their FTS shadows + cache entries) by ref. */
   deleteRefs(refs: string[]): void {
     if (refs.length === 0) return;

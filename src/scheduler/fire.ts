@@ -8,6 +8,7 @@ import {
 } from "../alerts/operator-alert.ts";
 import { watchPlanAllowance } from "../alerts/plan-allowance.ts";
 import { deliverReply } from "../channels/deliver.ts";
+import { newsOfTasks } from "../channels/turn.ts";
 import { injectIntoRunningTurnAndConfirm } from "../claude/runner.ts";
 import { readCodexMeter } from "../codex/meter.ts";
 import type { Config } from "../config/config.ts";
@@ -33,7 +34,7 @@ import { ensureSandbox } from "../persona/sandbox.ts";
 import { parseInboundDepth } from "../relay/relay.ts";
 import { voiceBindingFor } from "../sessions/call-binding.ts";
 import type { EchoCache } from "../sessions/echo-cache.ts";
-import { chatIdFromKey, isGroupSession, isSmsSession } from "../sessions/key.ts";
+import { chatIdFromKey, conversationKey, isGroupSession, isSmsSession } from "../sessions/key.ts";
 import type { SessionLocks } from "../sessions/locks.ts";
 import type { StateStore } from "../sessions/store.ts";
 import { skillIndexFor } from "../skills/index-text.ts";
@@ -41,6 +42,7 @@ import { recordSpend, resumedRunSpend } from "../spend/ledger.ts";
 import { envelopeStamp } from "../util/clock.ts";
 import { beginTurn, endTurn, withLogContext } from "../util/log-context.ts";
 import { humanMs, log, snippet } from "../util/log.ts";
+import type { WebChannel } from "../webchat/channel.ts";
 import { fireReceptions, receptionBlock } from "./reception.ts";
 
 const MAX_RETRIES = 3;
@@ -125,6 +127,9 @@ export async function fireJob(
     cutOff?: boolean;
     /** True once the daemon has begun to stop. */
     stopping?: () => boolean;
+    /** The website, when it is on: shown the turn, and given its reply when
+     *  that is where the person is. */
+    website?: WebChannel | null;
     /** The model run. A test's stand-in; the real one otherwise. */
     run?: typeof runModel;
     /** Starts a job's agent (CronJob.agent). A test's stand-in; the real one otherwise. */
@@ -260,12 +265,14 @@ export async function fireJob(
     };
   }
 
+  const answers = answersThePerson(job.systemEvent);
   // The fallback changes only the event, so the lock is the job's own.
   await locks.withLock(job.sessionKey, async () => {
     const job = turnJob;
     // A fire is a turn of its conversation; its records are found under the job's id.
     beginTurn(job.sessionKey, job.id);
     const firedMs = Date.now();
+    const onWebsite = opts.website?.wakeUp(job.sessionKey, answers);
     try {
       await withLogContext({ session: job.sessionKey, turn: job.id }, () =>
         runAndDeliver(
@@ -278,10 +285,11 @@ export async function fireJob(
           session.chatGuid,
           () => locks.touch(job.sessionKey),
           recentThread,
-          opts,
+          { ...opts, repliesOnWebsite: onWebsite?.here, whereItIs: onWebsite?.note },
         ),
       );
     } finally {
+      onWebsite?.end();
       endTurn(job.sessionKey, job.id);
       if (job.context === "fresh")
         noteFreshFire(job, crons, session.chatGuid, firedMs, opts.chatDb, opts.smsHistory);
@@ -393,6 +401,10 @@ async function runAndDeliver(
     chatDb?: ChatDb;
     cutOff?: boolean;
     stopping?: () => boolean;
+    website?: WebChannel | null;
+    repliesOnWebsite?: boolean;
+    /** For a turn in one of the person's tasks: which, and whether they are there. */
+    whereItIs?: string | null;
     run?: typeof runModel;
   } = {},
 ): Promise<void> {
@@ -434,8 +446,14 @@ async function runAndDeliver(
   );
   // A fire in the conversation's own session is one of its turns: it is
   // told what its fresh jobs sent since the last one (cron/fresh-notes.ts).
-  const told = fresh ? null : freshFireBlock(crons, job.sessionKey);
-  const envelope = told ? `${told}\n\n${wake}` : wake;
+  const told = fresh
+    ? []
+    : [
+        freshFireBlock(crons, job.sessionKey),
+        newsOfTasks({ website: opts.website ?? undefined }, job.sessionKey, false),
+        opts.whereItIs,
+      ];
+  const envelope = [...told, wake].filter(Boolean).join("\n\n");
 
   log.info("cron", `fire ${kind}`, {
     job: job.id,
@@ -471,13 +489,15 @@ async function runAndDeliver(
       inboundDepth: parseInboundDepth(job.systemEvent),
       cronJob: job.id,
       onHeartbeat,
+      onActivity: (phase, detail) => opts.website?.activity(job.sessionKey, phase, detail),
+      onTextDelta: (text) => opts.website?.text(job.sessionKey, text),
       ...(fresh ? { ownSession: true } : {}),
     },
     config,
     state,
   );
   recordSpend(config.paths.data_dir, {
-    sessionKey: job.sessionKey,
+    sessionKey: conversationKey(job.sessionKey),
     subsystem: fresh ? "cron-fresh" : "cron",
     ...resumedRunSpend(result),
     durMs: Date.now() - started,
@@ -564,6 +584,7 @@ async function runAndDeliver(
       // A wake-up landing while the conversation is on a call (an agent's
       // result, a reminder) is spoken to the person on the call.
       sessionKey: job.sessionKey,
+      website: opts.repliesOnWebsite ? job.sessionKey : undefined,
     },
     config,
     echoes,
@@ -625,6 +646,15 @@ async function runAndDeliver(
 export function isResultWakeUp(systemEvent: string): boolean {
   const kind = classifyEvent(systemEvent);
   return kind === "agent-done" || kind === "team-done" || kind === "bg-job-done";
+}
+
+/**
+ * Wake-ups that finish something the person asked for. A result or a retried
+ * answer goes back where it was asked for; a reminder is for wherever they
+ * are, and that is their phone.
+ */
+function answersThePerson(systemEvent: string): boolean {
+  return isResultWakeUp(systemEvent) || isInboundRetryEvent(systemEvent);
 }
 
 /** How a finished result is shown to a turn that is still running. */

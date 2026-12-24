@@ -21,6 +21,7 @@ import { dmChatGuid } from "../imessage/participants.ts";
 import { lessonCards } from "../persona/domains.ts";
 import { DEPENDENCY_DIRS, underDependencyDir } from "../persona/sandbox.ts";
 import { log } from "../util/log.ts";
+import { withoutSignIn } from "../util/sign-in-text.ts";
 import {
   type ArtifactWalkRequest,
   type ArtifactWalkResult,
@@ -153,7 +154,30 @@ type SmsIndexRow = {
 };
 
 /** Transcript rows with an id above `afterId`, oldest first, at most `limit`. */
-export type SmsRowReader = (afterId: number, limit: number) => SmsIndexRow[];
+type SmsRowReader = (afterId: number, limit: number) => SmsIndexRow[];
+
+/** One row of a conversation kept outside chat.db. */
+type TranscriptRow = {
+  id: number;
+  /** The guid the history tools give the same message. */
+  guid: string;
+  chatGuid: string;
+  atMs: number;
+  fromMe: boolean;
+  fromHandle: string;
+  body: string;
+};
+
+/** A transcript indexed beside chat.db's. */
+type TranscriptSource = {
+  /** Names its watermark, so it never changes. */
+  name: string;
+  /** Said with each line: recalled into the same person's texts, where it was
+   *  said is part of what was said. */
+  said: string;
+  /** Rows with an id above `afterId`, oldest first, at most `limit`. */
+  rowsAfter: (afterId: number, limit: number) => TranscriptRow[];
+};
 
 export class Indexer {
   private indexing = false;
@@ -180,17 +204,33 @@ export class Indexer {
   private skillsDir: string = resolve(import.meta.dir, "..", "..", "skills");
 
   /**
-   * The text-message line's transcript, when there is one (attachSms).
+   * Transcripts kept outside chat.db: the text-message line's, the website's.
    * chat.db is the only thing indexMessages reads, so until 2026-12-02 not
    * one text sent or received on that line could be recalled: not in the
    * conversation it was said in, and not from the same person's iMessage.
    */
-  private smsRows: SmsRowReader | null = null;
+  private transcripts: TranscriptSource[] = [];
 
-  /** Give the indexer the SMS transcript to index. A reader, not the store:
-   *  memory sits beside sms in the layering and must not import it. */
+  /** Give the indexer a transcript to index. A reader, not the store: memory
+   *  must not import the channels it indexes. */
+  attachTranscript(source: TranscriptSource): void {
+    this.transcripts.push(source);
+  }
+
+  /** The SMS transcript, under the chat guid its turns run under
+   *  (`sms:<handle or Conversation SID>`), so a "this chat" search in an SMS
+   *  conversation finds what was said in it. */
   attachSms(reader: SmsRowReader): void {
-    this.smsRows = reader;
+    this.attachTranscript({
+      name: "sms",
+      said: "by text",
+      rowsAfter: (afterId, limit) =>
+        reader(afterId, limit).map((r) => ({
+          ...r,
+          guid: r.messageSid ? `sms-${r.messageSid}` : `sms-row-${r.id}`,
+          chatGuid: `sms:${r.conversation}`,
+        })),
+    });
   }
 
   constructor(
@@ -231,7 +271,8 @@ export class Indexer {
     }
     this.indexing = true;
     try {
-      const m = (await this.indexMessages()) + (await this.indexSmsMessages());
+      let m = await this.indexMessages();
+      for (const source of this.transcripts) m += await this.indexTranscript(source);
       // Group files ride the "people" counter — same row kind, same
       // profile-lore role, not worth a fourth coverage bar.
       const p =
@@ -399,7 +440,10 @@ export class Indexer {
     let skippedAlreadyIndexed = 0;
     for (const r of rows) {
       maxRowId = Math.max(maxRowId, r.row_id);
-      const decoded = decodeMessageText(r.text, r.attributed_body) ?? "";
+      const decoded = withoutSignIn(
+        decodeMessageText(r.text, r.attributed_body) ?? "",
+        r.from_me === 1,
+      );
       const atts = attachmentsByMsg.get(r.row_id) ?? [];
       const bare = buildEnrichedText({ text: decoded, attachments: atts });
       if (bare.length < this.cfg.minChars) continue;
@@ -463,36 +507,29 @@ export class Indexer {
     return indexed;
   }
 
-  /**
-   * The SMS transcript, the same way: one row per text, under the chat guid
-   * the turn itself runs under (`sms:<handle or Conversation SID>`), so a
-   * "this chat" search in an SMS conversation finds what was said in it.
-   */
-  private async indexSmsMessages(): Promise<number> {
-    if (!this.smsRows) return 0;
-    const watermark = this.store.getWatermark("sms.rowid");
-    const rows = this.smsRows(watermark, this.cfg.chunkSize);
+  /** Another transcript, the same way: one row per message, under its chat's guid. */
+  private async indexTranscript(source: TranscriptSource): Promise<number> {
+    const mark = `${source.name}.rowid`;
+    const watermark = this.store.getWatermark(mark);
+    const rows = source.rowsAfter(watermark, this.cfg.chunkSize);
     if (rows.length === 0) return 0;
     const minMs = this.cfg.backfillDays > 0 ? Date.now() - this.cfg.backfillDays * 86_400_000 : 0;
 
     let maxId = watermark;
-    const candidates: Array<{ row: SmsIndexRow; ref: string; text: string }> = [];
+    const candidates: Array<{ row: TranscriptRow; ref: string; text: string }> = [];
     for (const r of rows) {
       maxId = Math.max(maxId, r.id);
       if (r.atMs < minMs) continue;
-      const bare = r.body.trim();
+      const bare = withoutSignIn(r.body, r.fromMe).trim();
       if (bare.length < this.cfg.minChars) continue;
       const day = new Date(r.atMs).toISOString().slice(0, 10);
       const speaker = r.fromMe ? "me" : r.fromHandle || "them";
-      // The ref is the guid the SMS history tools use for the same row.
-      const ref = `msg:${r.messageSid ? `sms-${r.messageSid}` : `sms-row-${r.id}`}`;
+      const ref = `msg:${r.guid}`;
       if (this.store.hasRef(ref)) continue;
       candidates.push({
         row: r,
         ref,
-        // "by text": recalled into the same person's iMessage conversation,
-        // the line it was said on is part of what was said.
-        text: `[${day}] ${speaker} (by text): ${bare}`.slice(0, this.cfg.maxChars),
+        text: `[${day}] ${speaker} (${source.said}): ${bare}`.slice(0, this.cfg.maxChars),
       });
     }
 
@@ -508,7 +545,7 @@ export class Indexer {
             return {
               ref: s.ref,
               kind: "message",
-              chatGuid: `sms:${s.row.conversation}`,
+              chatGuid: s.row.chatGuid,
               sender: s.row.fromMe ? "me" : s.row.fromHandle || null,
               ts: s.row.atMs,
               text: s.text,
@@ -519,16 +556,16 @@ export class Indexer {
         );
         indexed += slice.length;
       } catch (e) {
-        log.warn("recall", "sms embed batch failed; will retry next tick", {
+        log.warn("recall", `${source.name} embed batch failed; will retry next tick`, {
           err: (e as Error).message,
           batch: slice.length,
         });
         // Stop here so the watermark never passes a row that is not indexed.
-        this.store.setWatermark("sms.rowid", slice[0]!.row.id - 1);
+        this.store.setWatermark(mark, slice[0]!.row.id - 1);
         return indexed;
       }
     }
-    this.store.setWatermark("sms.rowid", maxId);
+    this.store.setWatermark(mark, maxId);
     return indexed;
   }
 

@@ -1,0 +1,70 @@
+/**
+ * The pages of the site, and how each is written in the address: its name, and
+ * the one thing it is about.
+ */
+
+export const PAGES = [
+  "home",
+  "conversation",
+  "topics",
+  "topic",
+  "said",
+  "tasks",
+  "task",
+  "work",
+  "agent",
+  "files",
+  "file",
+  "reminders",
+  "memory",
+  "note",
+  "moment",
+  "settings",
+] as const;
+export type Page = (typeof PAGES)[number];
+/** `id` names the one thing a page is about: a topic, a task, an agent, a file, a moment. */
+export type Place = { page: Page; id: string | null };
+
+/** The part of the site a page belongs to: a topic is among the topics. */
+const PART: Partial<Record<Page, Page>> = {
+  topic: "topics",
+  said: "topics",
+  task: "tasks",
+  work: "tasks",
+  agent: "tasks",
+  file: "files",
+  note: "memory",
+  moment: "conversation",
+};
+export const partOf = (page: Page): Page => PART[page] ?? page;
+
+/** Set like the conversation, with nothing to write in (thread/ReadOnly.tsx). */
+export const isReadOnly = (page: Page): boolean => page === "agent" || page === "said";
+
+/** The places to write to him: they share one field (shell/Talk.tsx). */
+export const TALK = ["home", "conversation", "task"] as const;
+export type TalkPage = (typeof TALK)[number];
+export const isTalk = (page: Page): page is TalkPage => TALK.some((p) => p === page);
+
+const TASK_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+/** An address someone changed by hand may not decode. */
+function decoded(text: string): string {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
+  }
+}
+
+/** The page an address asks for. One about a thing that is not named is the page of all of them. */
+export function readAddress(hash: string): Place {
+  const [, name, id = ""] = /^#([^/]*)\/?(.*)$/.exec(hash) ?? [];
+  const page = PAGES.find((p) => p === name) ?? "home";
+  const unnamed = !id || (page === "task" && !TASK_ID.test(id));
+  if (page in PART && unnamed) return { page: partOf(page), id: null };
+  return { page, id: id ? decoded(id) : null };
+}
+
+export const addressOf = ({ page, id }: Place): string =>
+  page === "home" ? "/" : `/#${page}${id ? `/${encodeURIComponent(id)}` : ""}`;

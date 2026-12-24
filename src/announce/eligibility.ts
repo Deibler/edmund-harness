@@ -33,6 +33,7 @@ import {
   isGroupSession,
   isSmsSession,
   normalizeHandle,
+  taskOf,
 } from "../sessions/key.ts";
 
 /** Apple epoch (2001-01-01) in unix ms — chat.db stores nanoseconds from it. */
@@ -167,6 +168,9 @@ export function checkEligibility(input: EligibilityInput): Eligibility {
   if (!oneToOne) {
     return { eligible: false, reason: "not a direct message" };
   }
+  // A task on the website is opened to get one thing done, and its key is new
+  // each time: nobody would be known to have heard of anything in it.
+  if (taskOf(sessionKey) !== null) return { eligible: false, reason: "in a task" };
   // Guests are here on a campaign key with a reduced tool surface. Pitching
   // them capabilities they cannot reach would be a worse experience, not a
   // better one.

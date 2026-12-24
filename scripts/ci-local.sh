@@ -45,6 +45,8 @@ step() {
     echo "ok    $name ($(($(date +%s) - start)) s)"
   else
     echo "FAIL  $name ($(($(date +%s) - start)) s)"
+    # Which ones first: the end of the log can be any test's own output.
+    LC_ALL=C grep -a -E '^\(fail\)|error:' "$work/step.log" | head -40
     tail -40 "$work/step.log"
     failed=1
   fi

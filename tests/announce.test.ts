@@ -113,6 +113,12 @@ describe("who may be told", () => {
     expect(result.reason).toContain("not a direct message");
   });
 
+  test("a task on the website is never offered anything, whoever's it is", () => {
+    expect(check(`imessage:dm:${REGULAR}`).eligible).toBe(true);
+    const result = check(`imessage:dm:${REGULAR}#task:00000001-aaaa-4bbb-8ccc-dddddddddddd`);
+    expect(result).toEqual({ eligible: false, reason: "in a task" });
+  });
+
   test("guests are never eligible", () => {
     const result = check(`imessage:dm:${REGULAR}`, { guestTier: "keyed-guest" });
     expect(result.eligible).toBe(false);

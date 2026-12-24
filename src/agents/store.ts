@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { openDb } from "../db/open.ts";
+import { inThreads, threadsOf } from "../sessions/key.ts";
 import { genId } from "../util/ids.ts";
 import {
   type Agent,
@@ -77,6 +78,8 @@ export class AgentStore {
       // What runs it (types.ts AgentEngine). Null on rows from before the
       // column, which all ran the agent model.
       "engine TEXT",
+      // What the person sees it called. Null when whoever started it did not say.
+      "title TEXT",
     ]) {
       try {
         this.db.exec(`ALTER TABLE agents ADD COLUMN ${column}`);
@@ -109,6 +112,7 @@ export class AgentStore {
       exitCode: null,
       teamId: input.teamId ?? null,
       role: input.role ?? null,
+      title: input.title?.trim() || null,
       deliveredAt: null,
       heartbeatAt: null,
       stopReason: null,
@@ -122,8 +126,8 @@ export class AgentStore {
       .query(
         `INSERT INTO agents(id, parent_session_key, task, status, pid, spawned_at, finished_at,
          sandbox_path, result_path, log_path, exit_code, team_id, role, delivered_at, engine,
-         cli_session_id)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+         cli_session_id, title)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       )
       .run(
         agent.id,
@@ -142,6 +146,7 @@ export class AgentStore {
         null,
         agent.engine,
         agent.cliSessionId,
+        agent.title,
       );
     return agent;
   }
@@ -151,12 +156,25 @@ export class AgentStore {
     return row ? rowToAgent(row as RawRow) : null;
   }
 
-  list(filter: { parentSessionKey?: string; status?: AgentStatus; teamId?: string } = {}): Agent[] {
+  list(
+    filter: {
+      parentSessionKey?: string;
+      /** Sent off from this thread, or from one of its tasks. */
+      within?: string;
+      status?: AgentStatus;
+      teamId?: string;
+      limit?: number;
+    } = {},
+  ): Agent[] {
     const clauses: string[] = [];
     const args: string[] = [];
     if (filter.parentSessionKey) {
       clauses.push("parent_session_key = ?");
       args.push(filter.parentSessionKey);
+    }
+    if (filter.within) {
+      clauses.push(inThreads("parent_session_key"));
+      args.push(...threadsOf(filter.within));
     }
     if (filter.status) {
       clauses.push("status = ?");
@@ -168,8 +186,8 @@ export class AgentStore {
     }
     const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
     const rows = this.db
-      .query(`SELECT * FROM agents ${where} ORDER BY spawned_at DESC`)
-      .all(...args);
+      .query(`SELECT * FROM agents ${where} ORDER BY spawned_at DESC LIMIT ?`)
+      .all(...args, filter.limit ?? -1);
     return (rows as RawRow[]).map(rowToAgent);
   }
 
@@ -287,6 +305,18 @@ export class AgentStore {
     return this.db.transaction(fn).immediate();
   }
 
+  /** Every agent a conversation or its tasks sent off. Returns how many. */
+  erase(sessionKey: string): number {
+    const mine = threadsOf(sessionKey);
+    const theirs = `FROM agents WHERE ${inThreads("parent_session_key")}`;
+    return this.immediate(() => {
+      this.db
+        .query(`DELETE FROM team_done WHERE team_id IN (SELECT team_id ${theirs})`)
+        .run(...mine);
+      return this.db.query(`DELETE ${theirs}`).run(...mine).changes;
+    });
+  }
+
   close(): void {
     this.db.close();
   }
@@ -382,6 +412,7 @@ type RawRow = {
   exit_code: number | null;
   team_id: string | null;
   role: string | null;
+  title: string | null;
   delivered_at: number | null;
   heartbeat_at: number | null;
   stop_reason: string | null;
@@ -407,6 +438,7 @@ function rowToAgent(row: RawRow): Agent {
     exitCode: row.exit_code,
     teamId: row.team_id,
     role: row.role,
+    title: row.title ?? null,
     deliveredAt: row.delivered_at,
     heartbeatAt: row.heartbeat_at ?? null,
     stopReason: row.stop_reason ?? null,

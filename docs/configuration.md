@@ -52,6 +52,7 @@ not given a place, or if the example's order drifts.
 | Key | Default | Meaning |
 |---|---|---|
 | `dm` | `[]` | Who may DM. Empty admits nobody unless `[security].open_dm_allowlist` is on |
+| `blocked` | `[]` | Who may not DM or use the website, though `dm`, an open list or a guest key would let them in. Every number and address they write from |
 | `groups` | `[]` | Chat GUIDs of groups it may speak in. Empty registers none unless `[security].open_group_allowlist` is on |
 
 ### `[security]`
@@ -514,6 +515,33 @@ See [sms-channel.md](sms-channel.md).
 | `normalize_to_gsm7` | `true` | |
 | `carrier_handles_keywords` | `true` | STOP, START, HELP handled upstream |
 | `help_text` | a default line | Reply to HELP. Set your own; the built in default names the original operator |
+
+### `[webchat]`
+
+The website. Off by default; see [website.md](website.md).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | |
+| `origin` | `""` | Its address: `https`, and used by nothing else here |
+| `port` | `4750` | Loopback listener for the tunnel |
+| `tiers` | `["operator", "contact"]` | Who may open their conversation there. Never guests |
+| `link_minutes` | `30` | How long an unused link or code works |
+| `idle_days`, `max_days` | `14`, `90` | When a browser is signed out: unused, and in any case |
+| `max_upload_mb` | `50` | One file |
+| `max_message_chars` | `16000` | One message; longer than this is sent as a file |
+| `announce_sign_in` | `true` | Text the person when a browser signs in |
+
+### `[topics]`
+
+What each direct conversation has been about, sorted by a small model. Off by
+default: it sends the text of those conversations to OpenRouter, to hosts that
+keep none of it. Needs `[keys].openrouter`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | |
+| `model` | `deepseek/deepseek-v4.1-flash-1214` | |
 
 ### `[dashboard]`
 

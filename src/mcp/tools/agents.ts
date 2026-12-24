@@ -2,6 +2,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { z } from "zod";
 import { cancelAgent, spawnAgent, spawnTeam } from "../../agents/spawn.ts";
 import { AgentStore } from "../../agents/store.ts";
+import { TaskTitle } from "../../agents/title.ts";
+import { isWithin, threadOf } from "../../sessions/key.ts";
 import type { ToolContext } from "../context.ts";
 import type { ToolDef } from "./types.ts";
 
@@ -39,6 +41,7 @@ const HandoffInput = z.object({
     .describe(
       "Original user request, constraints, output format, or anything else the agent needs. Include what you'd normally put in a spawn_agent task string.",
     ),
+  title: TaskTitle,
 });
 
 const SpawnInput = z.object({
@@ -54,6 +57,7 @@ const SpawnInput = z.object({
     .describe(
       "Optional role tag (e.g. 'researcher', 'summarizer'). Useful when tracking teams; ignore for one-offs.",
     ),
+  title: TaskTitle,
 });
 
 const ListInput = z.object({
@@ -81,6 +85,7 @@ const TeamInput = z.object({
           .describe(
             "Task for this member. Include goal, expected deliverable, and any handoff expectations. If this member reads from earlier members' output, mention the shared scratch dir and expected filenames.",
           ),
+        title: TaskTitle,
       }),
     )
     .min(1)
@@ -126,9 +131,10 @@ export function agentTools(ctx: ToolContext): ToolDef[] {
           "When you finish, produce a clean result. The parent session (Edmund) will be notified and relay your output to the user.",
         );
         const agent = spawnAgent(getStore(), dataDir, ctx.sandboxPath, {
-          parentSessionKey: ctx.sessionKey,
+          parentSessionKey: threadOf(ctx),
           task: taskLines.join("\n"),
           role: "handoff",
+          title: args.title,
         });
         return text(
           [
@@ -148,9 +154,10 @@ export function agentTools(ctx: ToolContext): ToolDef[] {
       inputSchema: SpawnInput,
       handler: async (args) => {
         const agent = spawnAgent(getStore(), dataDir, ctx.sandboxPath, {
-          parentSessionKey: ctx.sessionKey,
+          parentSessionKey: threadOf(ctx),
           task: args.task,
           role: args.role,
+          title: args.title,
         });
         return text(
           [
@@ -171,7 +178,7 @@ export function agentTools(ctx: ToolContext): ToolDef[] {
       inputSchema: ListInput,
       handler: async (args) => {
         const agents = getStore().list({
-          parentSessionKey: ctx.sessionKey,
+          within: threadOf(ctx),
           status: args.status,
         });
         if (agents.length === 0) return text("no sub-agents for this conversation");
@@ -192,7 +199,7 @@ export function agentTools(ctx: ToolContext): ToolDef[] {
       handler: async (args) => {
         const agent = getStore().get(args.id);
         if (!agent) return text(`no such agent: ${args.id}`, true);
-        if (agent.parentSessionKey !== ctx.sessionKey) {
+        if (!isWithin(agent.parentSessionKey, threadOf(ctx))) {
           return text(`agent ${args.id} belongs to a different conversation`, true);
         }
         const tail = readTail(agent.logPath, 1000);
@@ -225,7 +232,7 @@ export function agentTools(ctx: ToolContext): ToolDef[] {
       handler: async (args) => {
         const agent = getStore().get(args.id);
         if (!agent) return text(`no such agent: ${args.id}`, true);
-        if (agent.parentSessionKey !== ctx.sessionKey) {
+        if (!isWithin(agent.parentSessionKey, threadOf(ctx))) {
           return text(`agent ${args.id} belongs to a different conversation`, true);
         }
         if (agent.status === "pending" || agent.status === "running") {
@@ -252,7 +259,7 @@ export function agentTools(ctx: ToolContext): ToolDef[] {
       handler: async (args) => {
         const agent = getStore().get(args.id);
         if (!agent) return text(`no such agent: ${args.id}`, true);
-        if (agent.parentSessionKey !== ctx.sessionKey) {
+        if (!isWithin(agent.parentSessionKey, threadOf(ctx))) {
           return text(`agent ${args.id} belongs to a different conversation`, true);
         }
         // Settle first: the runner's SIGTERM handler then keeps the partial
@@ -269,13 +276,7 @@ export function agentTools(ctx: ToolContext): ToolDef[] {
         "Fire off a coordinated team of sub-agents. Use for multi-stage pipelines (scout + summarize + verify), parallel investigations, or when each step needs a different lens. Members share a scratch directory for handoffs. When ALL members finish, Edmund gets ONE wake-up event (not one per member). If a role's task depends on another role's output, state that in its task string and reference the shared scratch dir. See `skills/teams/` for pre-shaped team patterns.",
       inputSchema: TeamInput,
       handler: async (args) => {
-        const result = spawnTeam(
-          getStore(),
-          dataDir,
-          ctx.sandboxPath,
-          ctx.sessionKey,
-          args.members,
-        );
+        const result = spawnTeam(getStore(), dataDir, ctx.sandboxPath, threadOf(ctx), args.members);
         const lines = [
           `spawned team ${result.teamId} with ${result.agents.length} members:`,
           ...result.agents.map((a) => `  - ${a.role ?? "member"} → ${a.id}`),
@@ -295,7 +296,7 @@ export function agentTools(ctx: ToolContext): ToolDef[] {
       handler: async (args) => {
         const members = getStore().listTeam(args.team_id);
         if (members.length === 0) return text(`no such team: ${args.team_id}`, true);
-        if (members[0]!.parentSessionKey !== ctx.sessionKey) {
+        if (!isWithin(members[0]!.parentSessionKey, threadOf(ctx))) {
           return text(`team ${args.team_id} belongs to a different conversation`, true);
         }
         const lines = members.map((m) => {
@@ -314,7 +315,7 @@ export function agentTools(ctx: ToolContext): ToolDef[] {
       handler: async (args) => {
         const members = getStore().listTeam(args.team_id);
         if (members.length === 0) return text(`no such team: ${args.team_id}`, true);
-        if (members[0]!.parentSessionKey !== ctx.sessionKey) {
+        if (!isWithin(members[0]!.parentSessionKey, threadOf(ctx))) {
           return text(`team ${args.team_id} belongs to a different conversation`, true);
         }
         const sections = members.map((m) => {
@@ -341,7 +342,7 @@ export function agentTools(ctx: ToolContext): ToolDef[] {
       handler: async (args) => {
         const members = getStore().listTeam(args.team_id);
         if (members.length === 0) return text(`no such team: ${args.team_id}`, true);
-        if (members[0]!.parentSessionKey !== ctx.sessionKey) {
+        if (!isWithin(members[0]!.parentSessionKey, threadOf(ctx))) {
           return text(`team ${args.team_id} belongs to a different conversation`, true);
         }
         let killed = 0;

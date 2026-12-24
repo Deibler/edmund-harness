@@ -28,8 +28,9 @@ afterEach(() => {
 
 function ctx(guestTier: ToolContext["guestTier"]): ToolContext {
   const config = ConfigSchema.parse({
+    topics: { enabled: true },
     self: { handles: [] },
-    allowlist: { dm: [], groups: [] },
+    allowlist: { dm: ["+15559990000"], groups: [] },
     identity: {},
   });
   config.paths.data_dir = dir;
@@ -58,6 +59,7 @@ const MUST_BE_ABSENT = [
   "write_person_file",
   "remember_about_person",
   "settle",
+  "topics",
   "remember_about_self",
   "update_self_memory",
   "memory_search",

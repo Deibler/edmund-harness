@@ -1,0 +1,35 @@
+/* A link's picture is mostly seen at a quarter of its size, so everything on it is large. */
+.card {
+  display: grid;
+  height: 100vh;
+  align-content: center;
+  justify-items: center;
+  gap: 2.5rem;
+  text-align: center;
+}
+.card .wordmark {
+  --amber: var(--silk-star);
+}
+.card .card-name {
+  height: 5.25rem;
+}
+.card .composer {
+  width: 21rem;
+}
+.card .composer-field {
+  padding: 0.9375rem 1.5rem;
+  text-align: left;
+  font-size: 1.125rem;
+  color: color-mix(in srgb, var(--foreground) 72%, transparent);
+}
+.card .card-by {
+  height: 1.75rem;
+}
+.card h1 {
+  max-width: 12ch;
+  margin-block: -0.75rem;
+  font-size: 4rem;
+  font-weight: 350;
+  line-height: 1.02;
+  letter-spacing: -0.03em;
+}

@@ -129,7 +129,7 @@ export type CronJobDto = {
   nextFireMs: number;
   createdAt: number;
   lastFiredMs: number | null;
-  status: "active" | "canceled" | "done";
+  status: "active" | "paused" | "canceled" | "done";
 };
 
 export type AgentDto = {

@@ -26,6 +26,7 @@ import { skillVisibleTo } from "../skills/author.ts";
 import { readDb } from "../skills/installer.ts";
 import { SmsStore } from "../sms/store.ts";
 import { humanCount, log, progressBar } from "../util/log.ts";
+import { WebChatStore } from "../webchat/store.ts";
 
 /**
  * Where the model's verbatim sight of this conversation begins, so recall
@@ -204,6 +205,15 @@ export function wireRecall(args: {
     if (config.sms.enabled) {
       const smsTranscript = new SmsStore(config.paths.data_dir);
       indexer.attachSms((afterId, limit) => smsTranscript.rowsAfter(afterId, limit));
+    }
+    // What was said on the website, under the chat its texts are under.
+    if (config.webchat.enabled) {
+      const website = new WebChatStore(config.paths.data_dir);
+      indexer.attachTranscript({
+        name: "web",
+        said: "on the website",
+        rowsAfter: (afterId, limit) => website.rowsAfter(afterId, limit),
+      });
     }
     const adaptiveThreshold = config.memory_recall.adaptive_retick_threshold;
     const kickPath = resolve(config.paths.data_dir, "run", "recall-reindex.kick");

@@ -210,6 +210,14 @@ export class WorkerPool {
       entry = undefined;
     }
 
+    // A reset or an erase cleared the thread, so this turn starts a new one.
+    // The process still holds the old one, and answered from it for as long as
+    // it was kept warm (up to half an hour, found 2026-12-23).
+    if (entry && args.spawn.argv.includes("--session-id")) {
+      await this.evict(args.sessionKey, "a new thread was asked for");
+      entry = undefined;
+    }
+
     // Recycle if the worker died between turns (process exit, crash, etc.).
     if (entry?.worker.isDead) {
       // Death reason is opaque without this — operator can't tell whether
