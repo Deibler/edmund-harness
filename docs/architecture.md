@@ -229,7 +229,7 @@ compaction threshold, a compaction is deferred until after delivery.
 | `src/channels/` | Pipeline, turn, envelope, history, deliver, coalesce, barge-in, the queue of messages parked behind a turn |
 | `src/model/`, `src/claude/`, `src/codex/` | One module in three folders. `model/` holds the contract, the dispatcher and what both backends share: system prompt, persona loader, MCP config, the worker ledger, failure classes. `claude/` and `codex/` are the backends, each with its runner and its own healers |
 | `src/mcp/` | The MCP server and every tool the model can call |
-| `src/memory/` | Vector store, indexer, auto-recall, embedding providers |
+| `src/memory/` | Vector store, indexer, auto-recall, embedding providers, and both ends of the talk with the recall process (`src/boot/recall-process.ts`) |
 | `src/persona/` | Person files, maintainer, consolidator, archiver, self memory |
 | `src/ghost/` | Proactive outreach: observer, budgets, the queue and the firing path |
 | `src/cron/`, `src/scheduler/` | `cron/` is the job store every subsystem writes to. `scheduler/` runs a job when it fires |

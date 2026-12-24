@@ -134,6 +134,9 @@ date, a time, a network address and a version are not contact details.
 Recall is a local search index over messages, persona files, archives,
 sandbox artifacts and skill descriptions.
 
+- **Process**: the index, its embedder and its indexer live in a process of
+  their own that the daemon starts (`src/boot/recall-process.ts`). Neither the
+  daemon nor a conversation's tools load it; both ask.
 - **Store**: `data/db/recall.sqlite`. Vectors are stored as float32 blobs and
   compared in process; a full text index gives a BM25 leg; the two are fused,
   deduplicated, diversified and boosted for recency.

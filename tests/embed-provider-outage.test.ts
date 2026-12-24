@@ -80,7 +80,7 @@ describe("when the local embedder breaks", () => {
     await expect(provider.embed(["text 2"])).rejects.toThrow();
     await expect(provider.embedQuery(["text 3"])).rejects.toThrow();
     expect(events.map((e) => e.kind)).toEqual(["failing"]);
-    expect(events[0]).toMatchObject({ model: "test-model", failures: 2 });
+    expect(events[0]).toMatchObject({ part: "test-model", failures: 2 });
     expect(events[0]!.error).toContain("Cannot find module");
 
     repairModel();

@@ -137,7 +137,7 @@ import { clearAbandonedTurnSends } from "./channels/turn-sends.ts";
 import { startIntegrationRuntimes, stopIntegrationRuntimes } from "./integrations/host.ts";
 import { integrationExport } from "./integrations/optional.ts";
 import { initRegistryFromConfig } from "./integrations/registry.ts";
-import { setEmbedHealthHook, trimTransformerEmbeddingWorkers } from "./memory/embed-provider.ts";
+import type { OutageEvent } from "./memory/outage.ts";
 import { guardTurnWorkers } from "./model/turn-workers.ts";
 import { RefreshWatcher, buildRefreshRepairEvent } from "./refresh/runner.ts";
 import { RefreshScriptStore } from "./refresh/store.ts";
@@ -465,28 +465,28 @@ async function main() {
       context: { crashes: crashes.length, uptime: describeUptime(lastCrash.uptimeMs) },
     });
   }
-  setEmbedHealthHook((event) => {
+  const onRecallOutage = (event: OutageEvent) => {
     const minutes = Math.round(event.failingForMs / 60_000);
     if (event.kind === "recovered") {
-      log.info("recall", "the embedder is working again", {
-        model: event.model,
+      log.info("recall", "recall is working again", {
+        part: event.part,
         failures: event.failures,
         minutes,
       });
       return;
     }
-    log.error("recall", "the embedder keeps failing; replies are going out without recall", {
-      model: event.model,
+    log.error("recall", "recall keeps failing; replies are going out without it", {
+      part: event.part,
       failures: event.failures,
       minutes,
       err: event.error,
     });
     void alert.notify({
       category: "recall-embedder",
-      error: `Recall is off: the embedder has failed ${event.failures} times in a row. ${event.error}`,
-      context: { model: event.model, minutes },
+      error: `Recall is off: it has failed ${event.failures} times in a row. ${event.error}`,
+      context: { part: event.part, minutes },
     });
-  });
+  };
   // Guest gate context for shouldAccept: the store plus the activation
   // alert ("<label> key activated by <handle>").
   const guestGate = guestGateFor(guests, alert);
@@ -623,7 +623,7 @@ async function main() {
     },
   });
 
-  const recall = wireRecall({ config, state, chatDb, contacts });
+  const recall = wireRecall({ config, state, chatDb, contacts, onOutage: onRecallOutage });
 
   // Dump claude-pool stats to disk every 30s so the dashboard (running in
   // a different process) can show live worker counts and miss rate. The
@@ -701,7 +701,7 @@ async function main() {
       // A live call counts: see boot/busy.ts.
       isBusy: daemonBusy,
       evictIdleWorker: evictIdleWorkerForMemory,
-      trimEmbeddings: trimTransformerEmbeddingWorkers,
+      trimEmbeddings: recall.trim,
       collectMemory: () => ({
         ...process.memoryUsage(),
         footprint: defaultFootprintReader()(process.pid),
@@ -1466,7 +1466,7 @@ async function main() {
     }
     // A new turn's recall runs when the debounce window closes; load the
     // embedding model meanwhile if it was released (embed-provider.ts warm).
-    recall.provider?.warm?.();
+    recall.warm();
     pipeline.enqueue(key, msg);
   };
 
@@ -1725,8 +1725,7 @@ async function main() {
       clearInterval(recoveryTimers.outboxDrainInterval);
       clearInterval(recoveryTimers.recoveryInterval);
     }
-    if (recall.interval) clearInterval(recall.interval);
-    if (recall.store) recall.store.close();
+    recall.close();
     await bridgeControl.close();
     // Leaves Messages.app running — the daemon exiting is not a reason to close
     // the operator's messaging client.

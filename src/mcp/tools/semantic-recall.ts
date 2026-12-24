@@ -15,6 +15,11 @@ import { existsSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { z } from "zod";
 import { type EmbedProvider, embedQuery, makeProvider } from "../../memory/embed-provider.ts";
+import {
+  type ToolSearch,
+  type ToolSearchAnswer,
+  askRecallProcess,
+} from "../../memory/recall-socket.ts";
 import { recallSnapshotPath } from "../../memory/vector-snapshot.ts";
 import { type SearchScope, VectorStore, normalize } from "../../memory/vector-store.ts";
 import { type SessionTier, hostAccess, isOperatorDm } from "../../security/policy.ts";
@@ -158,6 +163,24 @@ export function semanticRecallTools(ctx: ToolContext): ToolDef[] {
     return storeSingleton;
   };
 
+  /** With no recall process running, the way it always was: this process
+   *  loads the index for itself, 1.9 GB of it, and drops it when idle. */
+  const searchHere = async (
+    query: string,
+    search: Omit<ToolSearch, "text">,
+  ): Promise<ToolSearchAnswer> => {
+    let qvec: Float32Array;
+    try {
+      const result = await embedQuery(getProvider(), [query]);
+      qvec = normalize(result.vectors[0]!);
+    } catch (e) {
+      return { error: `embed failed: ${(e as Error).message}` };
+    }
+    const store = getStore();
+    await store.warmCache();
+    return { hits: store.search(qvec, { ...search, queryText: query }), rows: store.count() };
+  };
+
   return [
     {
       name: "semantic_search",
@@ -173,30 +196,20 @@ export function semanticRecallTools(ctx: ToolContext): ToolDef[] {
         );
         if ("error" in scope) return text(scope.error, true);
 
-        let qvec: Float32Array;
-        try {
-          const result = await embedQuery(getProvider(), [args.query]);
-          qvec = normalize(result.vectors[0]!);
-        } catch (e) {
-          return text(`embed failed: ${(e as Error).message}`, true);
-        }
-
-        const store = getStore();
-        // This process holds its own copy of the cache and drops it when
-        // idle, so most searches find it cold: 7 of 8 calls in three days
-        // took over 5 s, 24 s on average (2026-11-26), each loading the whole
-        // index. Loaded here first, from the snapshot when there is one.
-        await store.warmCache();
-        const hits = store.search(qvec, {
+        const search = {
           scope,
-          queryText: args.query,
           sinceMs: parseTime(args.since),
           untilMs: parseTime(args.until),
           limit: args.limit,
           minScore: args.min_score,
-        });
+        };
+        const found =
+          (await askRecallProcess(ctx.dataDir, { text: args.query, ...search })) ??
+          (await searchHere(args.query, search));
+        if ("error" in found) return text(found.error, true);
+        const { hits, rows } = found;
         if (hits.length === 0) {
-          return text(`no matches (scope=${scope.kind}; corpus has ${store.count()} indexed rows)`);
+          return text(`no matches (scope=${scope.kind}; corpus has ${rows} indexed rows)`);
         }
         const lines = hits.map((h) => {
           const who = h.sender ?? "—";

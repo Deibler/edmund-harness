@@ -8,6 +8,7 @@
 import { fileURLToPath } from "node:url";
 import type { Subprocess } from "bun";
 import type { EmbedLane } from "./embed-lanes.ts";
+import { type OutageAfter, type OutageEvent, OutageWatch } from "./outage.ts";
 import type { EmbedReady, EmbedRequest, EmbedResponse } from "./transformers-embed-child.ts";
 
 export type EmbedResult = { vectors: Float32Array[]; model: string; dim: number };
@@ -158,42 +159,12 @@ type Runner = {
   outbox: EmbedRequest[];
 };
 
-/** What the daemon is told when local embedding stops working, and when it
- *  works again. */
-export type EmbedHealthEvent = {
-  kind: "failing" | "recovered";
-  model: string;
-  /** The latest error. Empty on a recovery. */
-  error: string;
-  failures: number;
-  failingForMs: number;
-};
+let healthHook: ((event: OutageEvent) => void) | null = null;
 
-let healthHook: ((event: EmbedHealthEvent) => void) | null = null;
-
-/**
- * The daemon listens here so an embedder that stays broken reaches the
- * operator. Called once per outage and once when it ends. Recall treats an
- * embedding error as "nothing found" so a reply is never held up; before this
- * hook that was also the only trace, and 364 turns were answered without
- * recall across four outages (2026-10-30 to 2026-11-16) with no alert.
- */
-export function setEmbedHealthHook(hook: ((event: EmbedHealthEvent) => void) | null): void {
+/** Told when an embedder stays broken, and when it works again (outage.ts). */
+export function setEmbedHealthHook(hook: ((event: OutageEvent) => void) | null): void {
   healthHook = hook;
 }
-
-function tellHealth(event: EmbedHealthEvent): void {
-  try {
-    healthHook?.(event);
-  } catch {
-    // Reporting must never be what breaks embedding.
-  }
-}
-
-/** When failures are an outage rather than a blip: this many in a row,
- *  spanning at least this long. */
-export type EmbedAlertAfter = { failures: number; ms: number };
-const EMBED_ALERT_AFTER: EmbedAlertAfter = { failures: 3, ms: 5 * 60_000 };
 
 /**
  * Local embeddings via @huggingface/transformers (Transformers.js).
@@ -237,18 +208,17 @@ export class TransformersEmbedProvider implements EmbedProvider {
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private nextRequestId = 1;
   private readonly pending = new Map<number, PendingEmbed>();
-  private failures = 0;
-  private failingSinceMs = 0;
-  private lastError = "";
-  private reported = false;
+  private readonly outage: OutageWatch;
 
   constructor(
     public model: string,
     public dim: number,
     private readonly script: URL = new URL("./transformers-embed-child.ts", import.meta.url),
     private readonly idleMs: number = TransformersEmbedProvider.WORKER_IDLE_MS,
-    private readonly alertAfter: EmbedAlertAfter = EMBED_ALERT_AFTER,
-  ) {}
+    alertAfter?: OutageAfter,
+  ) {
+    this.outage = new OutageWatch(model, (event) => healthHook?.(event), alertAfter);
+  }
 
   private getRunner(): Runner {
     if (this.idleTimer) {
@@ -365,12 +335,8 @@ export class TransformersEmbedProvider implements EmbedProvider {
   }
 
   /** How embedding is doing right now. Zero failures means healthy. */
-  health(): { failures: number; failingSinceMs: number | null; lastError: string | null } {
-    return {
-      failures: this.failures,
-      failingSinceMs: this.failures > 0 ? this.failingSinceMs : null,
-      lastError: this.failures > 0 ? this.lastError : null,
-    };
+  health(): ReturnType<OutageWatch["health"]> {
+    return this.outage.health();
   }
 
   async embed(texts: string[]): Promise<EmbedResult> {
@@ -399,10 +365,10 @@ export class TransformersEmbedProvider implements EmbedProvider {
     if (texts.length === 0) return { vectors: [], model: this.model, dim: this.dim };
     try {
       const result = await this.send(texts, lane);
-      this.noteSuccess();
+      this.outage.worked();
       return result;
     } catch (error) {
-      this.noteFailure(error instanceof Error ? error.message : String(error));
+      this.outage.failed(error instanceof Error ? error.message : String(error));
       throw error;
     }
   }
@@ -431,41 +397,6 @@ export class TransformersEmbedProvider implements EmbedProvider {
         this.rest(runner);
         reject(error instanceof Error ? error : new Error(String(error)));
       }
-    });
-  }
-
-  private noteSuccess(): void {
-    if (this.failures === 0) return;
-    const event: EmbedHealthEvent = {
-      kind: "recovered",
-      model: this.model,
-      error: "",
-      failures: this.failures,
-      failingForMs: Date.now() - this.failingSinceMs,
-    };
-    const wasReported = this.reported;
-    this.failures = 0;
-    this.failingSinceMs = 0;
-    this.lastError = "";
-    this.reported = false;
-    if (wasReported) tellHealth(event);
-  }
-
-  private noteFailure(error: string): void {
-    const now = Date.now();
-    if (this.failures === 0) this.failingSinceMs = now;
-    this.failures++;
-    this.lastError = error;
-    const failingForMs = now - this.failingSinceMs;
-    if (this.reported) return;
-    if (this.failures < this.alertAfter.failures || failingForMs < this.alertAfter.ms) return;
-    this.reported = true;
-    tellHealth({
-      kind: "failing",
-      model: this.model,
-      error,
-      failures: this.failures,
-      failingForMs,
     });
   }
 }

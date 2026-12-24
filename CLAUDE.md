@@ -500,7 +500,49 @@ shape: `EdmundCallAudio` dies of SIGPIPE at every daemon stop
 (`launchd: exited due to SIGPIPE`). That one is harmless only because the
 daemon starts it afresh at every boot.
 
+## The recall index has a process of its own
+Since 2026-12-24 the daemon does not hold the index. `src/boot/recall-process.ts`
+does: the search cache, the embedder, the indexer and the FTS repair. The
+daemon starts it and asks it over a pipe (`src/memory/recall-client.ts`), and
+a conversation's `semantic_search` asks it over `data/run/recall.sock`
+(`src/memory/recall-socket.ts`).
+
+What it is for, measured over 2026-12-21 to 23: 75 stops of the daemon's one
+thread of over five seconds, 54 of them on the 23rd, the longest 65 s. The
+index was 714,000 rows, 4.9 million objects and 1.7 GB in memory over a
+4.6 GB file, and it held the thread three ways: a search took about a second
+a message; a pass of the indexer read the file synchronously (one 3 s hold
+sampled in the act was four fifths `pread`); and part of the 1.7 GB was in
+swap around 59 of the 75, against 27% of the time in general. Each tool
+server that searched loaded 1.9 GB more for ten minutes, 10 of them on the
+23rd. On a copy of the live index,
+18 recalls held the asking thread 11.1 s before and 0 ms after, with the same
+rows in the same order.
+
+Four things that are easy to get wrong:
+
+- **Only what can be sent goes to it.** `RecallOptions` is plain data, sets and
+  maps. Naming a line's sender needs the contacts, so the daemon does that to
+  what comes back (`withRecallLines`).
+- **It is replaced, not repaired.** A dead one is started again, at waits that
+  double to a minute; one that leaves three recalls unanswered is killed.
+  A reply waits 10 s at most, then goes without (`recall=ERR`), and the
+  operator is texted after three failures over five minutes.
+- **It never removes its socket as it leaves.** The next daemon's process may
+  have bound its own there. It removes a leftover one before binding, because
+  nothing can bind over a dead process's socket.
+- **A tool loads the index itself only when nothing is listening.** An error or
+  a timeout is said as one: falling back then would load the second copy at the
+  worst moment.
+
+Bun cuts off a local-socket request after 10 s idle, `server.timeout` does not
+change that, and `idleTimeout` does although its types say it cannot be given
+with `unix` (1.4.5).
+
 ## Recall's disk work stays off the main thread
+The daemon's thread, when this was written; the recall process's own since
+2026-12-24, where a hold delays a search and nobody's conversation.
+
 The recall index is one SQLite file whose rows are mostly text: 3.0 GB for
 456,558 rows on 2026-11-26, of which the vectors are 0.7 GB. Three things read
 far more of it than they needed, synchronously, and every one of them held the

@@ -574,20 +574,33 @@ export async function autoRecall(
     }
   }
 
+  const found = { ...EMPTY, senderInChat, recent, deep, timeScoped, timeScopeLabel };
+  return withRecallLines(
+    { ...found, skillSuggestions: skillLines, embedMs, searchMs },
+    opts.speakerLabel,
+  );
+}
+
+/** The hits as the lines a turn shows, each sender named the caller's way.
+ *  The daemon does this to what the recall process found: who is called what
+ *  is known there. */
+export function withRecallLines(
+  result: AutoRecallResult,
+  speakerLabel?: (sender: string) => string,
+): AutoRecallResult {
+  const lines = (hits: SearchHit[]) => hits.map((h) => formatLine(h, speakerLabel));
   return {
-    senderInChat,
-    recent,
-    deep,
-    senderInChatLines: senderInChat.map((h) => formatLine(h, opts.speakerLabel)),
-    recentLines: recent.map((h) => formatLine(h, opts.speakerLabel)),
-    deepLines: deep.map((h) => formatLine(h, opts.speakerLabel)),
-    timeScoped,
-    timeScopedLines: timeScoped.map((h) => formatLine(h, opts.speakerLabel)),
-    timeScopeLabel,
-    skillSuggestions: skillLines,
-    embedMs,
-    searchMs,
+    ...result,
+    senderInChatLines: lines(result.senderInChat),
+    recentLines: lines(result.recent),
+    deepLines: lines(result.deep),
+    timeScopedLines: lines(result.timeScoped),
   };
+}
+
+/** Recall that could not be asked. The message goes on without it. */
+export function recallFailed(error: string, searchMs: number): AutoRecallResult {
+  return { ...EMPTY, searchMs, error };
 }
 
 /** The `[YYYY-MM-DD] speaker: ` header the indexer puts on every message row

@@ -316,8 +316,8 @@ describe("VectorStore basics", () => {
     }
   }, 30_000);
 
-  test("the daemon does not run the check on its own thread as it boots", () => {
-    const wire = readFileSync(join(import.meta.dir, "../src/boot/wire-recall.ts"), "utf8");
+  test("the recall process does not hold its thread for the check either", () => {
+    const wire = readFileSync(join(import.meta.dir, "../src/boot/recall-index.ts"), "utf8");
     expect(wire).not.toMatch(/repair:\s*true/);
     expect(wire).toContain(".repairShadowOffThread()");
   });
@@ -568,8 +568,8 @@ describe("the search cache", () => {
     }
   });
 
-  test("the daemon keeps its cache and warms it at boot", () => {
-    const wire = readFileSync(join(import.meta.dir, "../src/boot/wire-recall.ts"), "utf8");
+  test("the recall process keeps its cache and warms it as it starts", () => {
+    const wire = readFileSync(join(import.meta.dir, "../src/boot/recall-index.ts"), "utf8");
     expect(wire).toMatch(/new VectorStore\(\s*resolve\([^)]+\),\s*0,\s*\{/);
     expect(wire).toContain(".warmCache()");
   });
@@ -922,13 +922,41 @@ describe("the cache snapshot", () => {
     }
   });
 
-  test("the daemon writes the snapshot and a session's search tool reads it", () => {
-    const wire = readFileSync(join(import.meta.dir, "../src/boot/wire-recall.ts"), "utf8");
+  test("the recall process writes the snapshot and a session's search tool reads it", () => {
+    const wire = readFileSync(join(import.meta.dir, "../src/boot/recall-index.ts"), "utf8");
     expect(wire).toMatch(/snapshot: \{ path: recallSnapshotPath\([^)]+\), write: true \}/);
     const tool = readFileSync(join(import.meta.dir, "../src/mcp/tools/semantic-recall.ts"), "utf8");
     expect(tool).toMatch(/snapshot: \{ path: recallSnapshotPath\([^)]+\) \}/);
     expect(tool.indexOf("await store.warmCache()")).toBeGreaterThan(0);
     expect(tool.indexOf("await store.warmCache()")).toBeLessThan(tool.indexOf("store.search(qvec"));
+  });
+});
+
+describe("finding rows by the start of their ref", () => {
+  test("takes the prefix as written, and every character after it", async () => {
+    const { store, cleanup } = tempStore();
+    try {
+      const v = await embed("x");
+      const refs = [
+        "artifact:a_b%c#0",
+        "artifact:a_b%c#1",
+        "artifact:a_b%c\u{1f600}",
+        "artifact:aXbYc#0",
+      ];
+      store.upsert(
+        [...refs, "Artifact:a_b%c#0", "artifact:a_b%d#0"].map((ref) => row(ref, "x", v)),
+      );
+      expect(store.refsWithPrefix("artifact:a_b%c").sort()).toEqual(refs.slice(0, 3).sort());
+      expect(store.rowsWithPrefix("artifact:a_b%c")).toHaveLength(3);
+      expect(store.refsWithPrefix("artifact:z")).toEqual([]);
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("no query matches refs with LIKE, which reads all 700,000 of them", () => {
+    const source = readFileSync(join(import.meta.dir, "../src/memory/vector-store.ts"), "utf8");
+    expect(source).not.toMatch(/WHERE ref LIKE/);
   });
 });
 

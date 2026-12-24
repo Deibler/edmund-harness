@@ -193,6 +193,12 @@ export const DATA_LAYOUT: DataEntry[] = [
     owner: "src/imessage/bridge/",
     note: "MCP servers ask the daemon's bridge to send through this.",
   },
+  {
+    name: "run/recall.sock",
+    kind: "socket",
+    owner: "src/memory/recall-socket.ts",
+    note: "A conversation's semantic_search asks the one process that holds the recall index through this.",
+  },
   folder(
     "run/turn-workers",
     "src/model/turn-workers.ts",

@@ -1007,7 +1007,7 @@ export class VectorStore {
   /**
    * Every row under a ref prefix, text and vector included, so a document can
    * be re-indexed without re-embedding the chunks it already holds. A range
-   * on the primary key: `LIKE` (refsWithPrefix) scans the whole index.
+   * on the primary key, like `refsWithPrefix`.
    */
   rowsWithPrefix(prefix: string): IndexRow[] {
     return this.db
@@ -1015,7 +1015,7 @@ export class VectorStore {
         `SELECT ref, kind, chat_guid, sender, ts, text, vec, model, dim
            FROM rows WHERE ref >= ? AND ref < ?`,
       )
-      .all(prefix, `${prefix}\uffff`)
+      .all(...prefixRange(prefix))
       .map(rowToIndexRow);
   }
 
@@ -1026,15 +1026,18 @@ export class VectorStore {
     return !!row;
   }
 
-  /** All refs starting with a prefix — used to prune stale chunk rows
-   *  when a re-chunked document shrinks. `%`/`_` in the prefix are
-   *  escaped so file-path refs can't act as wildcards. */
+  /**
+   * All refs starting with a prefix — used to prune stale chunk rows when a
+   * re-chunked document shrinks, which the indexer does after every file. A
+   * range on the primary key: as a `LIKE` it read every ref in the index,
+   * 72 ms a file and up to 1.5 s with the disk busy (714,200 rows,
+   * 2026-12-24).
+   */
   refsWithPrefix(prefix: string): string[] {
-    const escaped = prefix.replace(/[\\%_]/g, (c) => `\\${c}`);
-    const rows = this.db
-      .prepare<{ ref: string }, [string]>(`SELECT ref FROM rows WHERE ref LIKE ? ESCAPE '\\'`)
-      .all(`${escaped}%`);
-    return rows.map((r) => r.ref);
+    return this.db
+      .prepare<{ ref: string }, [string, string]>(`SELECT ref FROM rows WHERE ref >= ? AND ref < ?`)
+      .all(...prefixRange(prefix))
+      .map((r) => r.ref);
   }
 
   /**
@@ -1055,7 +1058,7 @@ export class VectorStore {
       for (const r of rows) refs.add(r.ref);
     };
     for (const chat of from.chats) add("chat_guid = ?", chat);
-    for (const prefix of from.prefixes) add("ref >= ? AND ref < ?", prefix, `${prefix}\uffff`);
+    for (const prefix of from.prefixes) add("ref >= ? AND ref < ?", ...prefixRange(prefix));
     return [...refs];
   }
 
@@ -1140,7 +1143,7 @@ export class VectorStore {
       // checked against the kind's own chunk count (both index-only) every
       // time, so a new prefix under this kind makes the count slow again
       // rather than quietly short.
-      const ranges = prefixes.map((prefix) => [prefix, `${prefix}\uffff`] as const);
+      const ranges = prefixes.map(prefixRange);
       const where = ranges.map(() => "(ref >= ? AND ref < ?)").join(" OR ");
       const args = ranges.flat();
       const chunks = this.db
@@ -1235,6 +1238,10 @@ export class VectorStore {
       .run(key, value, Date.now());
   }
 }
+
+/** From a prefix to past everything that begins with it: refs compare as UTF-8
+ *  bytes, and the last code point is the highest of those. */
+const prefixRange = (prefix: string): [string, string] => [prefix, `${prefix}\u{10ffff}`];
 
 /** The columns the cache is made of: everything but the text. */
 type CacheDbRow = Omit<DbRow, "text" | "model"> & { rowid: number };
