@@ -15,6 +15,7 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parse as parseToml } from "smol-toml";
+import { checkPromptSections } from "../../../src/config/audiences.ts";
 import { ConfigSchema } from "../../../src/config/config.ts";
 import { formatChecked, machineNotes } from "../../../src/config/layout.ts";
 
@@ -102,7 +103,7 @@ export async function writeConfig(next: Record<string, unknown>): Promise<{ back
   merged.dashboard = mergedDash;
 
   // Validate — throws on bad values; caller will surface the error.
-  ConfigSchema.parse(merged);
+  checkPromptSections(ConfigSchema.parse(merged));
 
   const serialized = serializeToml(merged);
   const backupPath = `${CONFIG_PATH}.bak-${Date.now()}`;

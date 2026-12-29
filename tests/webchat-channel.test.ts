@@ -13,6 +13,7 @@ import { midTurnNote } from "../src/claude/mid-turn.ts";
 import { ConfigSchema } from "../src/config/config.ts";
 import type { InboundMessage } from "../src/imessage/types.ts";
 import { EchoCache } from "../src/sessions/echo-cache.ts";
+import { outsideAsides } from "../src/util/aside.ts";
 import { mayUseWebsite, siteOrigin } from "../src/webchat/admission.ts";
 import { WebChannel } from "../src/webchat/channel.ts";
 import { DoorClient, openDoor } from "../src/webchat/door.ts";
@@ -407,14 +408,14 @@ describe("what the model is told", () => {
 
   test("a website turn is named, and how to text them from it", () => {
     const out = envelope([web({ text: "text me the address" })]);
-    expect(out).toStartWith("[Website · DM · ");
+    expect(outsideAsides(out)).toStartWith("[Website · DM · ");
     expect(out).toContain('where: "messages"');
     expect(out).not.toContain("[iMessage");
   });
 
   test("a mixed turn marks each message; a turn of texts says nothing of it", () => {
     const mixed = envelope([text({ text: "one" }), web({ text: "two" })]);
-    expect(mixed).toStartWith("[iMessage · DM · ");
+    expect(outsideAsides(mixed)).toStartWith("[iMessage · DM · ");
     expect(mixed).toMatch(/\[Website · [^\]]+\] two/);
     expect(mixed).toMatch(/\[iMessage · [^\]]+\] one/);
     expect(envelope([text()])).not.toContain("ebsite");

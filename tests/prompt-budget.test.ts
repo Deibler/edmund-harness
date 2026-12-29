@@ -12,6 +12,12 @@
  * Raised by 1.5 KB on 2026-12-21 for HEALTH_RULES: its list of real
  * emergencies and its worked example are what the measurement rests on.
  * A fresh checkout with no persona still counts the legacy fallback as code.
+ * Lowered by 2.8 KB on 2026-12-29: the printer's steps and the weather tools'
+ * habits are in their skills, and only what holds without them stayed here.
+ * The whole came down 10 KB more that day: the home notes are a summary now,
+ * for the people they are for, with the rest opened on request.
+ * What a conversation carries beyond this text (the CLI's tools and lists) was
+ * the larger half: see `UNUSED_BUILTINS` in src/security/policy.ts.
  */
 import { describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
@@ -22,21 +28,25 @@ import { readPersonaFile } from "../src/model/persona.ts";
 import { skillIndexFor } from "../src/skills/index-text.ts";
 
 const CEILING = {
-  dm: { whole: 76_500, code: 38_000 },
-  group: { whole: 82_500, code: 38_000 },
+  dm: { whole: 64_500, code: 38_000 },
+  group: { whole: 70_700, code: 38_000 },
 };
-const SENDER = "Nobody";
-const PERSONA_FILES = ["IDENTITY.md", "SOUL.md", "HOME.md"];
+/** Nobody the books know, so the prompt calls them by their number. */
+const SENDER = "+15550100009";
+const PERSONA_FILES = ["IDENTITY.md", "SOUL.md"];
 const hasPersona = existsSync(join(import.meta.dir, "..", "persona", "IDENTITY.md"));
 
 function measure(kind: "dm" | "group", operator = false): { whole: number; code: number } {
   const config = loadConfig();
+  // Measured as the conversation that is told the most: every section that is
+  // kept to an audience, whoever it is for.
+  for (const section of config.prompt_sections) section.audience = ["everyone"];
   if (operator) {
-    config.security.operator_handles = ["+15550100009"];
+    config.security.operator_handles = [SENDER];
     config.security.model_host_access = "full";
   }
   const sessionKey = (
-    kind === "dm" ? "imessage:dm:+15550100009" : "imessage:group:any;+;chat000000000000"
+    kind === "dm" ? `imessage:dm:${SENDER}` : "imessage:group:any;+;chat000000000000"
   ) as never;
   let skillIndex = "";
   try {
@@ -48,14 +58,14 @@ function measure(kind: "dm" | "group", operator = false): { whole: number; code:
     {
       sessionKey,
       senderLabel: SENDER,
-      senderHandle: kind === "dm" ? "+15550100009" : null,
+      senderHandle: kind === "dm" ? SENDER : null,
       sandboxPath: "/tmp/none",
       skillIndex,
     },
     config,
   );
   let persona = 0;
-  for (const f of PERSONA_FILES) {
+  for (const f of [...PERSONA_FILES, ...config.prompt_sections.map((s) => s.file)]) {
     const text = readPersonaFile(f);
     if (text && prompt.includes(text)) persona += Buffer.byteLength(text);
   }

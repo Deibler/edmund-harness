@@ -81,6 +81,30 @@ jobs and finished background work grow the same conversation. A conversation tha
 starts high after a compaction is given up to 100,000 tokens of room before the
 next, and never so much that the CLI's own limit comes first.
 
+## What a compaction puts back
+
+A compaction is not only a summary. Claude Code also carries over the user's
+earlier messages word for word, the first and the newest, up to about 130,000
+characters. It does not say so in its documentation. To it, everything the
+harness writes is a message from the user: the recent thread, what recall found,
+a note that changed, the text of a scheduled job. Across twenty conversations,
+7.5 percent of what was carried over was anybody's own words, and the rest was
+context that had been useful for one turn, weeks ago.
+
+So a turn has two parts. The header and what people said stand in the open. What
+the harness adds goes in an aside (`src/util/aside.ts`), at the start or the end
+of the turn, which the model reads on that turn and a compaction leaves out.
+Where it stands matters: an aside in the middle of a turn is carried over like
+everything else.
+
+The summary, the record on disk and the recent thread already cover what is left
+out. On 90 questions about three real conversations, answers were as good
+without it (79 right against 81, which is within the noise of the test).
+
+This is Claude Code's behaviour and can change with any update, so each finished
+compaction logs how much was carried over (`kept_messages`, `kept_chars`) and
+warns when the harness's own text is in it.
+
 ## What keeps the cache alive
 
 The cached prefix is reused only while it is byte for byte the same, and writing
@@ -90,6 +114,21 @@ turn, so that a message and a scheduled job see the same bytes. And the one hour
 cache is for conversations that wait for a person: sub-agents, background calls
 and jobs in a session of their own use the five minute one, which costs less to
 write.
+
+## The half of the prompt nobody wrote
+
+The prompt's own text is under a tested ceiling. What the CLI sends beside it was
+not measured until 2026-12-29, and it was the larger half: of 58,000 tokens at the
+start of the operator's conversation, 32,000 were ours. The CLI's list of plugin
+and bundled skills was 6,900, and five of its built-in tools, none of them of use
+to an assistant in a chat, were 5,400. Naming those tools in
+`disallowedBuiltinTools` takes their definitions out of the request, and with the
+`Skill` tool gone the list goes too. Plugins are reached through the harness's own
+skill list (`src/skills/plugins.ts`).
+
+Every sub-agent starts with the same things, so it saves there as well. To see
+what a request really holds, read the `api-request-shape` line in the
+conversation's transcript.
 
 ## Wrong lever 2: assuming prompt caching makes the prefix free
 

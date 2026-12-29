@@ -45,8 +45,8 @@ describe("the Chrome section", () => {
   });
 
   test("the RadarOmega switch still works alongside it", () => {
-    expect(prompt({ radarOmegaEnabled: false })).not.toContain("RadarOmega — THE weather source");
+    expect(prompt({ radarOmegaEnabled: false })).not.toContain("Weather goes through RadarOmega");
     expect(prompt({ radarOmegaEnabled: false })).not.toContain("%%RADAROMEGA%%");
-    expect(prompt()).toContain("RadarOmega — THE weather source");
+    expect(prompt()).toContain("Weather goes through RadarOmega");
   });
 });

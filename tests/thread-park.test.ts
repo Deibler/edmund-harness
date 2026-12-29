@@ -34,6 +34,7 @@ import {
   writeModelThreads,
 } from "../src/model/thread-park.ts";
 import { StateStore } from "../src/sessions/store.ts";
+import { asideShown } from "../src/util/aside.ts";
 
 const HOUR = 3_600_000;
 const T0 = 1_797_000_000_000;
@@ -317,7 +318,7 @@ describe("a conversation's row through a call on the other CLI", () => {
       { ...input("what was the gate code?"), gapUntilMs: untilMs },
       state,
     );
-    expect(missed.input.envelope).toStartWith(THREAD_GAP_HEADING);
+    expect(asideShown(missed.input.envelope)).toStartWith(THREAD_GAP_HEADING);
     expect(missed.input.envelope).toContain("the gate code is 4471");
     expect(missed.input.envelope).toEndWith("what was the gate code?");
     expect(gapAsks.at(-1)).toEqual({ sinceMs: behind, untilMs });

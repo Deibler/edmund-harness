@@ -37,7 +37,7 @@ const WEEK_MS = 7 * 86_400_000;
 const PROBE_GEN_TIMEOUT_MS = 120_000;
 
 /** Persona surfaces whose edits should re-trigger the probe set. */
-const FINGERPRINT_FILES = ["IDENTITY.md", "SOUL.md", "AGENTS.md", "VENUE_DM.md", "HOME.md"];
+const FINGERPRINT_FILES = ["IDENTITY.md", "SOUL.md", "AGENTS.md", "VENUE_DM.md"];
 
 /**
  * Fixed regression probes. Each hits a known failure mode of the output

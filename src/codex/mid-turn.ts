@@ -22,6 +22,7 @@
 
 import { randomUUID } from "node:crypto";
 import { type InjectResult, recordSeenMidTurn } from "../claude/mid-turn.ts";
+import { asideShown } from "../util/aside.ts";
 import { log, shortSession } from "../util/log.ts";
 
 type Waiting = { uuid: string; text: string; onSettled?: (joined: boolean) => void };
@@ -82,5 +83,5 @@ export function takeForCodexTurn(sessionKey: string, turn: string | null): strin
     session: shortSession(sessionKey),
     messages: taken.length,
   });
-  return taken.map((each) => each.text).join("\n\n");
+  return taken.map((each) => asideShown(each.text)).join("\n\n");
 }

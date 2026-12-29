@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { z } from "zod";
+import { AudiencesSchema, PromptSectionsSchema, checkPromptSections } from "./audiences.ts";
 
 const ContactSchema = z.object({
   name: z.string().optional(),
@@ -974,6 +975,12 @@ export const ConfigSchema = z.object({
   /** `[grok_cli]` — owned by integrations/grok-cli/config.ts. */
   grok_cli: z.unknown().optional(),
   contacts: z.array(ContactSchema).default([]),
+  /** Lists of people, named once, for the settings that say who may
+   *  (src/config/audiences.ts). */
+  audiences: AudiencesSchema,
+  /** Parts of the system prompt kept to an audience: a file in persona/ each,
+   *  and who gets it (src/model/prompt-sections.ts). */
+  prompt_sections: PromptSectionsSchema,
   /**
    * Stuck-session recovery sweep. Periodically checks for sessions where
    * the user sent a message and we never replied; heals known structural
@@ -1809,6 +1816,7 @@ export function loadConfig(path = "./config.toml"): Config {
   parsed.paths.chat_db = resolveConfigPath(parsed.paths.chat_db, dirname(resolved));
   parsed.paths.data_dir = resolveConfigPath(parsed.paths.data_dir, dirname(resolved));
   validateGuestCampaignContexts(parsed, dirname(resolved));
+  checkPromptSections(parsed);
   parsed.claude.plugin_dirs = resolvePluginDirs(parsed.claude.plugin_dirs, dirname(resolved));
   return parsed;
 }

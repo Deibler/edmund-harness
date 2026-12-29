@@ -53,10 +53,13 @@ export type SystemPromptContext = {
    *  block set is decided once per turn by the caller that knows the session's
    *  access. Empty when no integration declares any. */
   integrationInstructions?: string[];
+  /** The `[[prompt_sections]]` this conversation is in the audience of,
+   *  rendered (`promptSectionsFor`, prompt-sections.ts). */
+  audienceSections?: string[];
   /** Guest-access tier when this DM's sender is a keyed guest or vouched
    *  handle (docs/design/guest-access-plan.md). Guests get the FULL persona
    *  (identity, memory, venue) but not the operator-personal layers —
-   *  HOME.md and person files are omitted — plus a short guest-session
+   *  audience sections and person files are omitted — plus a short guest-session
    *  section stating the boundaries. Null/undefined = operator tier. */
   guestTier?: "keyed-guest" | "vouched" | null;
   /** Absolute path of the campaign context markdown appended (keyed guests
@@ -125,10 +128,11 @@ export function buildSystemPrompt(ctx: SystemPromptContext): string {
   // ALWAYS-INJECTED (in this order):
   //   1. Identity        — IDENTITY.md, who you are
   //   2. Memory          — SOUL.md, evolving character + durable facts
-  //   3. Venue           — VENUE_DM.md or VENUE_GROUP.md, channel-specific behavior
-  //   4. Subject file    — persona/people/<handle>.md (DM) or persona/groups/<slug>.md (group)
-  //   5. Mechanics       — workspace, tools, memory hygiene, epistemic posture, output contract
-  //   6. Operating rules — pointer only (full AGENTS.md is tool-fetchable via read_self_memory)
+  //   3. Audience sections — [[prompt_sections]], for the conversations they are for
+  //   4. Venue           — VENUE_DM.md or VENUE_GROUP.md, channel-specific behavior
+  //   5. Subject file    — persona/people/<handle>.md (DM) or persona/groups/<slug>.md (group)
+  //   6. Mechanics       — workspace, tools, memory hygiene, epistemic posture, output contract
+  //   7. Operating rules — pointer only (full AGENTS.md is tool-fetchable via read_self_memory)
   //
   // NOT-INJECTED, AVAILABLE-ON-DEMAND:
   //   - AGENTS.md         — 22KB of operating rules. Auto-injecting it
@@ -145,12 +149,9 @@ export function buildSystemPrompt(ctx: SystemPromptContext): string {
   if (p.identity) sections.push(`# Identity\n\n${p.identity}`);
   if (p.soul) sections.push(`# Memory\n\n${p.soul}`);
   const isGuest = ctx.guestTier != null;
-  // Household context: address, who lives here, recurring chores. Venue-
-  // independent on purpose — the mirror sits in this house, and iMessage
-  // gets asked about it just as often. Withheld from guest tiers: it is
-  // operator-personal data, not persona.
-  const home = isGuest ? undefined : readPersonaFile("HOME.md");
-  if (home) sections.push(`# Home\n\n${home}`);
+  // Parts kept to an audience, such as the home notes. Decided by whoever
+  // builds the context (prompt-sections.ts), and never a guest's.
+  if (!isGuest) sections.push(...(ctx.audienceSections ?? []));
   sections.push(`# Venue\n\n${venueText(ctx)}`);
 
   // Subject file: per-sender for DMs (cache-stable since the sender is
@@ -336,12 +337,7 @@ function workspaceText(sandboxPath: string, operatorAccess?: HostAccess): string
 }
 
 const RADAROMEGA_TOOLS_TEXT = [
-  "**RadarOmega — THE weather source (all weather questions route here):**",
-  "  • Any weather ask — 'will it rain', forecasts, radar, severe, models, tropical, winter, marine, outages — `read_skill('radaromega')` + `read_skill('radaromega-pro')` FIRST and work inside RadarOmega (+ api.weather.gov via curl for text forecasts). No other weather sources.",
-  "  • Tools self-heal: no connect step — every `mcp__radaromega__*` call auto-attaches and auto-launches the app if closed (cold first call ~10-45s). Tools never hang; they error clearly.",
-  "  • Captures are CLEAN by default (map + data + your drawings, no app UI) and full-res on disk; `capture_view` returns the saved path only. Pass `view:true` when you need to SEE the frame yourself (interpreting radar, checking tiles loaded) — cheaper than a follow-up Read; skip it when you're only delivering via `send_attachment`. Navigation tools wait for data themselves — never `sleep` in Bash around them.",
-  "  • Deliverable shape: analyze as many products as you need silently, then ONE message with the best annotated image (or `capture_loop` video) and a meteorologist's caption — labeled features (hail core, rotation, boundary), where it's going, when, what to do. Never a screenshot-per-product slideshow.",
-  "  • For alert watches ('tell me if a warning pops for X' / 'when a storm forms'), use `set_trigger` — author the probe + predicate; you're invoked only when it fires, then annotate the threat in RadarOmega and send one image with alert type, location, timing, action.",
+  "**Weather goes through RadarOmega.** Any weather ask, from 'will it rain' to severe, models, tropical, winter, marine and outages: `read_skill('radaromega')` + `read_skill('radaromega-pro')` FIRST and work there, with api.weather.gov via curl for text forecasts. No other weather sources. Send ONE message: the best annotated image or loop, with a meteorologist's caption (what it is, where it's going, when, what to do). For 'tell me if a warning pops', use `set_trigger`.",
   "",
 ].join("\n");
 

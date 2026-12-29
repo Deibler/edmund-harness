@@ -4,6 +4,7 @@ import type { InboundMessage, ReplyContext, UnnamedWake } from "../imessage/type
 import { describeFile } from "../persona/media-paths.ts";
 import type { RecentItem } from "../persona/recent-received.ts";
 import type { ContactBook } from "../sessions/contacts.ts";
+import { aside, labelled, withoutReminderTags } from "../util/aside.ts";
 import { envelopeStamp } from "../util/clock.ts";
 import type { PrefetchEntry } from "../web/link-prefetch.ts";
 import { websiteNote } from "../webchat/note.ts";
@@ -116,6 +117,8 @@ export type EnvelopeContext = {
   topicsNote?: string;
   /** The website, when this is the moment to bring it up (src/webchat/offer.ts). */
   websiteOffer?: string;
+  /** What a guest said before their key was accepted, marked untrusted. */
+  guestNote?: string;
   /** At most one skill name whose description matched this message. */
   skillSuggestions?: string[];
   /** `[grok].caller_note`: who else may be calling through the Grok connector
@@ -127,15 +130,17 @@ export type EnvelopeContext = {
 /**
  * Build the text `claude -p` reads on stdin. Single framed block per turn:
  *
+ *   <system-reminder>
+ *   Recent thread:
+ *     Sat 14:58 Jordan: hey edmund
+ *     Sat 14:59 Riley: lol
+ *   </system-reminder>
+ *
  *   [iMessage · Group · Sat 2026-04-19 15:04 · 12m since last]
  *   Chat: Weekend Squad
  *   Participants: Jordan, Riley, You
  *   From: Jordan
  *   Attachments: /sandbox/received-files/2026-04-19_150400_Dinner_menu.pdf (sent as "Dinner menu.pdf")
- *
- *   Recent thread:
- *     Sat 14:58 Jordan: hey edmund
- *     Sat 14:59 Riley: lol
  *
  *   ---
  *
@@ -192,14 +197,18 @@ export function buildEnvelope(ctx: EnvelopeContext): string {
           ? `[SMS · ${ctx.isGroup ? "Group text" : "DM"} · ${formatTime(now)}${formatElapsed(ctx.lastInboundMs, first.timestampMs)}]`
           : `[${allWeb ? "Website" : "iMessage"} · ${ctx.isGroup ? "Group" : "DM"} · ${formatTime(now)}${formatElapsed(ctx.lastInboundMs, first.timestampMs)}]`,
   );
-  if (grokCount > 0) header.push(grokChannelNote(ctx, spokenCount, grokCount));
+  // What the harness adds for this turn. It goes in an aside (util/aside.ts):
+  // a compaction keeps what is outside one, word for word, for days.
+  const context: string[] = [];
+  const channel: string[] = [];
+  if (grokCount > 0) channel.push(grokChannelNote(ctx, spokenCount, grokCount));
   const website = websiteNote(ctx.messages);
-  if (website) header.push(website);
+  if (website) channel.push(website);
   // SMS venue realities, stated where the model decides how to answer: the
   // channel is plain text with a per-segment cost, and the iMessage verbs it
   // reaches for by habit (tapbacks, effects, replies-to) do not exist here.
   if (first.service === "SMS") {
-    header.push(
+    channel.push(
       "Channel: SMS, not iMessage — same conversation, same you; only the medium differs. " +
         "Plain text only: no tapbacks, effects, typing bubbles, or reply-threading. " +
         "A long reply can arrive as several separate texts, so write like you text: short. Links always in full, never shortened.",
@@ -210,18 +219,18 @@ export function buildEnvelope(ctx: EnvelopeContext): string {
     // store did ("Anytime, <name>. If you only get up once, make it
     // Thursday around 4:30am", right under the message that said exactly
     // that). Guidance, not a filter: the model still decides.
-    header.push(
+    channel.push(
       "No tapbacks: where you would have tapped one (a thanks, an ok, a will do, a lol), reply KEEP_QUIET instead of texting. " +
         "Never restate what you already sent. If they are thanking you for it, it landed.",
     );
     if (ctx.isGroup) {
       // Each text to a group is one MMS per member (measured ~$0.03 each),
       // so a progress ping costs as much as the answer it precedes.
-      header.push(
+      channel.push(
         "Every text you send here costs the account that runs you about 3 cents per person in the room (they pay nothing), so fold progress updates into the result instead of sending them separately.",
       );
     }
-    header.push(
+    channel.push(
       "Photos and files work both ways here: what they send arrives as attachments, and send_attachment sends yours as MMS (no Office docs, zips or web pages; shelve those and text the link).",
     );
   }
@@ -261,9 +270,8 @@ export function buildEnvelope(ctx: EnvelopeContext): string {
     header.push(`Attachments: ${rendered.join(", ")}`);
   }
 
-  const sections: string[] = [];
-  if (ctx.catchUpNudge) sections.push(ctx.catchUpNudge);
-  sections.push(header.join("\n"));
+  if (ctx.catchUpNudge) context.push(ctx.catchUpNudge);
+  if (channel.length > 0) context.push(channel.join("\n"));
 
   if (ctx.historyLines && ctx.historyLines.length > 0) {
     const scopeLine = ctx.historyScope ? `History scope: ${ctx.historyScope}\n` : "";
@@ -274,14 +282,14 @@ export function buildEnvelope(ctx: EnvelopeContext): string {
       first.service === "SMS" || allWeb
         ? "Recent thread:"
         : "Recent thread (you can react to — or thread an inline reply to — any message here, not only the latest):";
-    sections.push(`${scopeLine}${label}\n${ctx.historyLines.join("\n")}`);
+    context.push(`${scopeLine}${label}\n${ctx.historyLines.join("\n")}`);
   }
 
   // What the conversation's notes say is settled about something this
   // message names. Ahead of recall: it is the record, found by name.
-  if (ctx.settledNote) sections.push(ctx.settledNote);
-  if (ctx.topicsNote) sections.push(ctx.topicsNote);
-  if (ctx.websiteOffer) sections.push(ctx.websiteOffer);
+  if (ctx.settledNote) context.push(ctx.settledNote);
+  if (ctx.topicsNote) context.push(ctx.topicsNote);
+  if (ctx.websiteOffer) context.push(ctx.websiteOffer);
 
   // Auto-recall, group chats: sender-scoped block FIRST so the model
   // sees "what this specific person has said in this room before"
@@ -291,7 +299,7 @@ export function buildEnvelope(ctx: EnvelopeContext): string {
     ctx.autoRecallSenderLines.length > 0 &&
     ctx.autoRecallSenderLabel
   ) {
-    sections.push(
+    context.push(
       `Past from ${ctx.autoRecallSenderLabel} in this chat (semantic match scoped to this person's prior messages here):\n${ctx.autoRecallSenderLines.join("\n")}`,
     );
   }
@@ -302,17 +310,17 @@ export function buildEnvelope(ctx: EnvelopeContext): string {
   // Two blocks — newer matches first (recency-boosted), then a deep-
   // memory block for matches older than ~30 days (pure cosine).
   if (ctx.autoRecallTimeLines && ctx.autoRecallTimeLines.length > 0) {
-    sections.push(
+    context.push(
       `From ${ctx.autoRecallTimeLabel ?? "the time your message names"} (semantic match inside the time this message names; for more from then, call \`semantic_search\` with since/until):\n${ctx.autoRecallTimeLines.join("\n")}`,
     );
   }
   if (ctx.autoRecallLines && ctx.autoRecallLines.length > 0) {
-    sections.push(
+    context.push(
       `Relevant past messages (semantic match, weighted toward recent; outside the recent-thread window above; call \`semantic_search\` if you need more):\n${ctx.autoRecallLines.join("\n")}`,
     );
   }
   if (ctx.autoRecallDeepLines && ctx.autoRecallDeepLines.length > 0) {
-    sections.push(
+    context.push(
       `Deep memory (semantic match against older history, ranked by relevance not recency — could be weeks or months ago):\n${ctx.autoRecallDeepLines.join("\n")}`,
     );
   }
@@ -331,14 +339,14 @@ export function buildEnvelope(ctx: EnvelopeContext): string {
   // to ignore this without friction, or the block becomes noise the model
   // learns to skip.
   if (ctx.skillSuggestions && ctx.skillSuggestions.length > 0) {
-    sections.push(skillSuggestionLine(ctx.skillSuggestions));
+    context.push(skillSuggestionLine(ctx.skillSuggestions));
   }
 
   // Tapbacks people left on the bot's own recent messages. Informational —
   // it's the lightweight "I saw it / nice" signal, so the model usually
   // shouldn't reply to one; it's here so it isn't oblivious to the feedback.
   if (ctx.reactionLines && ctx.reactionLines.length > 0) {
-    sections.push(
+    context.push(
       `Reactions to your recent messages (FYI — usually no reply needed):\n${ctx.reactionLines.join("\n")}`,
     );
   }
@@ -351,8 +359,13 @@ export function buildEnvelope(ctx: EnvelopeContext): string {
       const when = formatTime(new Date(r.mtimeMs));
       return `  ${when} ${r.bucket}: ${r.path}`;
     });
-    sections.push(`Recent media in this chat's sandbox:\n${lines.join("\n")}`);
+    context.push(`Recent media in this chat's sandbox:\n${lines.join("\n")}`);
   }
+
+  // Outside the aside from here: what they answered or pointed at gives their
+  // words their meaning, and a fetched page is a stranger's text, which the
+  // harness does not present as its own.
+  const sections: string[] = ctx.guestNote ? [ctx.guestNote] : [];
 
   // If any message in the batch replies to a prior one, surface that parent
   // so the model sees the image / text being referenced — not just the
@@ -385,7 +398,10 @@ export function buildEnvelope(ctx: EnvelopeContext): string {
   const body = renderBody(ctx);
 
   sections.push(body);
-  return sections.join("\n\n---\n\n");
+  // Whatever stands outside could be a stranger's: none of it may carry the mark.
+  const said = [header.join("\n"), ...sections].map(withoutReminderTags).join("\n\n---\n\n");
+  // Ours goes first: a compaction drops an aside only from the start or the end.
+  return [aside(...context), said].filter(Boolean).join("\n\n");
 }
 
 /**
@@ -573,7 +589,6 @@ export function buildProactiveEnvelope(args: {
   const sections: string[] = [];
   const who = args.forced?.ownerName?.trim() || "your operator";
   const header: string[] = [
-    `[Proactive opportunity · ${args.localTimeLabel}]`,
     args.forced
       ? `You were NOT pinged by a user: this is unprompted. This one is different in one way only: ${who} asked for it personally, from the dashboard, and the ghost prepared the brief below. So whether to reach out is already decided. A message goes out on this turn, and \`KEEP_QUIET\` is not an answer to it: the standing rule that a proactive brief is a recommendation you may veto (in a group, that the default is to stay quiet) does not apply to this one. Everything else about a proactive message does. It should read exactly like any other time you reach out on your own, in your own voice, and it must not say or hint that anyone asked for it.`
       : "The ghost recommended you consider acting now. You were NOT pinged by a user — this is unprompted. You have final veto: respond with exactly `KEEP_QUIET` (no quotes, no other words) if context has shifted or the move no longer lands. Otherwise produce the action (text, generated media, research, whatever fits).",
@@ -634,7 +649,9 @@ export function buildProactiveEnvelope(args: {
     );
   }
 
-  return sections.join("\n\n---\n\n");
+  // Nobody said any of this: the header stays, the brief goes when the
+  // conversation is compacted (util/aside.ts).
+  return labelled(`[Proactive opportunity · ${args.localTimeLabel}]`, ...sections);
 }
 
 function describeInvocation(kind: InvocationKind): string {
@@ -676,5 +693,8 @@ function skillSuggestionLine(skills: string[]): string {
 
 /** The same, for a turn already running when the suggestion came. */
 export function lateSkillSuggestionNote(skills: string[]): string {
-  return `[SYSTEM — about the message this turn is answering]\n${skillSuggestionLine(skills)} If you have already done what it covers, ignore this.`;
+  return labelled(
+    "[SYSTEM — about the message this turn is answering]",
+    `${skillSuggestionLine(skills)} If you have already done what it covers, ignore this.`,
+  );
 }

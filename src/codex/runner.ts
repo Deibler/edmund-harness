@@ -15,13 +15,15 @@ import {
   sessionMcpConfig,
   toolEnv,
 } from "../model/mcp-config.ts";
-import { codexPersonaChanged, personaFingerprint } from "../model/persona.ts";
+import { codexPersonaChanged } from "../model/persona.ts";
 import { type ModelEffort, type ModelProfile, modelProfileForSession } from "../model/profile.ts";
+import { promptFingerprint } from "../model/prompt-sections.ts";
 import { trackTurnWorker } from "../model/turn-workers.ts";
 import { hostAccess, tierForSessionKey } from "../security/policy.ts";
 import { codexWatchHookArgs, readWatchAddress } from "../security/watch/address.ts";
 import type { StateStore } from "../sessions/store.ts";
 import { NO_PLAN_TOKENS, type PlanTokens, planTokensSince } from "../spend/ledger.ts";
+import { asideShown } from "../util/aside.ts";
 import { recordBrowse } from "../util/browse-log.ts";
 import { humanCount, humanMs, log, snippet } from "../util/log.ts";
 import { codexMcpConfigArgs, tomlValue } from "./config.ts";
@@ -365,12 +367,15 @@ export function codexEnvelopeForAttempt(
   input: Pick<RunInput, "envelope" | "revisionHistory">,
   resumeSessionId?: string | null,
 ): string {
-  if (resumeSessionId || !input.revisionHistory?.length) return input.envelope;
-  return [
-    "[Earlier context for the same unsent draft. Treat these messages as history. Check work already done before repeating an action.]",
-    ...input.revisionHistory,
-    input.envelope,
-  ].join("\n\n---\n\n");
+  // The harness's marks round its own part mean something to Claude Code only.
+  if (resumeSessionId || !input.revisionHistory?.length) return asideShown(input.envelope);
+  return asideShown(
+    [
+      "[Earlier context for the same unsent draft. Treat these messages as history. Check work already done before repeating an action.]",
+      ...input.revisionHistory,
+      input.envelope,
+    ].join("\n\n---\n\n"),
+  );
 }
 
 /** Run one persistent harness turn through `codex exec` / `exec resume`. */
@@ -391,7 +396,9 @@ export async function runCodex(
 
   const own = input.ownSession === true;
   const existing = own ? null : store.getSession(input.sessionKey);
-  const currentFingerprint = personaFingerprint();
+  const currentFingerprint = promptFingerprint(input.sessionKey, config, {
+    guest: input.guest != null,
+  });
   const personaChanged = codexPersonaChanged(
     existing?.claudeSessionId,
     existing?.systemPromptHash,

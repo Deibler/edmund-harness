@@ -67,7 +67,7 @@ export type IntegrationRuntimeContext = {
     systemEvent: string,
     opts?: { attachImages?: string[] },
   ) => void;
-  /** True while any pooled Claude worker is mid-turn; for deferring restarts. */
+  /** True while a turn or a call is running; for deferring restarts. */
   isBusy: () => boolean;
   /** Present only for integrations the host grants channel access to. */
   channel?: ChannelCapabilities;

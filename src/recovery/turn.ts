@@ -17,6 +17,7 @@ import { type SessionKey, chatIdFromKey, isGroupSession } from "../sessions/key.
 import type { SessionLocks } from "../sessions/locks.ts";
 import type { StateStore } from "../sessions/store.ts";
 import { skillIndexFor } from "../skills/index-text.ts";
+import { aside, withoutReminderTags } from "../util/aside.ts";
 import { humanMs, log } from "../util/log.ts";
 
 /**
@@ -330,7 +331,7 @@ export function recoveryTurnEnvelope(
     deps.recentThread,
     false,
   );
-  return thread ? `${envelope}\n\n${thread}` : envelope;
+  return thread ? `${envelope}\n\n${aside(thread)}` : envelope;
 }
 
 /**
@@ -371,16 +372,16 @@ export function buildRecoveryEnvelope(ctx: RecoveryContext): string {
     `What happened: ${description}`,
     `Healed: ${ctx.healed ? "yes" : "no"}`,
     `Time since the user's first unanswered message: ${sinceFirst}`,
-    "Unanswered messages from the user (chronological):",
   ];
+  // Their messages stand between the two asides: a compaction keeps those.
+  const theirs = ["Unanswered messages from the user (chronological):"];
   for (const m of ctx.unanswered) {
     const t = formatShort(new Date(m.timestampMs));
     const text = (m.text || "(no text)").replace(/\n/g, "\n      ");
     const attach = m.attachments.length > 0 ? ` [+${m.attachments.length} attachment(s)]` : "";
-    lines.push(`  [${t} · ${m.fromHandle}]${attach} ${text}`);
+    theirs.push(`  [${t} · ${m.fromHandle}]${attach} ${withoutReminderTags(text)}`);
   }
-  lines.push(
-    "",
+  const options = [
     "Your options:",
     "  (a) Reply naturally as if you just had a moment to come back to it.",
     "      Do NOT apologize for the delay, do NOT mention any error or harness",
@@ -394,8 +395,8 @@ export function buildRecoveryEnvelope(ctx: RecoveryContext): string {
     "",
     "Pick the option that reads most like a real friend in this situation.",
     "The harness handles delivery; nothing in this envelope is visible to the user.",
-  );
-  return lines.join("\n");
+  ];
+  return [aside(lines.join("\n")), theirs.join("\n"), aside(options.join("\n"))].join("\n\n");
 }
 
 function humanDuration(ms: number): string {

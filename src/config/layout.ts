@@ -142,6 +142,14 @@ export const CONFIG_LAYOUT: LayoutTier[] = [
         name: "contacts",
         note: "People with more than one handle, so they are one person to Edmund.",
       },
+      {
+        name: "audiences",
+        note: "Lists of people, named once. A setting that says who something is for can use the name.",
+      },
+      {
+        name: "prompt_sections",
+        note: "Parts of the system prompt kept to an audience. Each is a file in persona/ and who gets it; nobody else is told any of it. Changing who takes a restart, editing the file does not.",
+      },
       { name: "alerts", note: "Where operator alerts go (auth failures, crashes)." },
       {
         name: "heartbeat",

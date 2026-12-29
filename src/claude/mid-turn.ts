@@ -23,6 +23,7 @@
 
 import { sanitizeInbound } from "../imessage/sanitize.ts";
 import type { InboundMessage, ReplyContext } from "../imessage/types.ts";
+import { aside, withoutReminderTags } from "../util/aside.ts";
 import { envelopeStamp } from "../util/clock.ts";
 import { log, shortSession } from "../util/log.ts";
 
@@ -75,7 +76,6 @@ export function midTurnNote(
   if (!text && transcripts.length === 0) return null;
 
   const lines = [
-    "[SYSTEM — a new message arrived while you're working]",
     `${senderLabel}${medium ? ` (${medium})` : ""} · ${envelopeStamp(new Date(msg.timestampMs))}:`,
     ...(msg.replyToGuid && parent
       ? [
@@ -92,13 +92,13 @@ export function midTurnNote(
     ...(isGroup
       ? ["In a group it may be from someone other than whoever asked for your current task."]
       : []),
-    "If it needs an answer, send it with send_message before your next tool call (reply_to the id above when the thread is busy), then carry on with your task.",
+    "If it needs an answer, send it with send_message before your next tool call (reply_to the id below when the thread is busy), then carry on with your task.",
     "If it asks you to stop or change course, do that.",
     "If what is left of your task is long, handoff_current_work finishes it in the background so you stay in the conversation.",
     "It will not be shown to you again when this turn ends.",
   ];
-  lines.push("", guidance.join(" "));
-  return lines.join("\n");
+  // Ours first, then their words: a compaction keeps those and drops ours.
+  return `${aside(["[SYSTEM — a new message arrived while you're working]", guidance.join(" ")].join("\n"))}\n\n${withoutReminderTags(lines.join("\n"))}`;
 }
 
 /**

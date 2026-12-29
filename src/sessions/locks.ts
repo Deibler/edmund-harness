@@ -104,6 +104,11 @@ export class SessionLocks {
     return this.active.has(key);
   }
 
+  /** True while a holder is running for any key. */
+  anyBusy(): boolean {
+    return this.active.size > 0;
+  }
+
   async withLock<T>(
     key: string,
     fn: () => Promise<T>,

@@ -13,6 +13,7 @@ import { midTurnNote, showToRunningTurn, takeSeenMidTurn } from "../src/claude/m
 import { Worker } from "../src/claude/worker.ts";
 import type { InboundMessage } from "../src/imessage/types.ts";
 import { isResultWakeUp, resultNote } from "../src/scheduler/fire.ts";
+import { asideShown } from "../src/util/aside.ts";
 
 const bin = mkdtempSync(join(tmpdir(), "fake-claude-midturn-"));
 writeFileSync(
@@ -255,7 +256,7 @@ const msg = (over: Partial<InboundMessage> = {}): InboundMessage => ({
 describe("the note the turn is shown", () => {
   test("names the sender and the message, and says how to answer", () => {
     const note = midTurnNote(msg(), "Riley", true)!;
-    expect(note).toStartWith("[SYSTEM — a new message arrived while you're working]");
+    expect(asideShown(note)).toStartWith("[SYSTEM — a new message arrived while you're working]");
     expect(note).toContain("Riley · Sun 2026-10-25 15:04 EDT:");
     expect(note).toContain("edmund what time is the game");
     expect(note).toContain("(message id GUID-7)");

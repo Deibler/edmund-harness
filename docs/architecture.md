@@ -163,9 +163,11 @@ parallel: copy received attachments into the sandbox, probe and transcribe
 media, prefetch links, and run auto-recall. History is built from `chat.db`,
 segmented at 30 minute gaps; DMs get history only on a cold start.
 `buildEnvelope` (`src/channels/envelope.ts`) renders the framed block the
-model sees: a header with venue, time and gap since the last message, the
-participants, attachments and transcripts, history, recall blocks, reactions,
-recent sandbox media, reply parents, fetched links, and finally the messages.
+model sees. What the harness adds comes first, in an aside that a later
+compaction leaves out (`src/util/aside.ts`): history, recall blocks, reactions,
+recent sandbox media. Then a header with venue, time and gap since the last
+message, the participants, attachments and transcripts, reply parents, fetched
+links, and finally the messages.
 
 ### The model
 

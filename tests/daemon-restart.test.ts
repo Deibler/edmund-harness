@@ -26,11 +26,13 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
+import { daemonBusy } from "../src/boot/busy.ts";
 import { reportRestartAtBoot, startRestartWatch } from "../src/boot/restart-watch.ts";
 import { ConfigSchema } from "../src/config/config.ts";
 import type { ToolContext } from "../src/mcp/context.ts";
 import { assembleCoreTools } from "../src/mcp/server.ts";
 import { daemonTools, isOperatorConversation } from "../src/mcp/tools/daemon.ts";
+import { SessionLocks } from "../src/sessions/locks.ts";
 import {
   DAEMON_ENTRY,
   type LaunchdState,
@@ -366,6 +368,23 @@ describe("the daemon carrying out a request", () => {
     } finally {
       h.watch.stop();
     }
+  });
+
+  test("a scheduled job is not quiet, though no message started it", async () => {
+    // 2026-12-29: two restarts cut off jobs in the middle of their work,
+    // because only a turn that a message had started was counted.
+    const locks = new SessionLocks();
+    const { promise: working, resolve: finish } = Promise.withResolvers<void>();
+    const job = locks.withLock("mirror:editor", () => working);
+    await Bun.sleep(0);
+    expect(daemonBusy(locks)).toBe(true);
+    finish();
+    await job;
+    expect(daemonBusy(locks)).toBe(false);
+
+    const main = readFileSync(join(import.meta.dir, "..", "src", "main.ts"), "utf8");
+    const watch = main.slice(main.indexOf("restartWatch = startRestartWatch({"));
+    expect(watch.slice(0, watch.indexOf("});"))).toContain("!daemonBusy(locks)");
   });
 
   test("does not restart into a start that would fail, and says why to whoever asked", async () => {

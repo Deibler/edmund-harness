@@ -10,6 +10,10 @@ You can SEE images but not video — so every video task runs on the same loop:
 **probe → extract frames → look at them → act → re-extract → verify → send.**
 `ffmpeg`/`ffprobe` are installed; run them with Bash in the sandbox.
 
+Making a video from nothing (an explainer, animated titles, motion graphics,
+styled captions) is a different job: if your skill list has `hyperframes`, read
+that first.
+
 ## Understand a video you received
 
 The envelope usually already carries `[video: 0:14 · 1080×1920 · h264+aac · 18 MB — speech: "…"]` — duration, size, and what was said. From there:

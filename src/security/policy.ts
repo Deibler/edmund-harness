@@ -126,10 +126,34 @@ export function tierForSessionKey(
  * anything on the Mac.
  */
 export function disallowedBuiltinTools(access: HostAccess, guest: boolean): string {
-  return access === "sandboxed" || guest
-    ? "Task Bash Read Write Edit NotebookEdit Glob Grep"
-    : "Task";
+  const out = ["Task", ...UNUSED_BUILTINS];
+  if (access === "sandboxed" || guest) {
+    out.push("Bash", "Read", "Write", "Edit", "NotebookEdit", "Glob", "Grep");
+  }
+  return out.join(" ");
 }
+
+/**
+ * Built-ins that are for a person at a terminal, or that this harness does its
+ * own way. Naming one takes its definition out of the request (measured on CLI
+ * 2.1.358), and these were 12,900 tokens at the start of every conversation and
+ * every sub-agent, most of it the skill list that comes with `Skill`. In
+ * 62,830 tool calls: `Skill` 10, `Workflow` 1, `ReportFindings` and
+ * `ListAgents` none. `ScheduleWakeup` and the cron tools were called 17 times,
+ * and set something that ends with the worker: `poke` and `schedule_reminder`
+ * are the ones that last. A plugin's skills are read with `read_skill`
+ * (skills/plugins.ts).
+ */
+const UNUSED_BUILTINS = [
+  "Skill",
+  "Workflow",
+  "ReportFindings",
+  "ListAgents",
+  "ScheduleWakeup",
+  "CronCreate",
+  "CronDelete",
+  "CronList",
+] as const;
 
 /**
  * `--plugin-dir` arguments for the configured Claude Code plugins. A

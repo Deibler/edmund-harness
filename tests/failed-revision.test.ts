@@ -13,6 +13,7 @@ import { CronStore } from "../src/cron/store.ts";
 import type { InboundMessage } from "../src/imessage/types.ts";
 import { recordToolSend } from "../src/mcp/tools/message.ts";
 import { StateStore } from "../src/sessions/store.ts";
+import { asideShown, outsideAsides } from "../src/util/aside.ts";
 
 for (const scenario of [
   "correction",
@@ -99,12 +100,12 @@ for (const scenario of [
         recent: [],
         deep: [],
         senderInChatLines: [],
-        recentLines: [],
+        recentLines: ["  OURS-recall"],
         deepLines: [],
         timeScoped: [],
         timeScopedLines: [],
         timeScopeLabel: null,
-        skillSuggestions: [],
+        skillSuggestions: ["OURS-skill"],
         embedMs: 0,
         searchMs: 0,
         onShown() {
@@ -129,6 +130,11 @@ for (const scenario of [
     const calls: string[] = [];
     const run: NonNullable<TurnOpts["run"]> = async (input) => {
       calls.push(input.envelope);
+      // However a turn is put together, a compaction keeps the header and the
+      // words of it and nothing the harness added (util/aside.ts).
+      const kept = outsideAsides(input.envelope);
+      expect(kept).toMatch(/^\[(iMessage|SMS) ·/);
+      expect(kept).not.toMatch(/system-reminder|\[SYSTEM —|NOT been sent|Recent thread|OURS/);
       if (calls.length === 1) {
         if (scenario === "fresh revision") input.onNote?.("The hall is booked.");
         if (scenario === "tool revision") {
@@ -161,7 +167,7 @@ for (const scenario of [
           return { ok: true, backend: "codex", reply: "Thursday it is", claudeSessionId: "thread" };
         }
         if (scenario === "fresh revision") {
-          expect(codexEnvelopeForAttempt(input, "resumed")).toBe(input.envelope);
+          expect(codexEnvelopeForAttempt(input, "resumed")).toBe(asideShown(input.envelope));
           expect(input.envelope).toContain("Already sent by you: The hall is booked.");
           const fresh = codexEnvelopeForAttempt(input, null);
           expect(fresh).toContain("Use Wednesday");

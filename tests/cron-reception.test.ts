@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CronStore } from "../src/cron/store.ts";
 import { ChatDb } from "../src/imessage/db.ts";
+import { wakeEnvelope } from "../src/scheduler/fire.ts";
 import {
   ASK_AFTER_IGNORED,
   type FireReception,
@@ -99,7 +100,10 @@ describe("a recurring job sees how its last sends landed", () => {
     expect(src).toContain(
       'const recurring = job.schedule.kind !== "once" && kind === "scheduled";',
     );
-    expect(src).toContain('...(reception ? ["", reception] : []),');
+    const job = { sessionKey: "imessage:dm:+15550100021", systemEvent: "Daily brief" } as never;
+    expect(wakeEnvelope(job, "[Scheduled event]", "Last 3 sends: no reply", null)).toContain(
+      "Last 3 sends: no reply",
+    );
     expect(src).toContain("crons.recordFireWindow(job.id, job.sessionKey, started, Date.now());");
   });
 });

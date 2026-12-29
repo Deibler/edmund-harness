@@ -1,5 +1,3 @@
-import { humanCount, humanMs, log, shortSession } from "../util/log.ts";
-
 /**
  * Auto-compaction trigger.
  *
@@ -121,6 +119,8 @@ export type CompactionEvent = {
   preTokens?: number;
   postTokens?: number;
   durationMs?: number;
+  /** The conversation it happened in, by the CLI's id. */
+  sessionId?: string;
   atMs: number;
 };
 
@@ -137,7 +137,12 @@ export type CompactionEvent = {
  */
 export function compactionFromEvent(evt: unknown, atMs = Date.now()): CompactionEvent | null {
   if (typeof evt !== "object" || evt === null) return null;
-  const e = evt as { type?: unknown; subtype?: unknown; compact_metadata?: unknown };
+  const e = evt as {
+    type?: unknown;
+    subtype?: unknown;
+    session_id?: unknown;
+    compact_metadata?: unknown;
+  };
   if (e.type !== "system" || e.subtype !== "compact_boundary") return null;
   const meta = (e.compact_metadata ?? {}) as {
     trigger?: unknown;
@@ -151,18 +156,9 @@ export function compactionFromEvent(evt: unknown, atMs = Date.now()): Compaction
     preTokens: num(meta.pre_tokens),
     postTokens: num(meta.post_tokens),
     durationMs: num(meta.duration_ms),
+    ...(typeof e.session_id === "string" ? { sessionId: e.session_id } : {}),
     atMs,
   };
-}
-
-/** The one line a finished compaction leaves in the log, whoever started it. */
-export function logCompaction(sessionKey: string, c: CompactionEvent): void {
-  log.info("compaction", "done", {
-    session: shortSession(sessionKey),
-    by: c.trigger === "manual" ? "harness, between turns" : "cli, in the middle of a turn",
-    before: c.preTokens !== undefined ? humanCount(c.preTokens) : undefined,
-    took: c.durationMs !== undefined ? humanMs(c.durationMs) : undefined,
-  });
 }
 
 /**

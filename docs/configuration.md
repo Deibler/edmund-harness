@@ -90,6 +90,44 @@ surfaces (mirror, sub-agents) are always the operator tier.
 Repeatable. `name` (optional) and `handles` (at least one). Merges a person's
 phone and email into a single session.
 
+### `[audiences]`
+
+Lists of people, named once, for settings that say who something is for:
+`household = ["+15557654321", "friend@icloud.com"]`. A name is lower case. An
+entry is one of these:
+
+| Entry | Who |
+|---|---|
+| `"+15557654321"`, `"friend@icloud.com"` | That person, by any handle listed for them under `[[contacts]]`. A number needs its country code. A person's name is refused: two people can share one |
+| a group chat GUID | That group, whoever is in it |
+| `"operator"` | The `[security]` operator handles |
+| `"everyone"` | Every conversation except a guest's |
+| `"mirror"` | The smart mirror |
+
+### `[[prompt_sections]]`
+
+Repeatable. Parts of the system prompt that are for some people only. To add
+one, write the file and add the block; there is no code to change.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `title` | required | The section's heading in the prompt. Unique |
+| `file` | required | A `.md` file directly in `persona/` |
+| `audience` | `[]` | Who gets it: names from `[audiences]`, or the entries above written out. Empty is nobody |
+| `reference` | none | A longer file in `persona/` that stays out of the prompt. The section says it exists, and the same audience can have the assistant open it with `read_section_details` |
+
+With none written, there is one: `HOME.md`, titled Home, for the operator.
+Writing any replaces that one.
+
+A group chat gets a section when everyone in the group is in the audience, and
+loses it when someone who is not joins. Guests never get one. An audience
+nobody defined stops the config from loading. Editing a section's file takes
+effect as persona edits do; changing who it is for takes a restart.
+
+This decides what the prompt says. It does not lock the file: under
+`model_host_access = "full"` a conversation with the shell can read anything on
+the Mac. See [security.md](security.md).
+
 ### `[guest_access]` and `[[guest_campaigns]]`
 
 Off by default. See [recovery.md](recovery.md) for what a guest can do.

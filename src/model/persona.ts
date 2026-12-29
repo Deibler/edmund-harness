@@ -56,16 +56,16 @@ export function loadPersona(senderLabel: string | null, rawHandle: string | null
 export function codexPersonaChanged(
   id: string | null | undefined,
   hash: string | null | undefined,
-  current?: string,
+  current: string,
 ): boolean {
-  return id != null && hash != null && hash !== (current ?? personaFingerprint());
+  return id != null && hash != null && hash !== current;
 }
 
 /**
  * Compute a SHA-256 fingerprint of the *shared* persona surface — the
  * files every session reads (IDENTITY, SOUL, VENUE_DM, VENUE_GROUP).
- * Used by runClaude to detect persona edits between turns and force a
- * cold spawn when the operator (or the model itself) has tuned the prompt.
+ * A conversation is held to `promptFingerprint` (prompt-sections.ts), which
+ * adds the sections kept to its audience.
  *
  * Deliberately EXCLUDES per-sender files (`persona/people/<handle>.md`,
  * `persona/groups/<slug>.md`). Those change every turn the background
@@ -85,7 +85,6 @@ export function personaFingerprint(): string {
     "VENUE_DM.md",
     "VENUE_GROUP.md",
     "VENUE_MIRROR.md",
-    "HOME.md",
   ]) {
     parts.push(`${name}:${readOptional(join(PERSONA_DIR, name)) ?? ""}`);
   }

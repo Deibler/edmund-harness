@@ -12,6 +12,7 @@ import {
 } from "../sessions/key.ts";
 import { LearnedNames } from "../sessions/learned-names.ts";
 import { groupFilePath, loadPersona, readOptional } from "./persona.ts";
+import { type SectionDeps, promptSectionsFor, renderPromptSection } from "./prompt-sections.ts";
 import { type SubjectForTurn, snapshotPathFor, subjectForTurn } from "./subject-freeze.ts";
 import { GROUP_READ_HINT, PERSON_READ_HINT, buildSystemPrompt } from "./system-prompt.ts";
 
@@ -74,7 +75,11 @@ function conversationLabel(
 }
 
 /** Build the provider-neutral prompt shared by Claude Code and Codex. */
-export function buildRunSystemPrompt(input: PromptInput, config: Config): string {
+export function buildRunSystemPrompt(
+  input: PromptInput,
+  config: Config,
+  deps: Omit<SectionDeps, "guest"> = {},
+): string {
   const isGroup = isGroupSession(input.sessionKey);
   const isGuest = input.guest != null && input.guest.loadout !== "allowlisted";
   const handle = profileHandle(input);
@@ -101,6 +106,10 @@ export function buildRunSystemPrompt(input: PromptInput, config: Config): string
           { sessionKey: input.sessionKey, handle: handle ?? input.senderHandle },
           config,
         ),
+    audienceSections: promptSectionsFor(input.sessionKey, config, {
+      ...deps,
+      guest: input.guest != null,
+    }).map(renderPromptSection),
     radarOmegaEnabled: intSettings.radaromega(config).enabled,
     // A guest on the reduced loadout has no skill tools, so it is told of no
     // skills, whatever the caller built. Decided here, where it is used.

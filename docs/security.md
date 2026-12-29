@@ -53,6 +53,11 @@ where every allowlisted contact was the operator.
   the deliverer, so a cron job or a proactive turn cannot text an opted out
   number no matter what the model decides. Skill consent withholds the skill
   body rather than asking the model to please ask first.
+- **Private prompt text goes to a named audience.** A section of the system
+  prompt can be kept to a list of people (`[[prompt_sections]]`). A group gets
+  it only when everyone in the group is on the list. This keeps it out of what
+  the assistant is told, not off the disk: a conversation with full host access
+  can still read `persona/`.
 - **Money has limits in code.** Generation goes through a per person wallet
   that refuses when the balance cannot cover it.
 - **Sends are verified against the store.** A send that lands in the wrong

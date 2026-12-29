@@ -57,6 +57,9 @@ as text (the source checks), so it is for iterating, not for a push.
 `bun run ci` runs everything CI runs, on the committed tree in a throwaway
 worktree with the example config, in about 30 s: run it before a push.
 In the checkout itself the tests read the live `config.toml`.
+`tests/prompt-budget.test.ts` measures the real persona, so it says something
+only there: in CI and in a worktree its whole-prompt half is skipped, and on
+2026-12-29 it had been failing here since a merge that passed everywhere else.
 
 CI runs the tests as two shards on Macs, each with a worker per core,
 balanced by the last run's file times, and the static checks, the front ends
@@ -362,7 +365,10 @@ What a restart does now, in order:
   all fail here, and then nothing is restarted. **Whatever `main()` does above
   that return must not write anything**; a test holds the order.
 - **It waits for quiet**: no turn in any conversation and no call, for 15 s,
-  checked again after the preflight. The request is a file
+  checked again after the preflight. What counts as a turn is whoever holds a
+  conversation's lock (`daemonBusy`, `src/boot/busy.ts`), scheduled jobs
+  included: until 2026-12-29 only a turn a message had started counted, and two
+  restarts cut jobs off mid-work. The request is a file
   (`data/state/restart.json`) and outlives the restart.
 - **Something outside the daemon watches it come back.**
   `scripts/restart-supervisor.ts` runs detached, kickstarts the job and waits
@@ -1149,10 +1155,29 @@ sound and 26 of them were in the wrong folder.
 conversation.** A token in SOUL costs roughly fifty times a token in one person
 file. That asymmetry is the single most important budgeting fact in the repo.
 
+**Text for some people goes in `[[prompt_sections]]`, never behind an `if` in
+the prompt builder** (since 2026-12-29). A section is a file in `persona/`, an
+audience, and optionally a longer file the same audience can open. The home
+notes were in every conversation but a guest's, 11 KB with the rent and the
+landlord, and 78 of the 83 group chats held somebody from outside the
+house. `promptSectionsFor` (`src/model/prompt-sections.ts`) is the
+one place that decides, and the prompt, the fingerprint and
+`read_section_details` all ask it. Three things that are easy to get wrong:
+
+- **It is asked whose conversation it is, not who sent the message.** A
+  scheduled turn has no sender, and a group's prompt has to be the same for
+  everyone in it.
+- **A group is in when everyone in it is.** Its members come from chat.db: over
+  83 groups nobody who had written was missing from the list, and all 8 people
+  added later were on it (2026-12-29).
+- **It is not a lock.** With full host access any conversation's shell can read
+  `persona/`. It decides what the model is told, not what it could go and find.
+
 **Memory layers (as of 2026-12-14):**
 | layer | scope | in prompt? | written by |
 |---|---|---|---|
 | SOUL.md | global | every turn | `remember_about_self` |
+| audience sections | the people listed | those conversations' turns | the operator |
 | person file | one chat | that chat's turns | maintainer (auto) |
 | operating principles | one chat | that chat's turns | consolidator (auto) |
 | settled entries | one chat | that chat's turns, own allowance | `settle`, maintainer (auto) |
@@ -1223,6 +1248,60 @@ easy to get wrong:
 - **One `[compaction]` line when a conversation goes over, one when it is done.**
   There were up to 253 lines a day about waits that were canceled. The rest is
   at debug.
+
+**A compaction puts old turns back word for word, and to it every turn is the
+person's.** Found 2026-12-29, when a conversation came out of a compaction at
+158,000 tokens and had not shrunk. Besides the summary, the CLI (2.1.358; not in
+2.1.330, and in no changelog) carries over "the user's earlier messages", the
+first and the newest, up to about 130,000 characters. The harness writes a turn's
+history, recall, notes and scheduled events into that same message, so over 20
+conversations 7.5% of what was carried was anybody's own words. So what the
+harness adds goes in an aside (`src/util/aside.ts`), which reaches the model on
+the turn and is left out afterwards. Seven things that are easy to get wrong:
+
+- **An aside counts only at the start or the end of a turn.** Between a header
+  and the words it is kept whole, with its tag made inert. That was the first
+  layout tried; every unit test passed and a real compaction kept all of it.
+  `outsideAsides` follows the CLI's rule now. Check a change of layout against
+  the CLI, not against the test.
+- **Never send an aside alone.** Mid-turn, the CLI passes one on with the
+  system's authority. A line saying what it is stands outside (`labelled`).
+- **Other people's words stay outside**: a guest's, a relayed message, a quoted
+  reply, a linked page. An aside reads as the harness speaking. And nobody else
+  can write the tag: `withoutReminderTags` where their text comes in.
+- **Every place that starts a turn does it.** Proactive, recovery and relay turns
+  were missed on the first pass. `tests/aside.test.ts` lists the places that call
+  `runModel` and fails for a new one.
+- **Codex and the work record do not know the mark.** They are given the text
+  without it (`asideShown`).
+- **The CLI can change this in any update.** `[compaction] done` says
+  `kept_messages` and `kept_chars`, and is a warning when text of ours is in it.
+- **Skills opened through the CLI's `Skill` tool come back at every compaction**
+  for the life of the conversation, up to 25,000 tokens. The tool is gone, but a
+  conversation that used it still carries them in its transcript.
+
+Nothing measurable was lost: on 90 questions about three real conversations, 81
+right with the old turns carried over, 79 with the asides left out and 78 with
+none carried at all. The CLI's switch that turns the whole thing off
+(`DISABLE_TELEMETRY`) also changes its own system prompt, safety rules included.
+Do not use it.
+
+**The CLI sends more than the prompt.** Of the 58,000 tokens the operator's
+conversation started with on 2026-12-29, 32,000 were ours. The CLI's list of plugin
+and bundled skills was 6,900, and built-in tools a chat has no use for were 5,400,
+in every conversation and every sub-agent. A bare request went from 21,138 tokens to
+8,190 by naming those tools in `disallowedBuiltinTools`, which takes the definitions
+out of the request (CLI 2.1.358). Three things that are easy to get wrong:
+
+- **The `Skill` tool brings its list with it.** Put it back and the 6,900 come
+  back, and so does a copy of each skill opened through it after every compaction.
+  A plugin's skills are in our own index instead (`src/skills/plugins.ts`), one line
+  for the skill it is entered through, and open with `read_skill`.
+- **A new CLI can add a tool.** The transcript's `api-request-shape` line has what a
+  request really held; the prompt's own size test cannot see it.
+- **Our skill index stays.** It is about 1,500 tokens. On 45 real messages whose
+  skill was known, the right one was opened 24 times with it, 20 with the names
+  alone and 18 with no list and only the matcher (`[skill_suggest]`) naming one.
 
 Therefore: never "just raise the compaction threshold." The lever is shrinking
 fixed overhead, not carrying more context. Compaction at a fraction of the

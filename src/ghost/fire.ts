@@ -18,6 +18,7 @@ import { type SessionKey, chatIdFromKey, isGroupSession } from "../sessions/key.
 import type { StateStore } from "../sessions/store.ts";
 import { skillIndexFor } from "../skills/index-text.ts";
 import { recordSpend, resumedRunSpend } from "../spend/ledger.ts";
+import { aside } from "../util/aside.ts";
 import { humanMs, log, snippet } from "../util/log.ts";
 import {
   type GateResult,
@@ -307,7 +308,7 @@ async function fireImpl(
     recentThread: wakeThreadBlock(sessionKey, session.chatGuid, config, state, recentThread),
     ...(payload.forced ? { forced: { nudge: payload.nudge, ownerName: config.owner?.name } } : {}),
   });
-  const envelope = freshFires ? `${freshFires}\n\n${proactive}` : proactive;
+  const envelope = [aside(freshFires), proactive].filter(Boolean).join("\n\n");
 
   const started = Date.now();
   log.info("brown-nose-fire", "firing", {
