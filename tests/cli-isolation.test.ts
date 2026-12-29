@@ -120,8 +120,11 @@ describe("every Claude spawn site is isolated", () => {
     );
     const agent = read("scripts/agent-runner.ts");
     expect(agent).toMatch(
-      /\.\.\.isolatedSettingsArgs\(\s*workerSettings\(dataDir, `agent:\$\{id\}`/,
+      /const ownSettings = isolatedSettingsArgs\(\s*workerSettings\(dataDir, `agent:\$\{id\}`/,
     );
+    // Both ways a helper on this CLI is started: a copy of the conversation, and not.
+    const args = agent.slice(agent.indexOf("const args = engineRun"), agent.indexOf("const env"));
+    expect(args.match(/\.\.\.ownSettings/g)).toHaveLength(2);
     expect(read("src/claude/one-shot.ts")).toContain('spawn("claude", oneShotArgv(opts.args)');
   });
 

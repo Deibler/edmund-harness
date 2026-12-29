@@ -1,6 +1,7 @@
-import { namesOf, postLine } from "./channel-text.ts";
+import { postLine } from "./channel-text.ts";
 import { JobStore } from "./job-store.ts";
 import type { Post } from "./job-types.ts";
+import { namesOf } from "./names.ts";
 import type { AgentStore } from "./store.ts";
 
 /**

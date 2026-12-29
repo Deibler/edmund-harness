@@ -63,7 +63,7 @@ function refusal(jobs: JobStore, job: Job, helper: Agent, input: HelperPost): st
   return `the last ${since} posts brought nothing new, so the talk is stopped. Post a finding if you have one, or finish with what you have: finish_work.`;
 }
 
-const NEW = ["finding", "decision", "message", "done"] as const;
+const NEW = ["finding", "decision", "message", "redirect", "done"] as const;
 
 function lastNew(jobs: JobStore, jobId: string): number {
   return jobs.posts(jobId, { kinds: [...NEW], limit: 1 }).at(-1)?.seq ?? 0;
@@ -108,7 +108,7 @@ export function claimPart(
 }
 
 /** When anything was last heard from a helper. */
-const lastHeard = (a: Agent): number => a.heartbeatAt ?? a.resumedAt ?? a.spawnedAt;
+export const lastHeard = (a: Agent): number => a.heartbeatAt ?? a.resumedAt ?? a.spawnedAt;
 
 /** A helper of the job by its name or id, however the name is capitalised. */
 export function helperNamed(jobs: JobStore, jobId: string, who: string): Agent | null {

@@ -19,12 +19,15 @@
  * Its argv and everything it is told are appended to FAKE_RECORD_FILE. Like
  * the CLI, it names its conversation first (FAKE_SESSION_ID), repeats each
  * message back as it takes it, and leaves when its input ends.
- * FAKE_SAY_AFTER_MS holds its first words back that long.
+ * FAKE_SAY_AFTER_MS holds its first words back that long. With FAKE_POST_LATE
+ * Edmund writes to it as it leaves, and its input is closed before it can hear.
  *
  * It calls the helper's real tools, as the tool server it would be given
  * does: nothing here writes to the store by itself.
  */
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { JobStore } from "../../src/agents/job-store.ts";
+import { AgentStore } from "../../src/agents/store.ts";
 import { helperTools } from "../../src/mcp/tools/helper.ts";
 
 const mode = process.env.FAKE_AGENT_MODE ?? "finish";
@@ -49,6 +52,20 @@ async function call(name: string, args: object): Promise<void> {
   record({ called: name, isError: res.isError === true, text });
 }
 const handIn = (result: string) => call("finish_work", { result, files: [], unchecked: "Nothing" });
+
+function postLate(): void {
+  const agents = new AgentStore(process.env.EDMUND_DATA_DIR ?? "");
+  const me = agents.get((process.env.EDMUND_SESSION_KEY ?? "").slice("agent:".length))!;
+  process.on("exit", () =>
+    new JobStore(agents).post({
+      jobId: me.teamId ?? "",
+      author: "edmund",
+      kind: "message",
+      body: { text: "And Sunday?" },
+      to: me.id,
+    }),
+  );
+}
 
 let interrupted = false;
 let turns = 0;
@@ -107,6 +124,7 @@ async function turn(told: string): Promise<void> {
   }
   take();
   await handIn("final: a, b, c");
+  if (process.env.FAKE_POST_LATE) postLate();
   say("final: a, b, c");
   endTurn("final: a, b, c");
 }
@@ -116,7 +134,7 @@ const waiting: Array<{ uuid: string; text: string }> = [];
 function take(): string | null {
   const next = waiting.shift();
   if (!next) return null;
-  record({ argv, told: next.text });
+  record({ argv, cwd: process.cwd(), told: next.text });
   out({ type: "user", uuid: next.uuid, isReplay: true, message: { role: "user" } });
   return next.text;
 }

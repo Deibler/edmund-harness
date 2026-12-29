@@ -1,7 +1,18 @@
 import { randomBytes } from "node:crypto";
 import { inThreads, threadsOf } from "../sessions/key.ts";
 import { type RawPost, insertPost, rowToPost } from "./job-schema.ts";
-import type { Claim, Job, NewPost, Post, PostKind, Stopper } from "./job-types.ts";
+import type {
+  Claim,
+  Job,
+  NewPost,
+  NewTrigger,
+  Post,
+  PostKind,
+  Stopper,
+  Trigger,
+  TriggerAction,
+  TriggerEvent,
+} from "./job-types.ts";
 import type { AgentStore } from "./store.ts";
 
 /**
@@ -180,6 +191,91 @@ export class JobStore {
       .get(jobId, key) as { part: string; agent_id: string; at: number } | null;
     return row ? { part: row.part, agentId: row.agent_id, at: row.at } : null;
   }
+
+  addTrigger(jobId: string, t: NewTrigger, after: number): void {
+    this.db
+      .query(
+        `INSERT INTO triggers(job_id, event, who, topic, minutes, action, to_agent, text, every_time, after_seq)
+         VALUES (?,?,?,?,?,?,?,?,?,?)`,
+      )
+      .run(
+        jobId,
+        t.when,
+        t.who,
+        t.topic,
+        t.minutes,
+        t.action,
+        t.to,
+        t.text,
+        t.everyTime ? 1 : 0,
+        after,
+      );
+  }
+
+  /** In the order they were set. */
+  triggers(jobId: string): Trigger[] {
+    const rows = this.db.query("SELECT * FROM triggers WHERE job_id = ? ORDER BY id").all(jobId);
+    if (rows.length === 0) return [];
+    const fires = this.db
+      .query("SELECT trigger_id, at FROM trigger_fires WHERE job_id = ? ORDER BY at")
+      .all(jobId) as Array<{ trigger_id: number; at: number }>;
+    return (rows as RawTrigger[]).map((row) =>
+      rowToTrigger(
+        row,
+        fires.filter((f) => f.trigger_id === row.id).map((f) => f.at),
+      ),
+    );
+  }
+
+  /** Put on record that it went off for this. False when it already had. */
+  recordFire(trigger: Trigger, ref: string, at: number): boolean {
+    const res = this.db
+      .query("INSERT OR IGNORE INTO trigger_fires(job_id, trigger_id, ref, at) VALUES (?,?,?,?)")
+      .run(trigger.jobId, trigger.id, ref, at);
+    return Number(res.changes ?? 0) > 0;
+  }
+
+  /** It will not go off again. */
+  endTrigger(id: number): void {
+    this.db.query("UPDATE triggers SET over=1 WHERE id=?").run(id);
+  }
+
+  endTriggers(jobId: string): void {
+    this.db.query("UPDATE triggers SET over=1 WHERE job_id=?").run(jobId);
+  }
+}
+
+type RawTrigger = {
+  id: number;
+  job_id: string;
+  event: TriggerEvent;
+  who: string | null;
+  topic: string | null;
+  minutes: number | null;
+  action: TriggerAction;
+  to_agent: string | null;
+  text: string | null;
+  every_time: number;
+  after_seq: number;
+  over: number;
+};
+
+function rowToTrigger(row: RawTrigger, fired: number[]): Trigger {
+  return {
+    id: row.id,
+    jobId: row.job_id,
+    when: row.event,
+    who: row.who,
+    topic: row.topic,
+    minutes: row.minutes,
+    action: row.action,
+    to: row.to_agent,
+    text: row.text,
+    everyTime: row.every_time === 1,
+    after: row.after_seq,
+    fired,
+    over: row.over === 1,
+  };
 }
 
 type RawJob = {

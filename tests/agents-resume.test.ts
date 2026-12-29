@@ -204,7 +204,7 @@ describe("a run that is cut off is not a run that failed", () => {
     const r = run(f, a, "wait-file", { FAKE_EXIT_FILE: exitFile });
     await r.started();
     // What `edmund stop` does before it signals: mark first.
-    f.store.markInterrupted(a.id);
+    f.store.markInterrupted(a.id, f.store.get(a.id)!.pid!);
     writeFileSync(exitFile, ""); // the CLI exits 1; the runner gets no signal
     expect(await r.exited).toBe(143);
     expect(f.store.get(a.id)!.status).toBe("running");
@@ -461,8 +461,12 @@ describe("a runner stopped by hand, with the daemon still up", () => {
     const awhile = f.add();
     f.store.claimRunning(justNow.id, 4242);
     f.store.claimRunning(awhile.id, 4243);
-    f.store.markInterrupted(justNow.id, Date.now() - 20_000);
-    f.store.markInterrupted(awhile.id, Date.now() - INTERRUPTED_GRACE_MS - 1_000);
+    f.store.markInterrupted(justNow.id, f.store.get(justNow.id)!.pid!, Date.now() - 20_000);
+    f.store.markInterrupted(
+      awhile.id,
+      f.store.get(awhile.id)!.pid!,
+      Date.now() - INTERRUPTED_GRACE_MS - 1_000,
+    );
     const settled = settleStoppedByHand({
       store: f.store,
       dataDir: f.dataDir,

@@ -63,8 +63,7 @@ export class AgentStore {
     } catch {
       // Column already exists.
     }
-    // Why a run ended early (reaped, canceled), for the partial result and
-    // for check_agent.
+    // Why a run ended early (reaped, canceled), for what is said of it.
     try {
       this.db.exec("ALTER TABLE agents ADD COLUMN stop_reason TEXT");
     } catch {
@@ -89,6 +88,10 @@ export class AgentStore {
       "status_line TEXT",
       // The post it handed its work in with (finish_work). Null until it has.
       "report_seq INTEGER",
+      // Waiting for a trigger to start it (agents/triggers.ts).
+      "held_at INTEGER",
+      // It carries on a copy of the conversation that started it.
+      "copy INTEGER NOT NULL DEFAULT 0",
     ]) {
       try {
         this.db.exec(`ALTER TABLE agents ADD COLUMN ${column}`);
@@ -126,7 +129,9 @@ export class AgentStore {
       resumedAt: null,
       interruptedAt: null,
       engine: input.engine ?? MODEL_ENGINE,
-      queuedAt: input.waiting ? Date.now() : null,
+      queuedAt: input.waiting || input.held ? Date.now() : null,
+      heldAt: input.held ? Date.now() : null,
+      copy: input.copyOf !== undefined,
       name: input.name ?? null,
       statusLine: null,
       reportSeq: null,
@@ -135,8 +140,8 @@ export class AgentStore {
       .query(
         `INSERT INTO agents(id, parent_session_key, task, status, pid, spawned_at, finished_at,
          sandbox_path, result_path, log_path, exit_code, team_id, role, delivered_at, engine,
-         cli_session_id, title, queued_at, name)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+         cli_session_id, title, queued_at, name, held_at, copy)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       )
       .run(
         agent.id,
@@ -158,6 +163,8 @@ export class AgentStore {
         agent.title,
         agent.queuedAt,
         agent.name,
+        agent.heldAt,
+        agent.copy ? 1 : 0,
       );
     return agent;
   }
@@ -233,10 +240,13 @@ export class AgentStore {
     return row.n;
   }
 
-  /** Agents waiting for a place to run. */
+  /** Agents waiting for a place to run, less those a trigger has yet to start. */
   countWaiting(): number {
     const row = this.db
-      .query("SELECT COUNT(*) AS n FROM agents WHERE status='pending' AND queued_at IS NOT NULL")
+      .query(
+        `SELECT COUNT(*) AS n FROM agents
+         WHERE status='pending' AND queued_at IS NOT NULL AND held_at IS NULL`,
+      )
       .get() as { n: number };
     return row.n;
   }
@@ -246,11 +256,44 @@ export class AgentStore {
   leaveLine(id: string, atMs = Date.now()): Agent | null {
     const res = this.db
       .query(
-        `UPDATE agents SET queued_at=NULL, spawned_at=?
-         WHERE id=? AND status='pending' AND queued_at IS NOT NULL`,
+        `UPDATE agents SET queued_at=NULL,
+           spawned_at=CASE WHEN resumed_at IS NULL THEN ?1 ELSE spawned_at END,
+           resumed_at=CASE WHEN resumed_at IS NULL THEN NULL ELSE ?1 END
+         WHERE id=?2 AND status='pending' AND queued_at IS NOT NULL AND held_at IS NULL`,
       )
       .run(atMs, id);
     return Number(res.changes ?? 0) > 0 ? this.get(id) : null;
+  }
+
+  /** What a trigger was holding may start: it is in line from now. */
+  release(id: string, atMs = Date.now()): boolean {
+    const res = this.db
+      .query(
+        "UPDATE agents SET held_at=NULL, queued_at=? WHERE id=? AND status='pending' AND held_at IS NOT NULL",
+      )
+      .run(atMs, id);
+    return Number(res.changes ?? 0) > 0;
+  }
+
+  /**
+   * One that ended has more to do: it is in line again, to carry its own
+   * conversation on. False when it had not ended.
+   */
+  reopen(id: string, atMs = Date.now()): boolean {
+    const res = this.db
+      .query(
+        `UPDATE agents SET status='pending', finished_at=NULL, exit_code=NULL, pid=NULL,
+           heartbeat_at=NULL, interrupted_at=NULL, stop_reason=NULL, report_seq=NULL,
+           resume_count=0, resumed_at=?1, queued_at=?1
+         WHERE id=?2 AND status IN ('done','failed','canceled')`,
+      )
+      .run(atMs, id);
+    return Number(res.changes ?? 0) > 0;
+  }
+
+  /** Another task in place of the one it had. What it had handed in was for that one. */
+  setTask(id: string, task: string): void {
+    this.db.query("UPDATE agents SET task=?, report_seq=NULL WHERE id=?").run(task, id);
   }
 
   /** The CLI named its conversation: what a resume of this run asks for. */
@@ -261,12 +304,13 @@ export class AgentStore {
   /**
    * The runner was stopped by a signal and nobody had settled its row: the
    * run was cut off, not ended. The row stays active for the next daemon to
-   * resume. False when it had settled meanwhile.
+   * resume. False when it had settled meanwhile, or is another runner's by
+   * now: one that was stopped and then given more to do.
    */
-  markInterrupted(id: string, atMs = Date.now()): boolean {
+  markInterrupted(id: string, pid: number, atMs = Date.now()): boolean {
     const res = this.db
-      .query("UPDATE agents SET interrupted_at=? WHERE id=? AND status IN ('pending','running')")
-      .run(atMs, id);
+      .query("UPDATE agents SET interrupted_at=? WHERE id=? AND pid=? AND status='running'")
+      .run(atMs, id, pid);
     return Number(res.changes ?? 0) > 0;
   }
 
@@ -380,7 +424,7 @@ export class AgentStore {
     const theirs = `FROM agents WHERE ${inThreads("parent_session_key")}`;
     return this.immediate(() => {
       const jobs = `(SELECT id FROM jobs WHERE ${inThreads("session_key")})`;
-      for (const table of ["posts", "post_reads", "claims"]) {
+      for (const table of ["posts", "post_reads", "claims", "triggers", "trigger_fires"]) {
         this.db.query(`DELETE FROM ${table} WHERE job_id IN ${jobs}`).run(...mine);
       }
       this.db.query(`DELETE FROM jobs WHERE ${inThreads("session_key")}`).run(...mine);
@@ -422,11 +466,7 @@ export class AgentStore {
 
   /** Everyone on a job, in the order they were started. */
   listTeam(teamId: string): Agent[] {
-    const rows = this.db
-      .query(
-        "SELECT * FROM agents WHERE team_id = ? ORDER BY COALESCE(queued_at, spawned_at), rowid",
-      )
-      .all(teamId);
+    const rows = this.db.query("SELECT * FROM agents WHERE team_id = ? ORDER BY rowid").all(teamId);
     return (rows as RawRow[]).map(rowToAgent);
   }
 }
@@ -458,6 +498,8 @@ type RawRow = {
   name: string | null;
   status_line: string | null;
   report_seq: number | null;
+  held_at: number | null;
+  copy: number | null;
 };
 
 function rowToAgent(row: RawRow): Agent {
@@ -488,6 +530,8 @@ function rowToAgent(row: RawRow): Agent {
     name: row.name ?? null,
     statusLine: row.status_line ?? null,
     reportSeq: row.report_seq ?? null,
+    heldAt: row.held_at ?? null,
+    copy: row.copy === 1,
   };
 }
 

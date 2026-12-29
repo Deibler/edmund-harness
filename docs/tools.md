@@ -173,8 +173,9 @@ Edmund's side of a job. See [helpers.md](helpers.md).
 
 | Tool | What it does |
 |---|---|
-| `start_job` | Give work to one or more helpers, or add helpers to a job |
-| `post_to_job` | Answer, correct or tell helpers something, or record a decision |
+| `start_job` | Give work to one or more helpers, or add helpers to a job. One can be a copy of the conversation, or wait for something to happen; triggers say what else happens by itself |
+| `post_to_job` | Answer or tell helpers something, or record a decision. One that had finished takes its work up again |
+| `redirect_helper` | Another task in place of the one a helper has, at once |
 | `mark_wrong` | Strike out something posted that turned out wrong |
 | `read_job` | One job's channel and results, or everything running |
 | `stop_job` | Stop a job, or one helper on it |

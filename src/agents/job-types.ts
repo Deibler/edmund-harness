@@ -41,6 +41,10 @@ export type PostBody = {
   message: { text: string };
   /** Edmund's own, or the person's passed on by him. Helpers cannot make one. */
   decision: { text: string; from: "edmund" | "person" };
+  /** Edmund gave a helper another task in place of the one it had. */
+  redirect: { task: string; was: string; why: string };
+  /** The harness: something a trigger waited for happened, and what it did. */
+  trigger: { because: string; action: TriggerAction; helper: string | null; note: string | null };
   /** A post turned out wrong. It stays, marked. */
   wrong: { post: number; why: string };
   /** The harness: a helper stopped without handing its work in. */
@@ -78,5 +82,43 @@ export type NewPost<K extends PostKind = PostKind> = {
     replyTo?: number | null;
   };
 }[K];
+
+/**
+ * What Edmund set to happen by itself. It goes off on what is on record: a
+ * post, a helper's row, the clock. Never on anybody's words.
+ */
+export type TriggerEvent =
+  | "finishes"
+  | "fails"
+  | "asks"
+  | "is_blocked"
+  | "goes_quiet"
+  | "posts_finding"
+  | "near_time_limit"
+  | "all_done";
+export type TriggerAction = "wake" | "message" | "start";
+export type NewTrigger = {
+  when: TriggerEvent;
+  /** The helper it is about, by id; null for any of them. */
+  who: string | null;
+  topic: string | null;
+  minutes: number | null;
+  action: TriggerAction;
+  /** Who is told or started, by id. For a message, null is everyone. */
+  to: string | null;
+  /** The message, or Edmund's note to himself. */
+  text: string | null;
+  everyTime: boolean;
+};
+export type Trigger = NewTrigger & {
+  id: number;
+  jobId: string;
+  /** Only what is posted after this counts. */
+  after: number;
+  /** When it went off, oldest first. */
+  fired: number[];
+  /** It will not go off again. */
+  over: boolean;
+};
 
 export type Claim = { part: string; agentId: string; at: number };

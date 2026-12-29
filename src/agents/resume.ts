@@ -211,8 +211,9 @@ export async function pauseAgents(
   const alive = opts.alive ?? runnerAlive;
   const running = store.listActive().filter((a) => alive(a.pid));
   for (const agent of running) {
-    store.markInterrupted(agent.id);
-    if (agent.pid) killAgentProcess(agent.pid);
+    if (!agent.pid) continue;
+    store.markInterrupted(agent.id, agent.pid);
+    killAgentProcess(agent.pid);
   }
   const groups = running.map((a) => a.pid).filter((pid): pid is number => !!pid);
   const deadline = Date.now() + (opts.graceMs ?? 5_000);

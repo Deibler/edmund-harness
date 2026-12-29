@@ -1,9 +1,10 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { z } from "zod";
-import { namesOf, postLine, whoIsWho } from "../../agents/channel-text.ts";
+import { postLine, whoIsWho } from "../../agents/channel-text.ts";
 import { type HelperPost, claimPart, helperNamed, postAsHelper } from "../../agents/channel.ts";
 import { JobStore } from "../../agents/job-store.ts";
+import { namesOf } from "../../agents/names.ts";
 import { AgentStore } from "../../agents/store.ts";
 import type { Agent } from "../../agents/types.ts";
 import type { ToolContext } from "../context.ts";

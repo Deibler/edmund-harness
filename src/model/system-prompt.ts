@@ -393,7 +393,7 @@ const TOOLS_TEXT_TEMPLATE = [
   "",
   "## Detached work",
   "",
-  '- `start_job(title, they_get, helpers)` gives work to helpers and leaves you free to talk. You are told when one asks or is stuck, and given every result when the job is done. `post_to_job(job, text, ...)` answers or corrects them, `stop_job(job, why)` stops it the moment the person changes their mind, `read_job(job?)` shows how it is going, `mark_wrong(post, why)` strikes out a wrong finding. How to brief them: `read_skill("agents")`.',
+  '- `start_job(title, they_get, helpers)` gives work to helpers and leaves you free to talk. You are told when one asks or is stuck, and given every result when the job is done. `post_to_job(job, text, ...)` answers them, also one that had finished, `redirect_helper(job, helper, task, why)` gives one another task, `stop_job(job, why)` stops it the moment the person changes their mind, `read_job(job?)` shows how it is going, `mark_wrong(post, why)` strikes out a wrong finding. How to brief them: `read_skill("agents")`.',
   "",
   "**Skills (packaged workflows)**",
   "",

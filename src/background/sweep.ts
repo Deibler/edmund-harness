@@ -9,6 +9,7 @@ import { reapStuckAgents } from "../agents/reaper.ts";
 import { settleStoppedByHand } from "../agents/resume.ts";
 import { type LaunchEnvFor, launchFromLine } from "../agents/spawn.ts";
 import type { AgentStore } from "../agents/store.ts";
+import { fireTriggers } from "../agents/triggers.ts";
 import type { Agent } from "../agents/types.ts";
 import type { CronStore } from "../cron/store.ts";
 import { log } from "../util/log.ts";
@@ -51,11 +52,14 @@ export function settleStuckWork(deps: SweepDeps): void {
 }
 
 /**
- * Pass on what helpers have to say (agents/news.ts). Returns the conversations
+ * Pass on what helpers have to say (agents/news.ts), and do what was set to
+ * happen on it (agents/triggers.ts). Returns the conversations
  * woken, whose wake-ups are due at once.
  */
 export function passOnNews(deps: Pick<SweepDeps, "agents" | "crons">): string[] {
   const channel = new JobStore(deps.agents);
+  // First: one that starts on another's end keeps the job going.
+  fireTriggers(channel);
   endFinishedJobs(channel);
   return ringNews(channel, deps.crons);
 }

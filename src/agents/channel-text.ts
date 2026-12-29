@@ -1,21 +1,10 @@
 import type { JobStore } from "./job-store.ts";
-import type { Job, Post } from "./job-types.ts";
+import type { Job, Post, PostBody } from "./job-types.ts";
+import { type Names, namesOf } from "./names.ts";
+import { waitsFor } from "./trigger-text.ts";
 import type { Agent } from "./types.ts";
 
 /** How the channel reads, to a helper and to Edmund. */
-
-export type Names = (author: string) => string;
-
-export function namesOf(jobs: JobStore, jobId: string): Names {
-  const names = new Map([
-    ["edmund", "Edmund"],
-    ["person", "The person"],
-    ["operator", "The operator"],
-    ["harness", "Harness"],
-    ...jobs.agents.listTeam(jobId).map((a): [string, string] => [a.id, a.name ?? a.id]),
-  ]);
-  return (author) => names.get(author) ?? author;
-}
 
 const cut = (text: string, max: number) =>
   text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
@@ -48,6 +37,8 @@ function kindWords(post: Post): string {
       return ", finished";
     case "wrong":
       return ", correction";
+    case "redirect":
+      return ", another task";
     default:
       return "";
   }
@@ -78,6 +69,10 @@ function bodyText(post: Post, name: Names, full: boolean): string {
         `  Not checked: ${unchecked}`,
       ].join("\n");
     }
+    case "redirect":
+      return `${post.body.task}\n  Why: ${post.body.why}\n  This is in place of the task before it.`;
+    case "trigger":
+      return triggerText(post.body, name);
     case "wrong":
       return `#${post.body.post} is wrong and does not count: ${post.body.why}`;
     case "ended":
@@ -89,6 +84,18 @@ function bodyText(post: Post, name: Names, full: boolean): string {
   }
 }
 
+function triggerText(b: PostBody["trigger"], name: Names): string {
+  const who = b.helper ? name(b.helper) : "everyone";
+  switch (b.action) {
+    case "start":
+      return `${b.because}, so ${who} starts`;
+    case "message":
+      return `${b.because}, so ${who} is told the following`;
+    case "wake":
+      return `${b.because}. You asked to be told${b.note ? `: ${b.note}` : ""}`;
+  }
+}
+
 /** Where each helper is, in a line each. */
 export function whoIsWho(jobs: JobStore, job: Job, notThis?: string): string[] {
   return jobs.agents
@@ -96,12 +103,14 @@ export function whoIsWho(jobs: JobStore, job: Job, notThis?: string): string[] {
     .filter((a) => a.id !== notThis)
     .map((a) => {
       const doing = a.status === "running" && a.statusLine ? `, "${a.statusLine}"` : "";
-      return `- ${a.name ?? a.id}${a.role ? ` (${a.role})` : ""}: ${standing(a)}${doing}`;
+      const until = a.heldAt !== null ? waitsFor(jobs, a) : null;
+      return `- ${a.name ?? a.id}${a.role ? ` (${a.role})` : ""}: ${standing(a)}${until ? `, starts when ${until}` : ""}${doing}`;
     });
 }
 
 /** A helper's state in a word or two. */
 export function standing(a: Agent): string {
+  if (a.heldAt !== null && a.status === "pending") return "not started yet";
   if (a.status === "pending") return a.queuedAt ? "waiting for a place to run" : "starting";
   if (a.status === "running") return "working";
   if (a.status === "done") return "done";
@@ -110,16 +119,20 @@ export function standing(a: Agent): string {
 }
 
 const CATCH_UP_CHARS = 6_000;
+/** Worth telling one that comes later: what was found or decided, and what
+ *  Edmund told everyone. */
+const isNote = (p: Post) =>
+  p.kind === "finding" || p.kind === "decision" || (p.kind === "message" && p.author === "edmund");
 
 /**
- * What a helper starting now has missed: what was found and decided, and which
- * parts are taken. The rest it can read for itself.
+ * What a helper starting now has missed: what was found, decided and said to
+ * it, and which parts are taken. The rest it can read for itself.
  */
 export function catchUp(jobs: JobStore, job: Job, helper: Agent): string {
   const name = namesOf(jobs, job.id);
   const notes = jobs
-    .posts(job.id, { kinds: ["finding", "decision"] })
-    .filter((p) => !p.wrong)
+    .posts(job.id, { kinds: ["finding", "decision", "message", "update"] })
+    .filter((p) => !p.wrong && (p.to === helper.id || (p.to === null && isNote(p))))
     .map((p) => postLine(p, name));
   // From the newest back: what gives way is the oldest.
   const kept: string[] = [];
@@ -135,7 +148,7 @@ export function catchUp(jobs: JobStore, job: Job, helper: Agent): string {
   return [
     ...(others.length > 0 ? ["Also on this job:", ...others] : []),
     ...(taken.length > 0 ? ["", "Parts already taken:", ...taken] : []),
-    ...(kept.length > 0 ? ["", "Found and decided so far:", ...kept] : []),
+    ...(kept.length > 0 ? ["", "So far in the channel:", ...kept] : []),
     ...(left > 0 ? [`(${left} earlier ones: read_channel)`] : []),
   ]
     .join("\n")

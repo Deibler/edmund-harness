@@ -340,6 +340,15 @@ function settledSubjectFor(ctx: ToolContext): SettledSubject | null {
   return { kind: "person", handle: id, displayName: ctx.contacts.displayName(id) };
 }
 
+/** That file itself, or null for a session with none. */
+export function settledFileFor(ctx: ToolContext): string | null {
+  const subject = settledSubjectFor(ctx);
+  if (!subject) return null;
+  const path = subjectFilePath(subject);
+  const dir = (ctx as { notesDir?: string }).notesDir;
+  return dir ? join(dir, basename(path)) : path;
+}
+
 function sameHandle(a: string, b: string | null): boolean {
   return b !== null && normalizeHandle(a) === normalizeHandle(b);
 }

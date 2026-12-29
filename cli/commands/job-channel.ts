@@ -5,17 +5,19 @@
  * nobody but him directs a helper. A command run from inside a conversation
  * would be put down as the operator's word, so those are refused.
  */
-import { namesOf, postLine, standing, whoIsWho } from "../../src/agents/channel-text.ts";
+import { postLine, standing, whoIsWho } from "../../src/agents/channel-text.ts";
 import { helperNamed } from "../../src/agents/channel.ts";
 import type { JobStore } from "../../src/agents/job-store.ts";
 import type { Job, PostKind } from "../../src/agents/job-types.ts";
+import { namesOf } from "../../src/agents/names.ts";
 import { cancelAgent, stopJob } from "../../src/agents/spawn.ts";
+import { triggerLines } from "../../src/agents/trigger-text.ts";
 
 export type Said = { ok: boolean; text: string };
 const no = (text: string): Said => ({ ok: false, text });
 
 /** Refuses a command that speaks or acts as the operator inside a session. */
-export function fromInsideSession(env: NodeJS.ProcessEnv = process.env): Said | null {
+function fromInsideSession(env: NodeJS.ProcessEnv = process.env): Said | null {
   const key = env.EDMUND_SESSION_KEY;
   if (!key) return null;
   return no(
@@ -48,7 +50,9 @@ export function readChannel(
     filter.after === undefined
       ? [
           `"${job.title}", ${job.endedAt ? "finished" : "under way"}, for ${job.sessionKey}`,
-          ...(helper ? [`${helper.name}: ${standing(helper)}`] : whoIsWho(jobs, job)),
+          ...(helper
+            ? [`${helper.name}: ${standing(helper)}`]
+            : [...whoIsWho(jobs, job), ...triggerLines(jobs, job.id)]),
           "",
           ...(lines.length > 0 ? [] : ["(nothing posted yet)"]),
         ]

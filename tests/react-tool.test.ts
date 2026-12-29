@@ -234,15 +234,12 @@ describe("an argument the tool does not have", () => {
   });
 
   test("the names seen in the log are read as the argument they meant", () => {
-    expect(normalizeAliases({ agent_id: "agent_1" }, schema)).toEqual({ id: "agent_1" });
+    const file = z.object({ file_path: z.string() });
+    expect(normalizeAliases({ path: "a" }, file)).toEqual({ file_path: "a" });
     // Never over a real argument, and never onto a tool that has no such field.
-    expect(normalizeAliases({ agent_id: "x", id: "y" }, schema)).toEqual({
-      agent_id: "x",
-      id: "y",
-    });
-    expect(normalizeAliases({ agent_id: "x" }, z.object({ name: z.string() }))).toEqual({
-      agent_id: "x",
-    });
+    const both = { path: "x", file_path: "y" };
+    expect(normalizeAliases(both, file)).toEqual(both);
+    expect(normalizeAliases({ path: "x" }, z.object({ name: z.string() }))).toEqual({ path: "x" });
   });
 });
 

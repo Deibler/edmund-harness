@@ -6,6 +6,7 @@ import { settleIdeationBuild } from "../ideation/settle.ts";
 import { directClaudeEnv } from "../model/direct-env.ts";
 import { genId } from "../util/ids.ts";
 import { hasRoom, isWaiting, maxRunningFromEnv } from "./capacity.ts";
+import { writeCopy } from "./copy.ts";
 import { JobStore } from "./job-store.ts";
 import type { Job, Stopper } from "./job-types.ts";
 import type { AgentStore } from "./store.ts";
@@ -64,6 +65,7 @@ export function spawnAgent(
  * Start helpers together. They are counted and put on record in one step: two
  * conversations at once would otherwise see the same free place, and a job
  * could be seen with its first helper finished and its second not there yet.
+ * `alongside` is in the same step: what they are to wait for (triggers.ts).
  */
 export function spawnHelpers(
   store: AgentStore,
@@ -71,10 +73,11 @@ export function spawnHelpers(
   parentSandbox: string,
   inputs: AgentInput[],
   launchEnv: LaunchEnvFor,
+  alongside: () => void = () => {},
 ): Agent[] {
   const jobs = new JobStore(store);
-  const reserved = store.immediate(() =>
-    inputs.map((input) => {
+  const reserved = store.immediate(() => {
+    const rows = inputs.map((input) => {
       const env = launchEnv(input.parentSessionKey, parentSandbox);
       const model = (input.engine ?? MODEL_ENGINE) === MODEL_ENGINE;
       const waiting = model && !hasRoom(store, maxRunningFromEnv(env));
@@ -87,11 +90,14 @@ export function spawnHelpers(
         env,
       );
       return { agent, input, env };
-    }),
-  );
+    });
+    alongside();
+    return rows;
+  });
   for (const { agent, input, env } of reserved) {
     if (isWaiting(agent)) {
-      console.log(`[agents] ${agent.id} waits for a place task="${agent.task.slice(0, 80)}"`);
+      const what = agent.heldAt === null ? "a place" : "a trigger";
+      console.log(`[agents] ${agent.id} waits for ${what} task="${agent.task.slice(0, 80)}"`);
       continue;
     }
     // A continuation carries on the CLI's conversation with the new task as
@@ -154,8 +160,8 @@ function reserveAgent(
   input: AgentInput,
   env: Record<string, string>,
 ): Agent {
-  // The agent model is not what runs an engine's agent.
-  if ((input.engine ?? MODEL_ENGINE) === MODEL_ENGINE) {
+  // The agent model is not what runs an engine's agent, or a copy.
+  if ((input.engine ?? MODEL_ENGINE) === MODEL_ENGINE && !input.copyOf) {
     const model = configuredAgentModel(env);
     const problem = agentModelProblem(model);
     if (problem) {
@@ -168,6 +174,7 @@ function reserveAgent(
   const agentDir = join(parentSandbox, "agents", id);
   mkdirSync(agentDir, { recursive: true });
   if (input.brief) writeFileSync(agentBriefPath(agentDir), input.brief);
+  if (input.copyOf) writeCopy(agentDir, input.copyOf);
   return store.create(input, {
     id,
     sandboxPath: agentDir,
@@ -207,14 +214,17 @@ function launchAgent(
     console.error(`[agents] spawn error for ${agent.id}: ${err.message}`);
     markFailed(store, dataDir, agent.id, `it could not be started: ${err.message}`);
   });
-  // Which start of the run this is. A run whose runner was killed can be
-  // taken back to `pending` by a resume before this process hears of the
-  // death: that row is waiting for a later runner, not for this one.
-  const launchOf = agent.resumeCount;
+  // Whether this start of the run is still the one the row waits for. A run
+  // whose runner was killed can be taken back to `pending` by a resume, or by
+  // more to do (store.reopen), before this process hears of the death.
   child.on("exit", (code, signal) => {
     if (code === null && signal) {
       const current = store.get(agent.id);
-      if (current && current.status === "pending" && current.resumeCount === launchOf) {
+      if (
+        current?.status === "pending" &&
+        current.resumeCount === agent.resumeCount &&
+        current.resumedAt === agent.resumedAt
+      ) {
         console.error(`[agents] child for ${agent.id} died via signal=${signal} before starting`);
         markFailed(store, dataDir, agent.id, `it was killed (${signal}) before it started`);
       }
@@ -236,12 +246,14 @@ export function launchFromLine(
   launchEnv: LaunchEnvFor,
 ): void {
   const env = launchEnv(agent.parentSessionKey, parentSandboxOf(agent.sandboxPath));
-  launchAgent(
-    store,
-    dataDir,
-    agent,
-    agent.cliSessionId ? { ...env, AGENT_CONTINUE_SESSION: agent.cliSessionId } : env,
-  );
+  if (agent.resumedAt !== null) env.AGENT_MORE = "1";
+  if (agent.cliSessionId) {
+    // Its own conversation when it has run before; otherwise the one it was
+    // started to carry on.
+    const as = agent.resumedAt !== null ? "AGENT_RESUME_SESSION" : "AGENT_CONTINUE_SESSION";
+    env[as] = agent.cliSessionId;
+  }
+  launchAgent(store, dataDir, agent, env);
 }
 
 /**
@@ -313,6 +325,7 @@ export function stopJob(store: AgentStore, jobId: string, reason: string, by: St
   const jobs = new JobStore(store);
   const stopped = store.immediate(() => {
     const ended = jobs.end(jobId, by);
+    jobs.endTriggers(jobId);
     const was = store
       .listTeam(jobId)
       .flatMap((a) => store.finishIfActive(a.id, "canceled", null, reason, undefined, by) ?? []);

@@ -51,6 +51,29 @@ export function createJobTables(db: Database): void {
       at INTEGER NOT NULL,
       PRIMARY KEY (job_id, key)
     );
+    CREATE TABLE IF NOT EXISTS triggers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      job_id TEXT NOT NULL,
+      event TEXT NOT NULL,
+      who TEXT,
+      topic TEXT,
+      minutes INTEGER,
+      action TEXT NOT NULL,
+      to_agent TEXT,
+      text TEXT,
+      every_time INTEGER NOT NULL DEFAULT 0,
+      after_seq INTEGER NOT NULL,
+      over INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS triggers_job_idx ON triggers(job_id);
+    -- Each thing a trigger has gone off for, so that it goes off for it once.
+    CREATE TABLE IF NOT EXISTS trigger_fires (
+      job_id TEXT NOT NULL,
+      trigger_id INTEGER NOT NULL,
+      ref TEXT NOT NULL,
+      at INTEGER NOT NULL,
+      PRIMARY KEY (trigger_id, ref)
+    );
   `);
 }
 

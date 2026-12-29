@@ -57,6 +57,11 @@ export type Agent = {
    *  `pending` meanwhile, so everything that asks whether work is still coming
    *  is right about it. */
   queuedAt: number | null;
+  /** Set while it waits for a trigger to start it (agents/triggers.ts). It is
+   *  in line too, and does not move up until this is cleared. */
+  heldAt: number | null;
+  /** A copy of the conversation that started it (agents/copy.ts). */
+  copy: boolean;
   /** What the channel and the person call it. One of a kind in its job. */
   name: string | null;
   /** What it says it is doing, in a line. */
@@ -74,6 +79,10 @@ export type AgentLimits = {
   /** Running this long, output or not. */
   maxRunMs: number;
 };
+
+/** What it takes to carry a Claude conversation on in a second process: its id,
+ *  and the arguments its own process was started with (claude/worker-file.ts). */
+export type ConversationCopy = { session: string; argv: string[]; cwd: string };
 
 export type AgentInput = {
   parentSessionKey: string;
@@ -95,6 +104,10 @@ export type AgentInput = {
   continueSession?: string;
   /** On record, but not started: too many are running. */
   waiting?: boolean;
+  /** On record, but not started until a trigger says so. */
+  held?: boolean;
+  /** Start from a copy of this conversation rather than from nothing. */
+  copyOf?: ConversationCopy;
   /** Nobody is woken for it (Job.quiet). */
   quiet?: boolean;
 };

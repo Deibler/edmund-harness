@@ -14,6 +14,7 @@ import {
 } from "./auto-compact.ts";
 import { logCompaction } from "./kept.ts";
 import { type InjectResult, recordSeenMidTurn } from "./mid-turn.ts";
+import { noteWorker } from "./worker-file.ts";
 
 /**
  * A resident `claude -p --input-format stream-json --output-format stream-json`
@@ -379,7 +380,7 @@ export class Worker {
     });
     this.proc = spawn("claude", args.argv, {
       stdio: ["pipe", "pipe", "pipe"],
-      env: args.env,
+      env: noteWorker(args.argv, args.env, args.cwd),
       cwd: args.cwd,
       detached: true,
     });

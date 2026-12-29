@@ -369,12 +369,10 @@ function assembleByTier(ctx: ToolContext): ToolDef[] {
 //   path, filepath: the 2026-05-17 send_attachment papercut.
 //   target_msg_guid: what the system prompt called react's `target_guid`
 //     until 2026-11-25; 10 of 20 react calls in a month used it.
-//   agent_id: 19 read_agent_result and check_agent calls in the same month.
 const TOOL_ALIASES: Record<string, string> = {
   path: "file_path",
   filepath: "file_path",
   target_msg_guid: "target_guid",
-  agent_id: "id",
 };
 
 /**

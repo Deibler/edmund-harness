@@ -107,6 +107,8 @@ const ERASED: Record<string, (p: Someone, key: string) => Row> = {
   "agents.db posts": (p) => ({ job_id: `job-${p.mark}` }),
   "agents.db post_reads": (p) => ({ job_id: `job-${p.mark}`, agent_id: `ag-${p.mark}` }),
   "agents.db claims": (p) => ({ job_id: `job-${p.mark}` }),
+  "agents.db triggers": (p) => ({ job_id: `job-${p.mark}` }),
+  "agents.db trigger_fires": (p) => ({ job_id: `job-${p.mark}` }),
   "bg_jobs.db bg_jobs": (_p, key) => ({ session_key: key, pid: null, status: "done" }),
   "triggers.db triggers": byKey,
   "refresh.db refresh_scripts": byKey,

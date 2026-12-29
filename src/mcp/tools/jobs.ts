@@ -1,15 +1,11 @@
-import { z } from "zod";
 import { isWaiting } from "../../agents/capacity.ts";
-import {
-  EVIDENCE_CHARS,
-  namesOf,
-  postLine,
-  standing,
-  whoIsWho,
-} from "../../agents/channel-text.ts";
+import { EVIDENCE_CHARS, postLine, standing, whoIsWho } from "../../agents/channel-text.ts";
 import { helperNamed } from "../../agents/channel.ts";
+import { copyOfConversation } from "../../agents/copy.ts";
+import { type Said, canStartAgain, redirectHelper, tellHelper } from "../../agents/direct.ts";
 import { JobStore } from "../../agents/job-store.ts";
 import type { Job } from "../../agents/job-types.ts";
+import { namesOf } from "../../agents/names.ts";
 import { lastWords } from "../../agents/news.ts";
 import {
   type LaunchEnvFor,
@@ -19,10 +15,23 @@ import {
   stopJob,
 } from "../../agents/spawn.ts";
 import { AgentStore } from "../../agents/store.ts";
-import type { Agent } from "../../agents/types.ts";
+import { triggerLines } from "../../agents/trigger-text.ts";
+import type { Agent, ConversationCopy } from "../../agents/types.ts";
 import { listWork } from "../../background/work.ts";
+import { ownWorkerArgs } from "../../claude/worker-file.ts";
 import { isWithin, threadOf } from "../../sessions/key.ts";
 import type { ToolContext } from "../context.ts";
+import { backgroundFor } from "./helper-background.ts";
+import {
+  PostInput,
+  ReadInput,
+  RedirectInput,
+  type StartArgs,
+  StartInput,
+  StopInput,
+  WrongInput,
+} from "./job-inputs.ts";
+import { setTriggers, triggerProblem } from "./job-triggers.ts";
 import type { ToolDef, ToolResult } from "./types.ts";
 
 /**
@@ -33,102 +42,6 @@ import type { ToolDef, ToolResult } from "./types.ts";
 const text = (body: string, isError = false): ToolResult => ({
   content: [{ type: "text" as const, text: body }],
   isError,
-});
-
-const HelperInput = z.object({
-  name: z
-    .string()
-    .trim()
-    .min(2)
-    .max(24)
-    .describe(
-      "Its part in a word or two, as the person would say it: 'Forecast', 'Prices'. They see it.",
-    ),
-  role: z.string().trim().min(3).max(160).describe("What it answers for, in a line."),
-  brief: z
-    .string()
-    .trim()
-    .min(40)
-    .describe(
-      "What to do, and what to hand in: how many, how long, in what form. Then what it cannot know: limits, what was tried, exact paths and addresses. It starts blank.",
-    ),
-});
-const StartInput = z.object({
-  title: z
-    .string()
-    .trim()
-    .min(2)
-    .max(60)
-    .optional()
-    .describe(
-      "What it is for, in two to six plain words: 'Saturday's roof'. Needed for a new job.",
-    ),
-  they_get: z
-    .string()
-    .trim()
-    .min(5)
-    .max(200)
-    .optional()
-    .describe("What the person will have at the end, in a line. Needed for a new job."),
-  helpers: z
-    .array(HelperInput)
-    .min(1)
-    .max(8)
-    .describe(
-      "One for each part that can be worked on by itself. Most jobs need one. More than one is for parts that are really separate, or one that does the work and one that checks it.",
-    ),
-  topics: z
-    .array(z.string().trim().min(2).max(60))
-    .max(12)
-    .optional()
-    .describe("What findings may be about, when you want them sorted: ['weather', 'prices']."),
-  job: z.string().optional().describe("Add these helpers to a job you already have, by its id."),
-});
-const PostInput = z.object({
-  job: z.string().describe("The job's id."),
-  text: z.string().trim().min(2).max(8_000).describe("What to say."),
-  to: z
-    .string()
-    .optional()
-    .describe("One helper's name. Leave out for everyone, or when `reply_to` says who."),
-  reply_to: z
-    .number()
-    .int()
-    .positive()
-    .optional()
-    .describe("The number of the post you answer. It goes to whoever wrote it."),
-  decision: z
-    .enum(["mine", "theirs"])
-    .optional()
-    .describe(
-      "Set when this settles something for the job: 'mine' if you decided, 'theirs' if you are passing on what the person said. It is kept as the job's notes.",
-    ),
-  urgent: z
-    .boolean()
-    .optional()
-    .describe(
-      "Stop them in the middle of a step to hear it. Otherwise they hear it at their next step.",
-    ),
-});
-const WrongInput = z.object({
-  post: z.number().int().positive().describe("The number of the post that is wrong."),
-  why: z.string().trim().min(3).max(1_000).describe("What is wrong with it, and what is right."),
-});
-const ReadInput = z.object({
-  job: z.string().optional().describe("The job's id. Leave out to see everything you have going."),
-  helper: z
-    .string()
-    .optional()
-    .describe("Only this helper: its brief, its posts, its whole result."),
-  kind: z
-    .enum(["finding", "decision", "question", "update", "done"])
-    .optional()
-    .describe("Only posts of this kind."),
-});
-const StopInput = z.object({
-  job: z.string().describe("The job's id."),
-  helper: z.string().optional().describe("Only this one. Leave out to stop the whole job."),
-  why: z.string().trim().min(3).max(300).describe("Why, in a line. It is kept with the job."),
 });
 
 export function jobTools(ctx: ToolContext, launchEnv: LaunchEnvFor = ownEnv): ToolDef[] {
@@ -165,7 +78,7 @@ export function jobTools(ctx: ToolContext, launchEnv: LaunchEnvFor = ownEnv): To
       description:
         "Give work to helpers so you stay free to talk: anything past about 30 seconds or a few steps. Say what the person will get, and one helper for each part. They work at once, talk in the job's channel, and cannot reach the person. You are told at once when one asks or is stuck, and given every result when the job is done. Do not wait or check on it: tell the person it is under way and end your turn.",
       inputSchema: StartInput,
-      handler: async (args: z.infer<typeof StartInput>) => {
+      handler: async (args: StartArgs) => {
         if (!args.job && !(args.title && args.they_get)) {
           return text("a new job needs `title` and `they_get`", true);
         }
@@ -178,12 +91,17 @@ export function jobTools(ctx: ToolContext, launchEnv: LaunchEnvFor = ownEnv): To
           : [];
         const twice = names.find((n, i) => names.indexOf(n) !== i || there.includes(n));
         if (twice) return text(`two helpers called "${twice}": give each its own name`, true);
-        const { job, helpers } = startJob(given, args);
-        const waiting = helpers.filter(isWaiting);
+        const wrong = triggerProblem(args, given, [...there, ...names]);
+        if (wrong) return text(wrong, true);
+        const copy = args.helpers.some((h) => h.copy_of_me) ? copyOfMe() : null;
+        if (copy && "problem" in copy) return text(copy.problem, true);
+        const { job, helpers } = startJob(given, args, copy);
+        const waiting = helpers.filter((h) => isWaiting(h) && h.heldAt === null);
         return text(
           [
             `${given ? "added to" : "started"} job ${job.id}: "${job.title}"`,
             ...whoIsWho(jobs(), job),
+            ...triggersOf(job),
             ...(waiting.length > 0
               ? [
                   "As many helpers as may run at once are running, so some wait and start by themselves. Do not start them again.",
@@ -198,7 +116,7 @@ export function jobTools(ctx: ToolContext, launchEnv: LaunchEnvFor = ownEnv): To
     {
       name: "post_to_job",
       description:
-        "Say something to the helpers on a job: an answer, more to go on, a decision. They hear it at their next step.",
+        "Say something to the helpers on a job: an answer, more to go on, a decision. They hear it at their next step. One helper that has finished, told something with `to` or `reply_to`, takes its work up again from where it left off. To change what one is doing, use redirect_helper.",
       inputSchema: PostInput,
       handler: async (args) => {
         const job = mine(args.job);
@@ -208,22 +126,37 @@ export function jobTools(ctx: ToolContext, launchEnv: LaunchEnvFor = ownEnv): To
         }
         const asker = answered ? jobs().agents.get(answered.author) : null;
         const to = args.to ? helperOf(job, args.to) : asker;
-        const post = jobs().post({
+        const said = tellHelper(jobs(), {
           jobId: job.id,
-          author: "edmund",
-          to: to?.id ?? null,
+          to,
+          text: args.text,
+          decision: args.decision && (args.decision === "theirs" ? "person" : "edmund"),
           urgent: args.urgent,
           replyTo: args.reply_to,
-          ...(args.decision
-            ? {
-                kind: "decision",
-                body: { text: args.text, from: args.decision === "theirs" ? "person" : "edmund" },
-              }
-            : { kind: "message", body: { text: args.text } }),
         });
         return text(
-          `posted #${post.seq} to ${to ? (to.name ?? to.id) : "everyone"}. ${hears(to, args.urgent)}`,
+          `posted #${said.post.seq} to ${to ? to.name : "everyone"}. ${hears(job, to, said, args.urgent)}`,
         );
+      },
+    },
+    {
+      name: "redirect_helper",
+      description:
+        "Give one helper another task in place of the one it has, now. It is stopped in the middle of its step, keeps what it has learned, and carries on with the new one. One that has finished takes it up too.",
+      inputSchema: RedirectInput,
+      handler: async (args) => {
+        const job = mine(args.job);
+        const helper = helperOf(job, args.helper);
+        if (isEnded(helper) && !canStartAgain(helper)) {
+          return text(`${helper.name} is ${standing(helper)}, and cannot be started again.`, true);
+        }
+        const said = redirectHelper(jobs(), helper, args.task, args.why);
+        const now = isEnded(helper)
+          ? `It was ${standing(helper)}, and goes on with this from where it left off.`
+          : helper.status === "pending"
+            ? "It had not started, and starts on this instead."
+            : "It is stopped where it is and goes on with this.";
+        return text(`${helper.name} has its new task (#${said.post.seq}). ${now}`);
       },
     },
     {
@@ -276,7 +209,7 @@ export function jobTools(ctx: ToolContext, launchEnv: LaunchEnvFor = ownEnv): To
             `"${job.title}" (${job.id}), ${job.endedAt ? "finished" : "under way"}, started ${ago(job.createdAt)} ago`,
             ...(helper
               ? [`${helper.name}: ${standing(helper)}`, "", "Its brief:", helper.task]
-              : whoIsWho(jobs(), job)),
+              : [...whoIsWho(jobs(), job), ...triggersOf(job)]),
             "",
             ...(shown.length > 0
               ? shown.map((p) => postLine(p, name, { full: helper !== null }))
@@ -322,7 +255,7 @@ export function jobTools(ctx: ToolContext, launchEnv: LaunchEnvFor = ownEnv): To
     },
   ];
 
-  function startJob(given: Job | null, args: z.infer<typeof StartInput>) {
+  function startJob(given: Job | null, args: StartArgs, copy: ConversationCopy | null) {
     const job =
       given ??
       jobs().create({
@@ -343,16 +276,36 @@ export function jobTools(ctx: ToolContext, launchEnv: LaunchEnvFor = ownEnv): To
         role: h.role,
         title: args.helpers.length > 1 ? `${job.title}: ${h.name}` : job.title,
         task: h.brief,
+        held: h.starts_when !== undefined,
+        // A copy knows what was said.
+        ...(h.copy_of_me && copy ? { copyOf: copy } : { brief: backgroundFor(ctx, h.brief) }),
       })),
       launchEnv,
+      () => setTriggers(jobs(), job, args),
     );
     return { job, helpers };
   }
 
-  /** When a post will be heard. */
-  function hears(to: Agent | null, urgent = false): string {
-    if (to && to.status !== "pending" && to.status !== "running") {
-      return `It is ${standing(to)}, so it will not hear this.`;
+  /** What a helper started as a copy of this conversation carries on. */
+  function copyOfMe(): ConversationCopy | { problem: string } {
+    const access = process.env.EDMUND_HOST_ACCESS === "full" ? "full" : "sandboxed";
+    return copyOfConversation(ownWorkerArgs(ctx.sandboxPath), ctx.sandboxPath, access);
+  }
+
+  function triggersOf(job: Job): string[] {
+    const lines = triggerLines(jobs(), job.id);
+    return lines.length > 0 ? ["By itself:", ...lines] : [];
+  }
+
+  /** When a post will be heard. `to` is how the helper stood before it. */
+  function hears(job: Job, to: Agent | null, said: Said, urgent = false): string {
+    if (to && said.startsAgain) {
+      return `It was ${standing(to)}, and takes its work up again with this. You are told when it hands it in.`;
+    }
+    if (to && isEnded(to)) return `It is ${standing(to)}, so it will not hear this.`;
+    if (to?.status === "pending") return "It has not started, and reads this when it does.";
+    if (!to && jobs().agents.listTeam(job.id).every(isEnded)) {
+      return "Nobody is working on it any more, so nobody hears this. Say it to one of them with `to` and it takes its work up again.";
     }
     return urgent
       ? "They stop what they are doing to hear it."
@@ -376,6 +329,8 @@ export function jobTools(ctx: ToolContext, launchEnv: LaunchEnvFor = ownEnv): To
     return all.length > 0 ? all.join("\n") : "nothing in the background for this conversation";
   }
 }
+
+const isEnded = (a: Agent) => a.status !== "pending" && a.status !== "running";
 
 function ago(at: number): string {
   const s = Math.round((Date.now() - at) / 1000);

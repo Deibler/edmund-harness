@@ -2,10 +2,11 @@ import { existsSync, readFileSync } from "node:fs";
 import type { CronStore } from "../cron/store.ts";
 import { log } from "../util/log.ts";
 import { isWaiting } from "./capacity.ts";
-import { namesOf, postLine, standing, whoIsWho } from "./channel-text.ts";
+import { postLine, standing, whoIsWho } from "./channel-text.ts";
 import type { JobStore } from "./job-store.ts";
 import type { Job, Post } from "./job-types.ts";
 import { NEWS_HEAD } from "./messages.ts";
+import { type Names, namesOf } from "./names.ts";
 import type { Agent } from "./types.ts";
 
 /**
@@ -46,6 +47,8 @@ function wakesAt(post: Post): number | null {
       return post.at + FINDINGS_WAIT_MS;
     case "message":
       return byPeople(post.author) ? post.at : null;
+    case "trigger":
+      return post.body.action === "wake" ? post.at : null;
     case "ended":
       if (post.body.by === "edmund") return null;
       return post.at + (byPeople(post.body.by) ? OVER_WAIT_MS : FINDINGS_WAIT_MS);
@@ -155,7 +158,7 @@ function jobNews(jobs: JobStore, job: Job, posts: Post[]): string {
   const waiting = posts.filter((p) => p.kind === "question" || p.kind === "blocked");
   return [
     `Job "${job.title}" (${job.id})${over ? " is finished" : ""}.`,
-    ...(told.length > 0 ? ["", ...told.map((p) => postLine(p, name))] : []),
+    ...(told.length > 0 ? ["", ...told.map((p) => toldLine(p, job, name))] : []),
     ...(waiting.length > 0 && !over
       ? [
           "",
@@ -167,6 +170,13 @@ function jobNews(jobs: JobStore, job: Job, posts: Post[]): string {
       ? ["", ...results(jobs, job, posts), "", job.stoppedBy === "person" ? THEY_STOPPED : RELAY]
       : ["", ...whoIsWho(jobs, job)]),
   ].join("\n");
+}
+
+/** What he is told here he is not told again, so a result handed in is not cut
+ *  to the length of a post in a list. */
+function toldLine(post: Post, job: Job, name: Names): string {
+  if (post.kind !== "done") return postLine(post, name);
+  return clip(postLine(post, name, { full: true }), job, name(post.author));
 }
 
 const PASS_ON =
@@ -190,21 +200,21 @@ function results(jobs: JobStore, job: Job, news: Post[]): string[] {
       const { result, files, unchecked } = report.body;
       return [
         head,
-        clip(result, job, helper),
+        clip(result, job, helper.name ?? helper.id),
         ...(files.length > 0 ? [`Files: ${files.join(", ")}`] : []),
         `Not checked: ${unchecked}`,
       ].join("\n");
     }
     const last = lastWords(helper);
     return last
-      ? `${head}\nIts last words, which may be partial:\n${clip(last, job, helper)}`
+      ? `${head}\nIts last words, which may be partial:\n${clip(last, job, helper.name ?? helper.id)}`
       : `${head}\n(it left nothing)`;
   });
 }
 
-function clip(text: string, job: Job, helper: Agent): string {
+function clip(text: string, job: Job, helper: string): string {
   if (text.length <= RESULT_CHARS) return text;
-  return `${text.slice(0, RESULT_CHARS).trimEnd()}…\n(${text.length - RESULT_CHARS} more characters: read_job(job: "${job.id}", helper: "${helper.name ?? helper.id}"))`;
+  return `${text.slice(0, RESULT_CHARS).trimEnd()}…\n(${text.length - RESULT_CHARS} more characters: read_job(job: "${job.id}", helper: "${helper}"))`;
 }
 
 /** What a run left in its result file. */

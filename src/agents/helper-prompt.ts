@@ -6,10 +6,8 @@ import type { Agent } from "./types.ts";
 /** What a helper is told: who it is, its job, and how it works with the others. */
 
 export function helperSystemPrompt(helper: Agent, job: Job | null, sharedDir?: string): string {
-  const name = helper.name ?? "a helper";
   return [
-    `You are ${name}, a helper working for Edmund, a personal assistant. Edmund started you and relays what comes of your work.`,
-    "You are NOT Edmund and nobody but him hears from you: you cannot text, call or message anyone.",
+    ...(helper.copy ? copyOpening(helper) : opening(helper)),
     ...(job
       ? [
           "",
@@ -38,10 +36,33 @@ export function helperSystemPrompt(helper: Agent, job: Job | null, sharedDir?: s
   ].join("\n");
 }
 
-/** The first thing it is sent: its task, and where the job stands. */
-export function firstPrompt(jobs: JobStore, helper: Agent, job: Job | null): string {
-  const sofar = job ? catchUp(jobs, job, helper) : "";
-  return sofar ? `${helper.task}\n\n${sofar}` : helper.task;
+const opening = (helper: Agent) => [
+  `You are ${helper.name ?? "a helper"}, a helper working for Edmund, a personal assistant. Edmund started you and relays what comes of your work.`,
+  "You are NOT Edmund and nobody but him hears from you: you cannot text, call or message anyone.",
+];
+
+/** A copy has Edmund's own prompt, and the conversation, above this. */
+const copyOpening = (helper: Agent) => [
+  "This is not a message from the person. You have been copied: everything above is yours to know, and the other you is still in that conversation, talking with them and answering what they asked.",
+  `You are not in it any more. From here on you are ${helper.name ?? "a helper"}, a helper on one piece of work, and Edmund is the other you. Nobody hears from you but him: what you write is not sent to anyone, and you cannot text, call or message anyone, start helpers, set reminders or write to memory. Those tools are gone; do not look for them.`,
+  "Leave everything above to him, whatever was asked. Do the task below and nothing else.",
+];
+
+/** The first thing it is sent: its task, what lies behind it, and where the job
+ *  stands. A copy gets all it is told here: its prompt is Edmund's. */
+export function firstPrompt(
+  jobs: JobStore,
+  helper: Agent,
+  job: Job | null,
+  more: { background?: string; sharedDir?: string } = {},
+): string {
+  return [
+    helper.copy ? helperSystemPrompt(helper, job, more.sharedDir) : helper.task,
+    more.background ?? "",
+    job ? catchUp(jobs, job, helper) : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 /** Sent once to a helper that stopped without handing its work in. */
@@ -58,6 +79,13 @@ export const RESUME_PROMPT = [
   "Nothing you had running survived: a command that was in flight did not finish, and any background process you started is gone.",
   "Your conversation so far is above and your files are on disk. Check what is already done, then carry on from where you stopped.",
   "What you posted in the channel is still there. finish_work still hands your work in.",
+].join(" ");
+
+/** What one that had ended is told when Edmund has more for it. */
+export const MORE_PROMPT = [
+  "Your work on this had ended, and Edmund has more for you: it is below.",
+  "Your conversation so far is above and your files are on disk. Nothing you had running is still running.",
+  "Take what he says into account and carry on from what you have. Then hand the whole result in again with finish_work: what you handed in before no longer counts.",
 ].join(" ");
 
 /** What a continuation is told when the conversation it was to carry on is gone. */

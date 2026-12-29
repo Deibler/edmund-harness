@@ -11,16 +11,23 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isWaiting } from "../src/agents/capacity.ts";
+import { writeCopy } from "../src/agents/copy.ts";
+import { tellHelper } from "../src/agents/direct.ts";
 import { Feed } from "../src/agents/feed.ts";
 import { JobStore } from "../src/agents/job-store.ts";
 import type { NewPost } from "../src/agents/job-types.ts";
 import { LiveInput } from "../src/agents/live-input.ts";
 import { AgentStore } from "../src/agents/store.ts";
+import type { Agent, ConversationCopy } from "../src/agents/types.ts";
+import { encodeProjectDir } from "../src/claude/session-store.ts";
+import { getSpendLedger } from "../src/spend/ledger.ts";
 
 const root = join(import.meta.dir, "..");
 const dir = mkdtempSync(join(tmpdir(), "helper-live-"));
@@ -43,9 +50,25 @@ chmodSync(join(bin, "claude"), 0o755);
 
 const A = "imessage:dm:+15550108061";
 let n = 0;
-type Entry = { told?: string; control?: string; called?: string; isError?: boolean; text?: string };
+type Entry = {
+  argv?: string[];
+  cwd?: string;
+  told?: string;
+  control?: string;
+  called?: string;
+  isError?: boolean;
+  text?: string;
+};
 
-function start(mode: string, over: { before?: (jobs: JobStore, jobId: string) => void } = {}) {
+type Over = {
+  before?: (jobs: JobStore, jobId: string) => void;
+  /** What the runner is to find on its row and in its folder. */
+  row?: (jobs: JobStore, a: Agent) => void;
+  copyOf?: ConversationCopy;
+  engine?: string;
+  env?: Record<string, string>;
+};
+function start(mode: string, over: Over = {}) {
   const dataDir = join(dir, `data-${++n}`);
   const agents = new AgentStore(dataDir);
   const jobs = new JobStore(agents);
@@ -54,13 +77,22 @@ function start(mode: string, over: { before?: (jobs: JobStore, jobId: string) =>
   const sandbox = join(dataDir, "sb", "agents", "a1");
   mkdirSync(sandbox, { recursive: true });
   const a = agents.create(
-    { parentSessionKey: A, task: "find three sources", name: "Finder", teamId: job.id },
+    {
+      parentSessionKey: A,
+      task: "find three sources",
+      name: "Finder",
+      teamId: job.id,
+      copyOf: over.copyOf,
+      engine: over.engine,
+    },
     {
       sandboxPath: sandbox,
       resultPath: join(sandbox, "result.md"),
       logPath: join(sandbox, "log"),
     },
   );
+  if (over.copyOf) writeCopy(sandbox, over.copyOf);
+  over.row?.(jobs, a);
   const recordFile = join(dataDir, "record.jsonl");
   const exitFile = join(dataDir, "finish-now");
   const child = spawn("bun", [join(root, "scripts/agent-runner.ts")], {
@@ -78,6 +110,7 @@ function start(mode: string, over: { before?: (jobs: JobStore, jobId: string) =>
       AGENT_LOG: a.logPath,
       EDMUND_DATA_DIR: dataDir,
       EDMUND_AGENT_MODEL: "claude-test-9",
+      ...over.env,
     },
   });
   if (child.pid) groups.push(child.pid);
@@ -99,6 +132,7 @@ function start(mode: string, over: { before?: (jobs: JobStore, jobId: string) =>
       ...more,
     } as NewPost);
   return {
+    dataDir,
     agents,
     jobs,
     job,
@@ -207,6 +241,146 @@ describe("a post reaches a helper while it works", () => {
     expect(h.told()).toHaveLength(1);
   }, 20_000);
 });
+
+describe("a helper that is given more", () => {
+  const again = (jobs: JobStore, a: Agent) => {
+    new Feed(jobs, a.teamId!, a.id).startFromHere();
+    jobs.agents.setCliSession(a.id, "s-own");
+    jobs.agents.finishIfActive(a.id, "done", 0);
+    tellHelper(jobs, { jobId: a.teamId!, to: jobs.agents.get(a.id), text: "And Sunday?" });
+    jobs.agents.leaveLine(a.id);
+  };
+
+  test("carries its own conversation on, with what was said", async () => {
+    const h = start("finish", {
+      row: again,
+      env: { AGENT_MORE: "1", AGENT_RESUME_SESSION: "s-own" },
+    });
+    expect(await h.exited).toBe(0);
+    const [first] = h.record();
+    expect(first!.argv!.slice(0, 2)).toEqual(["--resume", "s-own"]);
+    expect(first!.told).toContain("Edmund has more for you");
+    expect(first!.told).toContain("And Sunday?");
+    expect(first!.told).not.toContain("restarted");
+    expect(h.told()).toHaveLength(1);
+    expect(h.row()).toMatchObject({ status: "done" });
+  }, 20_000);
+
+  test("begins from its task when that conversation is gone, and still hears it", async () => {
+    const h = start("resume-missing", {
+      row: again,
+      env: { AGENT_MORE: "1", AGENT_RESUME_SESSION: "s-own" },
+    });
+    expect(await h.exited).toBe(0);
+    expect(h.told().at(-1)).toStartWith("find three sources");
+    expect(h.told().at(-1)).toContain("And Sunday?");
+  }, 20_000);
+
+  test("a word that comes while it hands in puts it back in line", async () => {
+    // It is never shown this one: what it hands in was done without it.
+    const h = start("finish", {
+      env: { FAKE_POST_LATE: "1" },
+    });
+    expect(await h.exited).toBe(0);
+    expect(h.jobs.posts(h.job.id).map((p) => p.kind)).toEqual(["done", "message"]);
+    expect(isWaiting(h.row())).toBe(true);
+  }, 20_000);
+});
+
+describe("a copy of the conversation", () => {
+  const home = join(dir, "home");
+  const cwd = join(dir, "conversation");
+  mkdirSync(cwd);
+  const argv = [
+    "-p",
+    "--output-format",
+    "stream-json",
+    "--input-format",
+    "stream-json",
+    "--include-partial-messages",
+    "--replay-user-messages",
+    "--disallowedTools",
+    "Task Skill",
+    "--model",
+    "claude-parent-1",
+    "--mcp-config",
+    "/his/own/mcp.json",
+    "--settings",
+    '{"his":"hooks"}',
+    "--append-system-prompt",
+    "You are Edmund. --resume is a word in this prompt",
+    "--resume",
+    "s-his",
+  ];
+  const copyOf = { session: "s-his", argv, cwd };
+
+  test("runs what the conversation runs, on a fork of it, with a helper's tools", async () => {
+    const h = start("finish", { copyOf });
+    expect(await h.exited).toBe(0);
+    const [first] = h.record();
+    expect(realpathSync(first!.cwd!)).toBe(realpathSync(cwd));
+    const given = first!.argv!;
+    expect(given.slice(0, 3)).toEqual(["--resume", "s-his", "--fork-session"]);
+    const value = (flag: string) => given[given.indexOf(flag, 3) + 1];
+    // What the cache is read by is as it was.
+    for (const same of ["--append-system-prompt", "--model", "--disallowedTools"]) {
+      expect(value(same)).toBe(argv[argv.indexOf(same) + 1]!);
+    }
+    // Who it is to the tool server and the watch is not.
+    expect(value("--mcp-config")).toEndWith("run/mcp-contact.json");
+    expect(given).not.toContain('{"his":"hooks"}');
+    expect(given.filter((x) => x === "--resume")).toHaveLength(1);
+    expect(given.filter((x) => x === "--input-format")).toHaveLength(1);
+    expect(first!.told).toContain("You have been copied");
+    expect(first!.told).toContain("you are Finder");
+    expect(first!.told).toContain("find three sources");
+    // Kept as its own from here: a restart carries this one on, not his.
+    expect(h.row().cliSessionId).toBe("0f0f0f0f-1111-2222-3333-444444444444");
+  }, 20_000);
+
+  test("cut off, it goes on as itself and is not copied again", async () => {
+    const h = start("finish", {
+      copyOf,
+      env: { AGENT_RESUMED: "1", AGENT_RESUME_SESSION: "s-copy" },
+    });
+    expect(await h.exited).toBe(0);
+    const given = h.record()[0]!.argv!;
+    expect(given.slice(0, 2)).toEqual(["--resume", "s-copy"]);
+    expect(given).not.toContain("--fork-session");
+    expect(given).not.toContain("s-his");
+  }, 20_000);
+
+  test("costs what it added, and not what the conversation had cost before", async () => {
+    const slug = join(home, ".claude", "projects", encodeProjectDir(cwd));
+    mkdirSync(slug, { recursive: true });
+    const rows = [0.002, 0.004].map((totalCostUSD) =>
+      JSON.stringify({ type: "cost-state", sessionId: "s-his", totalCostUSD }),
+    );
+    writeFileSync(join(slug, "s-his.jsonl"), `${rows.join('\n{"type":"user"}\n')}\n`);
+    const h = start("finish", { copyOf, env: { HOME: home } });
+    expect(await h.exited).toBe(0);
+    const [booked] = getSpendLedger(h.dataDir).recent(1);
+    expect(booked).toMatchObject({ model: "claude-parent-1" });
+    expect(booked!.costUsd).toBeCloseTo(0.006, 6);
+  }, 20_000);
+
+  test("does not start as something else when what it copies is gone", async () => {
+    const h = start("finish", {
+      copyOf,
+      row: (_jobs, a) => rmSync(join(a.sandboxPath, "copy.json")),
+    });
+    expect(await h.exited).toBe(1);
+    expect(h.told()).toEqual([]);
+    expect(h.row().stopReason).toContain("copy of the conversation");
+  }, 20_000);
+});
+
+test("one whose engine has been taken away says so, and is not left as working", async () => {
+  const h = start("finish", { engine: "long-gone" });
+  expect(await h.exited).toBe(1);
+  expect(h.row().status).toBe("failed");
+  expect(h.row().stopReason).toContain("the long-gone engine is not available");
+}, 20_000);
 
 describe("LiveInput", () => {
   function input(handedIn: () => boolean, posts: string[] = []) {

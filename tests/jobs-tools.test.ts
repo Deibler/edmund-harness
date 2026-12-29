@@ -6,18 +6,20 @@ import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DEFAULT_MAX_RUNNING } from "../src/agents/capacity.ts";
+import { DEFAULT_MAX_RUNNING, isWaiting } from "../src/agents/capacity.ts";
 import { postAsHelper } from "../src/agents/channel.ts";
+import { readCopy } from "../src/agents/copy.ts";
 import { Feed } from "../src/agents/feed.ts";
 import { JobStore } from "../src/agents/job-store.ts";
 import { AgentStore } from "../src/agents/store.ts";
 import type { Agent } from "../src/agents/types.ts";
 import { BgJobStore } from "../src/background/store.ts";
+import { noteWorker } from "../src/claude/worker-file.ts";
 import { ConfigSchema } from "../src/config/config.ts";
 import type { ToolContext } from "../src/mcp/context.ts";
 import { CONTACT_TIER_EXCLUDED, assembleCoreTools, callTool } from "../src/mcp/server.ts";
 import { jobTools } from "../src/mcp/tools/jobs.ts";
-import type { SessionTier } from "../src/security/policy.ts";
+import { type SessionTier, disallowedBuiltinTools } from "../src/security/policy.ts";
 
 const root = mkdtempSync(join(tmpdir(), "jobs-tools-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -146,11 +148,144 @@ describe("post_to_job", () => {
     expect(new Feed(jobs, job.id, prices.id).next()?.text).toContain("the person's decision");
   });
 
-  test("says when nobody will hear it", async () => {
-    const { job, prices } = running();
-    agents.finishIfActive(prices.id, "done", 0);
-    const r = await call("post_to_job", { job: job.id, text: "one more thing", to: "Prices" });
+  test("one that has finished takes its work up again, and the job with it", async () => {
+    const { job, forecast, prices } = running();
+    for (const a of [forecast, prices]) agents.finishIfActive(a.id, "done", 0);
+    jobs.end(job.id);
+    // Said to everyone it starts nobody: that has to be meant.
+    const all = await call("post_to_job", { job: job.id, text: "well done" });
+    expect(all.text).toContain("nobody hears this");
+    expect(jobs.get(job.id)!.endedAt).not.toBeNull();
+    const r = await call("post_to_job", { job: job.id, text: "and the other shop", to: "Prices" });
+    expect(r.text).toContain("takes its work up again");
+    expect(agents.get(prices.id)).toMatchObject({ status: "pending", finishedAt: null });
+    expect(isWaiting(agents.get(prices.id)!)).toBe(true);
+    expect(agents.get(forecast.id)!.status).toBe("done");
+    expect(jobs.get(job.id)!.endedAt).toBeNull();
+  });
+
+  test("an engine's agent is not started again from here, and he is told so", async () => {
+    const { job } = running();
+    const dir = join(dataDir, "sb", "agents", "drawn");
+    mkdirSync(dir, { recursive: true });
+    const drawn = agents.create(
+      { parentSessionKey: A, task: "t", name: "Drawing", teamId: job.id, engine: "grok-cli" },
+      { sandboxPath: dir, resultPath: join(dir, "result.md"), logPath: join(dir, "log") },
+    );
+    agents.claimRunning(drawn.id, 0);
+    agents.finishIfActive(drawn.id, "done", 0);
+    const r = await call("post_to_job", { job: job.id, text: "make it blue", to: "Drawing" });
     expect(r.text).toContain("will not hear");
+    const again = {
+      job: job.id,
+      helper: "Drawing",
+      task: "Draw the whole thing in blue",
+      why: "x y",
+    };
+    expect(await call("redirect_helper", again)).toMatchObject({ ok: false });
+    expect(agents.get(drawn.id)).toMatchObject({ status: "done", task: "t" });
+  });
+});
+
+describe("redirect_helper", () => {
+  const task = "Only the two shops in town, and only tarps over twenty feet.";
+  const to = (job: string, helper: string) => ({ job, helper, task, why: "he has no car" });
+
+  test("one at work is stopped for it, and only it is", async () => {
+    const { job, forecast, prices } = running();
+    postAsHelper(jobs, prices, {
+      kind: "done",
+      body: { result: "three shops", files: [], unchecked: "Nothing" },
+    });
+    expect((await call("redirect_helper", to(job.id, "Prices"))).ok).toBe(true);
+    // What it handed in was for the task before, so it has to hand in again.
+    expect(agents.get(prices.id)).toMatchObject({ task, status: "running", reportSeq: null });
+    const heard = new Feed(jobs, job.id, prices.id).next();
+    expect(heard).toMatchObject({ urgent: true });
+    expect(heard!.text).toContain(task);
+    expect(heard!.text).toContain("he has no car");
+    expect(new Feed(jobs, job.id, forecast.id).next({ after: 1 })).toBeNull();
+    // The task it had stays on record.
+    expect(jobs.posts(job.id).at(-1)).toMatchObject({ body: { was: "Prices's whole brief" } });
+  });
+
+  test("one that had finished is started again on it; one in line starts on it", async () => {
+    const { job, prices } = running();
+    agents.finishIfActive(prices.id, "failed", 1, "the site was down");
+    expect((await call("redirect_helper", to(job.id, "Prices"))).text).toContain(
+      "goes on with this",
+    );
+    expect(agents.get(prices.id)).toMatchObject({ status: "pending", stopReason: null, task });
+    expect((await call("redirect_helper", to(job.id, "Prices"))).text).toContain("had not started");
+  });
+});
+
+describe("what is to happen by itself", () => {
+  const plan = (starts_when: object) => ({
+    name: "Plan",
+    role: "writes it up",
+    brief,
+    starts_when,
+  });
+  const three = (starts_when: object, triggers: object[] = []) => ({
+    ...twoHelpers,
+    helpers: [...twoHelpers.helpers, plan(starts_when)],
+    triggers,
+  });
+
+  test("a helper can be held back until another has finished", async () => {
+    const r = await call("start_job", three({ when: "finishes", who: "forecast" }));
+    expect(r.text).toContain("Plan (writes it up): not started yet, starts when Forecast finishes");
+    const [job] = jobs.list({ within: A });
+    const [forecast, , held] = agents.listTeam(job!.id);
+    expect(held).toMatchObject({ name: "Plan", status: "pending" });
+    expect(held!.heldAt).not.toBeNull();
+    expect(jobs.triggers(job!.id)).toMatchObject([
+      { when: "finishes", who: forecast!.id, action: "start", to: held!.id, over: false },
+    ]);
+  });
+
+  test("what cannot happen is refused before anything starts", async () => {
+    const refused: Array<[object, string]> = [
+      [three({ when: "finishes", who: "Nobody" }), "no helper called"],
+      [three({ when: "finishes", who: "Plan" }), "cannot wait for itself"],
+      [three({ when: "all_done", who: "Prices" }), "leave `who` out"],
+      [three({ when: "all_done" }, [{ when: "fails", do: "message" }]), "needs its `text`"],
+      [
+        three({ when: "all_done" }, [{ when: "goes_quiet", minutes: 40, do: "wake_me" }]),
+        "14 at most",
+      ],
+      [{ ...three({ when: "posts_finding", topic: "rain" }), topics: ["prices"] }, "not one of"],
+      [{ ...twoHelpers, helpers: [plan({ when: "all_done" })] }, "none would ever start"],
+    ];
+    for (const [args, why] of refused) {
+      const r = await call("start_job", args);
+      expect(r).toMatchObject({ ok: false });
+      expect(r.text).toContain(why);
+    }
+    expect(jobs.list({ within: A })).toEqual([]);
+  });
+
+  test("a copy of him needs a conversation on Claude Code to copy", async () => {
+    const [first, second] = twoHelpers.helpers;
+    const args = { ...twoHelpers, helpers: [{ ...first, copy_of_me: true }, second] };
+    expect(await call("start_job", args)).toMatchObject({ ok: false });
+    expect(jobs.list({ within: A })).toEqual([]);
+    process.env.EDMUND_HOST_ACCESS = "full";
+    const argv = ["--disallowedTools", disallowedBuiltinTools("full", false), "--resume", "s-1"];
+    const env = noteWorker(argv, {}, join(dataDir, "sb"));
+    process.env.EDMUND_WORKER = env.EDMUND_WORKER;
+    try {
+      expect((await call("start_job", args)).ok).toBe(true);
+    } finally {
+      // biome-ignore lint/performance/noDelete: unset is not the string "undefined"
+      delete process.env.EDMUND_WORKER;
+      // biome-ignore lint/performance/noDelete: as above
+      delete process.env.EDMUND_HOST_ACCESS;
+    }
+    const [copied, plain] = agents.listTeam(jobs.list({ within: A })[0]!.id);
+    expect([copied!.copy, plain!.copy]).toEqual([true, false]);
+    expect(readCopy(copied!.sandboxPath)).toMatchObject({ session: "s-1", argv });
   });
 });
 

@@ -54,6 +54,7 @@ import {
   sessionFilePath,
 } from "./session-compact.ts";
 import { ensureSessionLink } from "./session-store.ts";
+import { noteWorker } from "./worker-file.ts";
 import {
   type ModelActivity,
   type WorkerResult,
@@ -1261,7 +1262,7 @@ function runProcess(
     log.debug("claude", "spawn args", { argv: args });
     const proc = spawn("claude", args, {
       stdio: ["pipe", "pipe", "pipe"],
-      env,
+      env: noteWorker(args, env, cwd),
       cwd,
       detached: true,
     });

@@ -20,22 +20,24 @@ import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { Glob } from "bun";
-import type { z } from "zod";
+import { z } from "zod";
 import { ConfigSchema } from "../src/config/config.ts";
 import { assembleCoreTools } from "../src/mcp/server.ts";
 
 const ROOT = join(import.meta.dir, "..");
 
-/** Every core tool's argument names; null where the input is not one plain object. */
-function toolArguments(): Map<string, string[] | null> {
+/** Every core tool, as an operator's conversation has them. */
+function coreTools() {
   const config = ConfigSchema.parse({
     security: { operator_handles: ["+15559990000"] },
     self: { handles: [] },
-    allowlist: { dm: [], groups: [] },
+    allowlist: { dm: ["+15559990000"], groups: [] },
     identity: {},
+    // Some tools are there only with the website on.
+    webchat: { enabled: true },
   });
   config.paths.data_dir = tmpdir();
-  const tools = assembleCoreTools({
+  return assembleCoreTools({
     config,
     cron: null,
     chatDb: null,
@@ -50,8 +52,12 @@ function toolArguments(): Map<string, string[] | null> {
     // the prompt would be skipped as names this test does not know.
     sessionTier: "operator",
   } as never);
+}
+
+/** Every core tool's argument names; null where the input is not one plain object. */
+function toolArguments(): Map<string, string[] | null> {
   const out = new Map<string, string[] | null>();
-  for (const tool of tools) {
+  for (const tool of coreTools()) {
     // biome-ignore lint/suspicious/noExplicitAny: a zod definition's fields depend on its type
     let def: any = (tool.inputSchema as z.ZodTypeAny)._zod.def;
     // .transform() wraps the object in a pipe; .refine() leaves it as it is.
@@ -122,6 +128,34 @@ function writtenSignatures(args: Map<string, string[] | null>): Written[] {
   }
   return found;
 }
+
+/** A word shaped like a tool's name, in any of the ways one is written. */
+const NAMELIKE = /\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/g;
+/** Two values of a status, which are names of nothing. */
+const OTHER_WORDS = new Set(["subject_lines", "needs_approval"]);
+
+describe("a tool named in another tool's description", () => {
+  // `list_agents` stayed in one after the tool was gone. It had no backticks
+  // and no arguments, so the check below could not see it.
+  test("exists", () => {
+    const tools = coreTools();
+    expect(tools.map((t) => t.name)).toContain("tasks");
+    const known = new Set([...tools.map((t) => t.name), ...OTHER_WORDS]);
+    const read = tools.map((t) => {
+      const schema = JSON.stringify(
+        z.toJSONSchema(t.inputSchema as z.ZodTypeAny, { unrepresentable: "any", io: "input" }),
+      );
+      // Its fields and their values, wherever they are spoken of.
+      for (const m of schema.matchAll(/"([a-z][a-z0-9_]*)"/g)) known.add(m[1]!);
+      return { name: t.name, words: `${t.description} ${schema}`.match(NAMELIKE) ?? [] };
+    });
+    const gone = read.flatMap(({ name, words }) =>
+      words.filter((w) => !known.has(w)).map((w) => `${name}: ${w}`),
+    );
+    expect(gone).toEqual([]);
+    expect(read.flatMap((r) => r.words).length).toBeGreaterThan(200);
+  });
+});
 
 describe("a tool signature written for the model", () => {
   const args = toolArguments();
