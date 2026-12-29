@@ -2,8 +2,9 @@
  * A stand-in for the Codex CLI a sub-agent runs, speaking the event lines of
  * `codex exec --json` as captured from CLI 0.179 (2026-12-18).
  * FAKE_CODEX_MODE picks what it does:
- *   finish      — a working note, then the final answer, exit 0
+ *   finish      — a working note, its work handed in, the final answer, exit 0
  *   note-last   — the final answer, then a working note after it, exit 0
+ *   talk        — the final answer and no tool, however often it is asked
  *   model404    — the CLI's own events for a model it cannot use, exit 1
  *   slow-finish — as finish, after FAKE_CODEX_WAIT_MS
  *
@@ -12,6 +13,7 @@
  * it was told; any other opens the thread FAKE_THREAD_ID.
  */
 import { appendFileSync } from "node:fs";
+import { helperTools } from "../../src/mcp/tools/helper.ts";
 
 const argv = process.argv.slice(2);
 if (argv[0] === "--version") {
@@ -25,6 +27,18 @@ appendFileSync(process.env.FAKE_RECORD_FILE ?? "/dev/null", `${JSON.stringify({ 
 const out = (e: unknown) => process.stdout.write(`${JSON.stringify(e)}\n`);
 const say = (text: string, phase: string) =>
   out({ type: "item.completed", item: { id: "item_0", type: "agent_message", text, phase } });
+/** Its real tool, as the tool server it is given has it. */
+const handIn = async (result: string) => {
+  if (mode === "talk") return;
+  const tools = helperTools({
+    sessionKey: process.env.EDMUND_SESSION_KEY ?? "",
+    dataDir: process.env.EDMUND_DATA_DIR ?? "",
+    sandboxPath: process.cwd(),
+  });
+  await tools
+    .find((t) => t.name === "finish_work")!
+    .handler({ result, files: [], unchecked: "Nothing" });
+};
 const done = () => out({ type: "turn.completed", usage: { input_tokens: 10, output_tokens: 2 } });
 
 const resumed = argv[1] === "resume";
@@ -35,10 +49,13 @@ out({ type: "thread.started", thread_id: thread });
 out({ type: "turn.started" });
 
 if (resumed) {
-  say(
-    `carried on: ${told.includes("sent you more") ? "heard the message" : "told I was cut off"}`,
-    "final_answer",
-  );
+  const heard = told.includes("[New in the job's channel]")
+    ? "heard the message"
+    : told.includes("without calling finish_work")
+      ? "asked to hand in"
+      : "told I was cut off";
+  await handIn(`carried on: ${heard}`);
+  say(`carried on: ${heard}`, "final_answer");
   done();
   process.exit(0);
 }
@@ -50,12 +67,13 @@ if (mode === "model404") {
   process.exit(1);
 }
 const wait = Number(process.env.FAKE_CODEX_WAIT_MS ?? 0);
+if (mode !== "slow-finish") await handIn("the three sources: a, b, c");
 if (mode === "note-last") {
   say("the three sources: a, b, c", "final_answer");
   say("Tidying up my scratch files.", "commentary");
 } else {
   say("I'll look for the sources now.", "commentary");
-  if (mode === "slow-finish" && wait > 0) await Bun.sleep(wait);
+  if (mode === "slow-finish") await Bun.sleep(wait);
   say("the three sources: a, b, c", "final_answer");
 }
 done();

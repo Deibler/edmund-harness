@@ -367,7 +367,6 @@ const WEB_READS = new Set([
   `${HARNESS}cf_json`,
   `${HARNESS}cf_screenshot`,
   `${HARNESS}cf_pdf`,
-  `${HARNESS}deep_research`,
 ]);
 
 /** Tools whose answer is what other people wrote in a conversation. */

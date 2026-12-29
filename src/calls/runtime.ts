@@ -16,6 +16,7 @@ import { injectIntoRunningTurn } from "../claude/runner.ts";
 import type { Config } from "../config/config.ts";
 import type { ChatDb } from "../imessage/db.ts";
 import type { InboundMessage } from "../imessage/types.ts";
+import { toolEnv } from "../model/mcp-config.ts";
 import { ensureSandbox } from "../persona/sandbox.ts";
 import { operatorHandles } from "../security/policy.ts";
 import type { ContactBook } from "../sessions/contacts.ts";
@@ -301,11 +302,16 @@ export async function startCallRuntime(deps: CallRuntimeDeps): Promise<CallRunti
           },
           inFlightRequest,
           spawnHandoff: (key, task) =>
-            spawnAgent(agents, dataDir, ensureSandbox(key, null), {
-              parentSessionKey: key,
-              task,
-              role: "handoff",
-            }).id,
+            // Started from the conversation's own settings: its model, its tier
+            // and what it may do on this machine. Without them (until
+            // 2026-12-30) this one helper ran on defaults.
+            spawnAgent(
+              agents,
+              dataDir,
+              ensureSandbox(key, null),
+              { parentSessionKey: key, task, title: "Finishing what you asked", role: "handoff" },
+              (session, sandbox) => toolEnv(deps.config, session, sandbox),
+            ).id,
           agentsSince: (key, sinceMs) =>
             agents
               .list({ parentSessionKey: key })

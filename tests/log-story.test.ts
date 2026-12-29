@@ -41,8 +41,7 @@ const L = {
   agentStart:
     '2026-10-23T20:52:13.364Z [log] agent[agent_20261023T205213_2762f4_1] [agent] runner starting id=agent_20261023T205213_2762f4_1 task="Build"',
   agentStep: String.raw`2026-10-23T20:52:19.689Z [log] mcp[agent:agent_20261023T205213_2762f4_1] [tool] ${"→"} web_search args="{\"query\":\"superintendent open to work\",\"count\":10}"`,
-  agentDone:
-    '2026-10-24T07:49:23.214Z [log] [cron] fire agent-done job=job_1 session=dm:+15555550101 schedule=once event="A sub-agent you spawned has finished (status: done). Agent id: agent_x Task was: Build a candidate sourcing list"',
+  agentDone: String.raw`2026-10-24T07:49:23.214Z [log] [cron] fire agent-news job=news_7 session=dm:+15555550101 schedule=once event="News from your helpers. Job \"Candidate sourcing list\" (abc) is finished."`,
   cronOk: "2026-10-25T20:06:46.467Z [log] [cron] fire ok scheduled job=job_1 chunks=1 dur=29m13s",
   cronFire:
     '2026-10-25T21:00:00.062Z [log] [cron] fire scheduled job=job_2 session=mirror:pi-4 schedule=cron event="Severe-weather check"',
@@ -130,7 +129,7 @@ describe("the story view says who and what", () => {
     expect(out[1]).toMatchObject({ kind: "subagent", event: "started", who: "Sam Rivera" });
     expect(out[2]).toBeNull();
     expect(out[3]).toMatchObject({ kind: "step", event: "web_search", who: "↳ 2762f4 Sam Rivera" });
-    expect(out[4]).toMatchObject({ kind: "subagent", event: "finished (done)" });
+    expect(out[4]).toMatchObject({ kind: "subagent", event: "news from helpers" });
   });
 
   test("a scheduled wake-up says what it is for", () => {

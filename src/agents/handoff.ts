@@ -5,7 +5,7 @@
  *
  * The event's text is the agent's task. The agent works in the
  * conversation's folder, and its finished result wakes the conversation the
- * way any agent's does (spawn.ts notifyParent), so the person hears of it
+ * way any helper's does (news.ts), so the person hears of it
  * once, from the conversation, with the work already done.
  *
  * The engine is stored by name, and so is everything it was given (the brief
@@ -96,7 +96,6 @@ export async function dispatchHandoff(args: {
         engine: args.handoff.engine,
         brief: args.handoff.engine === MODEL_ENGINE ? undefined : args.handoff.brief,
       },
-      undefined,
       args.launchEnv ?? ((key, sandbox) => toolEnv(args.config, key, sandbox)),
     );
     return { ok: true, agent };

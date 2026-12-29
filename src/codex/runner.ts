@@ -119,7 +119,7 @@ export function buildCodexExecArgs(input: CodexExecArgsInput): string[] {
   );
   if (input.ephemeral) args.push("--ephemeral");
   if (input.outputSchemaPath) args.push("--output-schema", input.outputSchemaPath);
-  // Codex's own sub-agents stay off: the harness has its own (spawn_agent),
+  // Codex's own sub-agents stay off: the harness has its own (start_job),
   // tracked and watched, and a model that is told to "spawn an agent" must
   // not find a second tool of that name. `features.multi_agent=false` below
   // does this only for models on the legacy tool selection. gpt-6.3-astra is

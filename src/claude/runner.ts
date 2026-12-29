@@ -601,7 +601,7 @@ export async function runClaude(
     "--permission-mode",
     "bypassPermissions",
     // Workers must not spawn Claude Code subagents — the harness has its own
-    // agent system (spawn_agent/spawn_team) with tracking and completion
+    // agent system (start_job) with tracking and completion
     // events. This replaces the old ~/.claude/settings.json `Deny(Task)`
     // rule, which was malformed (matched no tool) and only produced stderr
     // warnings on every worker spawn.
@@ -1446,7 +1446,7 @@ function runProcess(
             .trim();
           if (text) lastAssistantText = text;
           // Log tool_use events so audit trail shows what the model called
-          // mid-turn (skills, send_message, spawn_agent, schedule_reminder, etc.).
+          // mid-turn (skills, send_message, start_job, schedule_reminder, etc.).
           for (const b of blocks) {
             if (b.type === "tool_use") {
               toolUseCount++;

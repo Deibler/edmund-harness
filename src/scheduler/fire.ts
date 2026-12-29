@@ -1,5 +1,10 @@
 import { type DispatchResult, dispatchHandoff } from "../agents/handoff.ts";
-import { MERGED_HEAD, TOOL_JOB_HEAD, mergeCompletionEvents } from "../agents/messages.ts";
+import {
+  MERGED_HEAD,
+  NEWS_HEAD,
+  TOOL_JOB_HEAD,
+  mergeCompletionEvents,
+} from "../agents/messages.ts";
 import {
   type OperatorAlert,
   isAuthFailure,
@@ -233,7 +238,7 @@ export async function fireJob(
   // Grace period: if the job is firing significantly after its scheduled
   // time (daemon was down, auth issues, etc.), skip it rather than deliver
   // a stale morning brief at noon. One-shot system events (pokes, retries,
-  // agent-done) have gracePeriodMs=null and always fire. So does a grace of
+  // agent-news) have gracePeriodMs=null and always fire. So does a grace of
   // 0, which the tool documents as "always fire": rows written before
   // graceFromMinutes (mcp/tools/cron.ts) stored it as 0 ms.
   if (job.gracePeriodMs !== null && job.gracePeriodMs !== undefined && job.gracePeriodMs > 0) {
@@ -714,7 +719,7 @@ async function runAndDeliver(
 /** Wake-ups that carry a finished result: worth showing to a running turn. */
 export function isResultWakeUp(systemEvent: string): boolean {
   const kind = classifyEvent(systemEvent);
-  return kind === "agent-done" || kind === "team-done" || kind === "bg-job-done";
+  return kind === "agent-news" || kind === "bg-job-done";
 }
 
 /**
@@ -738,9 +743,8 @@ export function resultNote(systemEvent: string): string {
 export function classifyEvent(systemEvent: string): string {
   if (systemEvent.startsWith("Self-poke:")) return "poke";
   if (systemEvent.startsWith("[Retry")) return "retry";
-  if (systemEvent.startsWith("A sub-agent you spawned")) return "agent-done";
-  if (systemEvent.startsWith("An agent team has finished")) return "team-done";
-  if (systemEvent.startsWith(MERGED_HEAD)) return "agent-done";
+  if (systemEvent.startsWith(NEWS_HEAD)) return "agent-news";
+  if (systemEvent.startsWith(MERGED_HEAD)) return "agent-news";
   if (systemEvent.startsWith(TOOL_JOB_HEAD)) return "bg-job-done";
   if (systemEvent.startsWith("[System recovery check")) return "recovery";
   return "scheduled";

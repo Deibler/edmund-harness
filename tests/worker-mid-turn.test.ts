@@ -209,9 +209,8 @@ describe("a caller can learn whether its message joined", () => {
 
 describe("a finished result is shown to a running turn first", () => {
   test("result wake-ups are recognised; ordinary scheduled events are not", () => {
-    expect(isResultWakeUp("A sub-agent you spawned has finished.\n\nreport")).toBe(true);
+    expect(isResultWakeUp("News from your helpers.\n\nreport")).toBe(true);
     expect(isResultWakeUp("Background tool job finished (status: done).")).toBe(true);
-    expect(isResultWakeUp("An agent team has finished its work.")).toBe(true);
     expect(isResultWakeUp("Daily game: build today's puzzle")).toBe(false);
     expect(isResultWakeUp("Self-poke: check the build")).toBe(false);
   });

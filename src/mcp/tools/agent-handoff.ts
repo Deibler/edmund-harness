@@ -26,7 +26,7 @@ export function agentOption(config: Config | undefined) {
   // A context built without a config (a test's) offers the model engine only.
   const engines = config ? availableEngines(config) : [];
   const names = [
-    `"${MODEL_ENGINE}" (a sub-agent like spawn_agent's)`,
+    `"${MODEL_ENGINE}" (a helper like the ones start_job starts)`,
     ...engines.map((e) => `"${e.name}"${e.description ? ` (${e.description})` : ""}`),
   ];
   return z

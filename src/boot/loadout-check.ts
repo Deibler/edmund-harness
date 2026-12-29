@@ -76,7 +76,7 @@ export function roleWarnings(
 }
 
 /** `agentModel` is [claude].agent_model. A bad one used to surface only when
- *  each spawn_agent failed in turn; at boot it is one line in the log.
+ *  each helper failed in turn; at boot it is one line in the log.
  *  `roles` is every other setting that names a CLI's model (cliModelRoles). */
 export function checkLoadout(
   model?: string,

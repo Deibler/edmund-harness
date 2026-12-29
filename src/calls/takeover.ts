@@ -5,7 +5,7 @@
  * time. If Edmund is mid-turn in that conversation when they call, the turn
  * has to let go before he can talk. It is asked first: the running turn is
  * shown a message at its next tool step telling it to hand its work to an
- * agent (handoff_current_work, which packages what is done and what remains)
+ * agent (start_job, with what is done and what remains in its brief)
  * and stop. The model knows its own progress better than anything here could.
  *
  * If it has not let go by the time the call should be answered, the turn is
@@ -39,8 +39,8 @@ const RELEASE_MS = 3_000;
 export function handoffNotice(label: string): string {
   return [
     `[FaceTime] ${label} is calling you right now.`,
-    "Hand off what you are doing with handoff_current_work, with everything the agent needs to finish it,",
-    "then end this turn with one short line. You take the call next, and the agent's result comes back to you.",
+    "Hand off what you are doing with start_job: what is done, what is left, and everything a helper needs to finish it,",
+    "then end this turn with one short line. You take the call next, and the helper's result comes back to you.",
   ].join(" ");
 }
 

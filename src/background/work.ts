@@ -19,7 +19,8 @@ export type WorkItem = {
   /** What it is for: an agent's title or task, a tool job's tool. */
   what: string;
   state: WorkState;
-  /** Beside `state`: an agent's role and team, why it stopped. */
+  /** Beside `state`: a helper's name, role and job, why it stopped. */
+  name: string | null;
   role: string | null;
   teamId: string | null;
   engine: string | null;
@@ -37,6 +38,7 @@ function agentWork(a: Agent): WorkItem {
     sessionKey: a.parentSessionKey,
     what: a.title ?? oneLine(a.task),
     state: isWaiting(a) ? "waiting" : a.status === "pending" ? "running" : a.status,
+    name: a.name,
     role: a.role,
     teamId: a.teamId,
     engine: a.engine,
@@ -53,6 +55,7 @@ function toolWork(j: BgJob): WorkItem {
     sessionKey: j.sessionKey,
     what: j.toolName,
     state: j.status === "pending" ? "running" : j.status,
+    name: null,
     role: null,
     teamId: null,
     engine: null,

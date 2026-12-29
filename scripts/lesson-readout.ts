@@ -83,7 +83,7 @@ for (const c of calls) if (!firstCalls.has(c.title)) firstCalls.set(c.title, c);
 const written = new Map<string, Call>();
 for (const c of calls) if (c.ok && !written.has(c.title)) written.set(c.title, c);
 
-/** What began a turn: a message, or a fire by its kind (scheduled, agent-done, bg-job-done). */
+/** What began a turn: a message, or a fire by its kind (scheduled, agent-news, bg-job-done). */
 type Start = { at: number; session: string; by: string };
 const starts: Start[] = [
   ...readChannel(logs, "message", sinceMs)

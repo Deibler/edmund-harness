@@ -92,6 +92,16 @@ export type WatchServer = { address: WatchAddress; stop: () => void; slowest: ()
  */
 export type Annotate = (session: string, call: ToolCall, response: unknown) => string | null;
 
+/** What waits in the channel for a helper on Codex, and counts as read once
+ *  it is returned (`takePosts`, src/agents/feed.ts). */
+export type HelperPosts = (session: string) => string | null;
+
+export type HookExtras = {
+  annotate?: Annotate;
+  helperPosts?: HelperPosts;
+  now?: () => number;
+};
+
 export type HookAnswerer = {
   answer: (req: Request) => Promise<Response>;
   /** The longest a call has been held before it ran, in ms. */
@@ -107,8 +117,7 @@ export function hookAnswerer(
   watch: Pick<Watch, "before" | "after">,
   control: Control,
   keyOf: () => string,
-  annotate?: Annotate,
-  now: () => number = () => performance.now(),
+  { annotate, helperPosts, now = () => performance.now() }: HookExtras = {},
 ): HookAnswerer {
   let slowestMs = 0;
   async function answer(req: Request): Promise<Response> {
@@ -150,12 +159,18 @@ export function hookAnswerer(
         } catch (err) {
           failed = err as Error;
         }
-        // A message that arrived for a Codex turn while it works, handed
-        // over at this tool step. Taken last and only with time to spare: it
-        // counts as seen from here, and an answer that came after the hook
-        // gave up would lose it.
+        // What arrived for a Codex turn, or a helper on Codex, while it
+        // works, handed over at this tool step. Taken last and only with
+        // time to spare: it counts as seen from here, and an answer that
+        // came after the hook gave up would lose it.
         const inTime = now() - arrived < HOOK_TIMEOUT_SECONDS.after * 500;
-        const waiting = inTime ? takeForCodexTurn(session, url.searchParams.get("turn")) : null;
+        const waiting = !inTime
+          ? null
+          : session.startsWith("agent:")
+            ? url.searchParams.get("cli") === "codex" && helperPosts
+              ? helperPosts(session)
+              : null
+            : takeForCodexTurn(session, url.searchParams.get("turn"));
         const context = [note, waiting].filter((part) => part).join("\n\n");
         if (failed) {
           if (!context) throw failed;
@@ -184,10 +199,10 @@ export function serveWatch(
   watch: Watch,
   dataDir: string,
   control: Control,
-  annotate?: Annotate,
+  extras: Omit<HookExtras, "now"> = {},
 ): WatchServer {
   let key = "";
-  const hooks = hookAnswerer(watch, control, () => key, annotate);
+  const hooks = hookAnswerer(watch, control, () => key, extras);
   const listen = (port: number) =>
     Bun.serve({
       hostname: "127.0.0.1",

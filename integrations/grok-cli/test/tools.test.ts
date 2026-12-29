@@ -7,6 +7,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { JobStore } from "../../../src/agents/job-store.ts";
 import { AgentStore } from "../../../src/agents/store.ts";
 import type { Config } from "../../../src/config/config.ts";
 import type { ToolContext } from "../../../src/mcp/context.ts";
@@ -147,6 +148,7 @@ describe("one chat's Grok work stays its own", () => {
         parentSessionKey,
         task: "t",
         engine,
+        teamId: new JobStore(store).create({ sessionKey: parentSessionKey, title: "t" }).id,
         ...(cliSessionId ? { continueSession: cliSessionId } : {}),
       },
       { sandboxPath: dir, resultPath: join(dir, "result.md"), logPath: join(dir, "log") },
@@ -162,16 +164,18 @@ describe("one chat's Grok work stays its own", () => {
     expect(textOf(r1 as ToolResult)).toContain("no agent");
     const r2 = await t.grok_message?.handler({ agent_id: mine.id, message: "hi" });
     expect(r2?.isError).toBe(true);
-    expect(textOf(r2 as ToolResult)).toContain("not a Grok one");
+    expect(textOf(r2 as ToolResult)).toContain("not a Grok agent");
   });
 
-  test("a running agent gets the message in its inbox", async () => {
+  test("a running agent gets the message in its channel", async () => {
     const t = tools({ bin: process.execPath }, dataDir);
     const mine = agent(ME, ENGINE);
     const r = await t.grok_message?.handler({ agent_id: mine.id, message: "use blue" });
     expect(r?.isError).toBeUndefined();
     expect(textOf(r as ToolResult)).toContain("Queued");
-    expect(readFileSync(join(mine.sandboxPath, "inbox.jsonl"), "utf8")).toContain("use blue");
+    expect(new JobStore(store).posts(mine.teamId!)).toMatchObject([
+      { author: "edmund", to: mine.id, kind: "message", body: { text: "use blue" }, urgent: false },
+    ]);
   });
 
   test("a finished agent with no conversation cannot be carried on", async () => {

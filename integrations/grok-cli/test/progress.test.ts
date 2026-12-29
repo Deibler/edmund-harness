@@ -166,7 +166,7 @@ describe("the report", () => {
       now,
     });
     expect(done).toContain(
-      'ag1 finished (done) 3 min ago, after 4 steps. Its report: read_agent_result("ag1").',
+      "ag1 finished (done) 3 min ago, after 4 steps. Its report came to you when it finished.",
     );
     expect(done).not.toContain("Made so far");
     expect(done).not.toContain("Tell the person");

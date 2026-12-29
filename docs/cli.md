@@ -175,8 +175,13 @@ edmund cron delete <id>
 edmund cron cancel-pokes <session>
 
 edmund agents list [--status waiting|running|done|failed|canceled] [--session K]  # tool jobs too
-edmund agents cancel <id>
+edmund agents channel <job> [--helper NAME] [--kind finding|decision|question|...] [--follow]
+edmund agents post <job> "text"      # to that conversation's Edmund, who passes it on
+edmund agents stop <job | helper>
 ```
+
+`post` and `stop` are the operator's: from inside a conversation or a helper
+they are refused, because what they do is put down as the operator's word.
 
 ## Skills
 

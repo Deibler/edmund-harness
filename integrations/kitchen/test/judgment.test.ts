@@ -240,7 +240,6 @@ test("judgement modules contain no direct model-provider call", () => {
   for (const file of files) {
     const source = readFileSync(join(root, file), "utf8");
     expect(source).not.toContain("api.openrouter.ai");
-    expect(source).not.toContain("spawn_agent");
-    expect(source).not.toContain("spawn_team");
+    expect(source).not.toContain("start_job");
   }
 });

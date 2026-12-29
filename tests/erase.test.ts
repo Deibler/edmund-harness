@@ -98,9 +98,15 @@ const ERASED: Record<string, (p: Someone, key: string) => Row> = {
     parent_session_key: key,
     pid: null,
     status: "done",
-    team_id: `team-${p.mark}`,
+    team_id: `job-${p.mark}`,
   }),
-  "agents.db team_done": (p) => ({ team_id: `team-${p.mark}` }),
+  "agents.db jobs": (p, key) => ({
+    id: `job-${p.mark}${key === p.key ? "" : "-task"}`,
+    session_key: key,
+  }),
+  "agents.db posts": (p) => ({ job_id: `job-${p.mark}` }),
+  "agents.db post_reads": (p) => ({ job_id: `job-${p.mark}`, agent_id: `ag-${p.mark}` }),
+  "agents.db claims": (p) => ({ job_id: `job-${p.mark}` }),
   "bg_jobs.db bg_jobs": (_p, key) => ({ session_key: key, pid: null, status: "done" }),
   "triggers.db triggers": byKey,
   "refresh.db refresh_scripts": byKey,
@@ -591,7 +597,7 @@ test("a folder is not removed because a row says it is an agent's", async () => 
       sandbox_path: path,
       status: "done",
     });
-    withDb("agents.db", (db) => db.exec("DELETE FROM team_done"));
+    withDb("agents.db", (db) => db.exec("DELETE FROM jobs"));
     await erase();
     expect(existsSync(theirs)).toBe(true);
   }

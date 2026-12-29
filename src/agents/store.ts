@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { openDb } from "../db/open.ts";
 import { inThreads, threadsOf } from "../sessions/key.ts";
 import { genId } from "../util/ids.ts";
+import { createJobTables, insertPost } from "./job-schema.ts";
+import type { Stopper } from "./job-types.ts";
 import {
   type Agent,
   type AgentInput,
@@ -17,12 +19,12 @@ import {
  * the codebase has one style for persistent queues: create on init, WAL
  * mode, plain prepared statements, explicit row-to-type mapping.
  *
- * Schema columns for `team_id` / `role` are reserved for Phase 2 (agent
- * teams with orchestrator + workers) so the single-agent Phase 1 doesn't
- * require a later migration.
+ * `team_id` is the job a helper works on (job-store.ts). Rows from before
+ * 2026-12-30 have a team's id or none, and no job.
  */
 export class AgentStore {
-  private db: Database;
+  /** For the job's own tables, over this connection (job-store.ts). */
+  readonly db: Database;
 
   constructor(dataDir: string) {
     mkdirSync(dataDir, { recursive: true });
@@ -82,6 +84,11 @@ export class AgentStore {
       "title TEXT",
       // Waiting for a place to run (agents/capacity.ts).
       "queued_at INTEGER",
+      // What the channel and the person call it, and what it says it is doing.
+      "name TEXT",
+      "status_line TEXT",
+      // The post it handed its work in with (finish_work). Null until it has.
+      "report_seq INTEGER",
     ]) {
       try {
         this.db.exec(`ALTER TABLE agents ADD COLUMN ${column}`);
@@ -89,11 +96,7 @@ export class AgentStore {
         // Column already exists.
       }
     }
-    // One row per team whose team-done event went out: the claim that keeps
-    // two members settling at the same moment from waking the parent twice.
-    this.db.exec(
-      "CREATE TABLE IF NOT EXISTS team_done (team_id TEXT PRIMARY KEY, fired_at INTEGER NOT NULL)",
-    );
+    createJobTables(this.db);
   }
 
   create(
@@ -124,13 +127,16 @@ export class AgentStore {
       interruptedAt: null,
       engine: input.engine ?? MODEL_ENGINE,
       queuedAt: input.waiting ? Date.now() : null,
+      name: input.name ?? null,
+      statusLine: null,
+      reportSeq: null,
     };
     this.db
       .query(
         `INSERT INTO agents(id, parent_session_key, task, status, pid, spawned_at, finished_at,
          sandbox_path, result_path, log_path, exit_code, team_id, role, delivered_at, engine,
-         cli_session_id, title, queued_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+         cli_session_id, title, queued_at, name)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       )
       .run(
         agent.id,
@@ -151,6 +157,7 @@ export class AgentStore {
         agent.cliSessionId,
         agent.title,
         agent.queuedAt,
+        agent.name,
       );
     return agent;
   }
@@ -305,18 +312,24 @@ export class AgentStore {
    * runner in between has no pid in the earlier read). `onlyFrom` settles
    * only from the status the caller judged: the reaper's "never started"
    * must not land on a runner that has just started.
+   *
+   * One that did not hand its work in is said so in its job's channel here,
+   * in the same write: every way a helper can end comes through this, so
+   * whoever waits on it hears of all of them.
    */
   finishIfActive(
     id: string,
-    status: AgentStatus,
+    status: "done" | "failed" | "canceled",
     exitCode: number | null,
     stopReason: string | null = null,
     onlyFrom?: AgentStatus,
+    by: Stopper | "harness" = "harness",
   ): { pid: number | null; from: AgentStatus } | null {
     return this.immediate(() => {
-      const row = this.db.query("SELECT status, pid FROM agents WHERE id=?").get(id) as {
+      const row = this.db.query("SELECT status, pid, team_id FROM agents WHERE id=?").get(id) as {
         status: AgentStatus;
         pid: number | null;
+        team_id: string | null;
       } | null;
       if (!row || (row.status !== "pending" && row.status !== "running")) return null;
       if (onlyFrom && row.status !== onlyFrom) return null;
@@ -327,8 +340,29 @@ export class AgentStore {
            WHERE id=?`,
         )
         .run(status, Date.now(), exitCode, stopReason, id);
+      if (status !== "done" && row.team_id && this.hasJob(row.team_id)) {
+        insertPost(this.db, {
+          jobId: row.team_id,
+          author: "harness",
+          kind: "ended",
+          body: { agent: id, status, why: stopReason ?? "it stopped without saying why", by },
+        });
+      }
       return { pid: row.pid, from: row.status };
     });
+  }
+
+  private hasJob(id: string): boolean {
+    return this.db.query("SELECT 1 FROM jobs WHERE id = ?").get(id) !== null;
+  }
+
+  setStatusLine(id: string, line: string): void {
+    this.db.query("UPDATE agents SET status_line=? WHERE id=?").run(line, id);
+  }
+
+  /** It handed its work in, in this post. */
+  setReport(id: string, seq: number): void {
+    this.db.query("UPDATE agents SET report_seq=? WHERE id=?").run(seq, id);
   }
 
   /**
@@ -345,9 +379,11 @@ export class AgentStore {
     const mine = threadsOf(sessionKey);
     const theirs = `FROM agents WHERE ${inThreads("parent_session_key")}`;
     return this.immediate(() => {
-      this.db
-        .query(`DELETE FROM team_done WHERE team_id IN (SELECT team_id ${theirs})`)
-        .run(...mine);
+      const jobs = `(SELECT id FROM jobs WHERE ${inThreads("session_key")})`;
+      for (const table of ["posts", "post_reads", "claims"]) {
+        this.db.query(`DELETE FROM ${table} WHERE job_id IN ${jobs}`).run(...mine);
+      }
+      this.db.query(`DELETE FROM jobs WHERE ${inThreads("session_key")}`).run(...mine);
       return this.db.query(`DELETE ${theirs}`).run(...mine).changes;
     });
   }
@@ -363,47 +399,6 @@ export class AgentStore {
 
   markDelivered(id: string): void {
     this.db.query("UPDATE agents SET delivered_at=? WHERE id=?").run(Date.now(), id);
-  }
-
-  /**
-   * Team members that never started (spawn failure, runner crashed before
-   * claiming) settle as failed after `pendingStaleMs`, so one of them cannot
-   * hold the team open. Members that are running are the reaper's to judge,
-   * by their heartbeat: this used to fail every member older than 15
-   * minutes, working or not, without stopping it.
-   */
-  failStalePending(teamId: string, pendingStaleMs: number): number {
-    const now = Date.now();
-    const res = this.db
-      .query(
-        `UPDATE agents SET status='failed', finished_at=?, exit_code=NULL, pid=NULL,
-           stop_reason='never started'
-         WHERE team_id=? AND status='pending' AND queued_at IS NULL
-           AND COALESCE(resumed_at, spawned_at) < ?`,
-      )
-      .run(now, teamId, now - pendingStaleMs);
-    return Number(res.changes ?? 0);
-  }
-
-  /** True for the one caller that gets to send this team's team-done event. */
-  claimTeamDone(teamId: string): boolean {
-    const res = this.db
-      .query("INSERT OR IGNORE INTO team_done(team_id, fired_at) VALUES (?, ?)")
-      .run(teamId, Date.now());
-    return Number(res.changes ?? 0) > 0;
-  }
-
-  /**
-   * Returns true if every non-canceled agent in the team has a terminal
-   * status (done | failed). Used by the runner to decide whether to fire
-   * a team-completion notification instead of a per-member one.
-   */
-  teamFullySettled(teamId: string): boolean {
-    const rows = this.db
-      .query("SELECT status FROM agents WHERE team_id = ? AND status != 'canceled'")
-      .all(teamId) as Array<{ status: string }>;
-    if (rows.length === 0) return false;
-    return rows.every((r) => r.status === "done" || r.status === "failed");
   }
 
   /**
@@ -425,10 +420,12 @@ export class AgentStore {
     return (rows as RawRow[]).map(rowToAgent);
   }
 
-  /** Members of a team, oldest-spawned first (so orchestration order is preserved). */
+  /** Everyone on a job, in the order they were started. */
   listTeam(teamId: string): Agent[] {
     const rows = this.db
-      .query("SELECT * FROM agents WHERE team_id = ? ORDER BY spawned_at ASC")
+      .query(
+        "SELECT * FROM agents WHERE team_id = ? ORDER BY COALESCE(queued_at, spawned_at), rowid",
+      )
       .all(teamId);
     return (rows as RawRow[]).map(rowToAgent);
   }
@@ -458,6 +455,9 @@ type RawRow = {
   resumed_at: number | null;
   interrupted_at: number | null;
   queued_at: number | null;
+  name: string | null;
+  status_line: string | null;
+  report_seq: number | null;
 };
 
 function rowToAgent(row: RawRow): Agent {
@@ -485,6 +485,9 @@ function rowToAgent(row: RawRow): Agent {
     interruptedAt: row.interrupted_at ?? null,
     engine: row.engine || MODEL_ENGINE,
     queuedAt: row.queued_at ?? null,
+    name: row.name ?? null,
+    statusLine: row.status_line ?? null,
+    reportSeq: row.report_seq ?? null,
   };
 }
 

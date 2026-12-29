@@ -20,9 +20,9 @@ export type MirrorBackgroundJob = {
  * Watches the sub-agents the mirror session is still waiting on.
  *
  * Polling looks crude next to an event, but the agents table is genuinely the
- * only shared truth here: `spawn_agent` runs inside an MCP subprocess, not the
+ * only shared truth here: `start_job` runs inside an MCP subprocess, not the
  * daemon, so nothing in this process ever sees a job being created. The same
- * table is what `list_agents` reads, and the query is a covering index hit on
+ * table is what `read_job` reads, and the query is a covering index hit on
  * `(parent_session_key, status)`.
  *
  * Why it exists at all: a long job is normally started by a turn that then

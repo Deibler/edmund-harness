@@ -10,7 +10,8 @@ import {
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { finishedResult, isCompletionEvent, withInlineResults } from "./agents/messages.ts";
+import { takePosts } from "./agents/feed.ts";
+import { isResultEvent } from "./agents/messages.ts";
 import { AgentStore } from "./agents/store.ts";
 import { startHeartbeat } from "./alerts/heartbeat.ts";
 import { OperatorAlert } from "./alerts/operator-alert.ts";
@@ -234,6 +235,8 @@ async function main() {
   await guardTurnWorkers(config.paths.data_dir);
   clearAbandonedTurnSends(config.paths.data_dir);
 
+  const agentStore = new AgentStore(config.paths.data_dir);
+
   // Export keys into the daemon's own env so modules (transcribe-inbound,
   // etc.) that use openai-http can read them. MCP subprocesses still get
   // their own copy via toolEnv().
@@ -402,7 +405,7 @@ async function main() {
         chatDb,
         contacts,
         store: new IdeationStore(config.paths.data_dir),
-        agents: new AgentStore(config.paths.data_dir),
+        agents: agentStore,
         // Its own handle on the transcript: the channel's store is made
         // further down, and this only reads.
         sms: config.sms.enabled ? new SmsStore(config.paths.data_dir) : null,
@@ -607,6 +610,7 @@ async function main() {
     chatGuidsOf: (sessionKey) => chatGuidsForSession(sessionKey, chatDb, contacts),
     configPath: resolve("./config.toml"),
     logsDir: resolve(config.paths.logs_dir),
+    helperPosts: (sessionKey) => takePosts(agentStore, sessionKey),
     // What this conversation has settled, beside the result that names it.
     annotate: (sessionKey, call, response) => {
       const shown = settledBeside.note(
@@ -870,8 +874,7 @@ async function main() {
       })
     : null;
   if (website && askPlain) {
-    const agents = new AgentStore(config.paths.data_dir);
-    plainWords = startPlainWords(config, website.store.db, { agents, crons }, askPlain);
+    plainWords = startPlainWords(config, website.store.db, { agents: agentStore, crons }, askPlain);
   }
   if (website) {
     attachWebTranscript(chatDb, config, config.paths.data_dir);
@@ -1345,7 +1348,6 @@ async function main() {
   const instantShareReapInterval = setInterval(() => void runInstantShareReap(), 60_000);
   instantShareReapInterval.unref?.();
 
-  const agentStore = new AgentStore(config.paths.data_dir);
   const bgJobStore = new BgJobStore(config.paths.data_dir);
   // Belt-and-suspenders cleanup after the 2026-05-18 wake-recovery
   // spam: (a) suppress any old finished-without-wake rows so the
@@ -1430,6 +1432,7 @@ async function main() {
       bgJobStore,
       activeSessions,
       recentThread: (key, guid, sinceMs) => wakeThread(key, guid, deps, sinceMs),
+      onWakeUp: () => scheduler.poke(),
     });
   };
   if (catchUp) void catchUp.drained.then(startRecovery);
@@ -1664,10 +1667,7 @@ async function main() {
       scheduler.poke();
     },
     expediteWakeUps: (sessionKey) => {
-      const moved = crons.expedite(sessionKey, isCompletionEvent, (event) =>
-        withInlineResults(event, (id) => finishedResult(agentStore, id, sessionKey)),
-      );
-      if (moved > 0) scheduler.poke();
+      if (crons.expedite(sessionKey, isResultEvent) > 0) scheduler.poke();
     },
     alert: (message) => void alert.notify({ category: "facetime", error: message }),
     state,

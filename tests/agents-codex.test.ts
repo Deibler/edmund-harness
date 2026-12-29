@@ -16,12 +16,11 @@ import { spawn } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { postToAgent } from "../src/agents/inbox.ts";
+import { JobStore } from "../src/agents/job-store.ts";
 import { resumeInterruptedAgents } from "../src/agents/resume.ts";
 import type { LaunchEnvFor } from "../src/agents/spawn.ts";
 import { AgentStore } from "../src/agents/store.ts";
 import type { Agent } from "../src/agents/types.ts";
-import { CronStore } from "../src/cron/store.ts";
 
 const root = join(import.meta.dir, "..");
 const dirs: string[] = [];
@@ -63,12 +62,16 @@ function fixture() {
   mkdirSync(join(dataDir, "run"), { recursive: true });
   writeFileSync(join(dataDir, "run", "mcp.json"), JSON.stringify({ mcpServers: {} }));
   const store = new AgentStore(dataDir);
-  const crons = new CronStore(dataDir);
+  const jobs = new JobStore(store);
   const record = join(dataDir, "calls.jsonl");
   const sb = join(dataDir, "sb", "agents", "a1");
   mkdirSync(sb, { recursive: true });
   const agent = store.create(
-    { parentSessionKey: PARENT, task: "find three sources" },
+    {
+      parentSessionKey: PARENT,
+      task: "find three sources",
+      teamId: jobs.create({ sessionKey: PARENT, title: "Three sources" }).id,
+    },
     { sandboxPath: sb, resultPath: join(sb, "result.md"), logPath: join(sb, "agent.log") },
   );
   const env = (extra: Record<string, string> = {}): Record<string, string> => ({
@@ -76,6 +79,7 @@ function fixture() {
     PATH: `${fakeBin}:${process.env.PATH}`,
     EDMUND_AGENT_MODEL: "gpt-test-9",
     EDMUND_HOST_ACCESS: "full",
+    EDMUND_SESSION_TIER: "operator",
     EDMUND_DATA_DIR: dataDir,
     FAKE_RECORD_FILE: record,
     ...extra,
@@ -85,7 +89,7 @@ function fixture() {
       .trim()
       .split("\n")
       .map((l) => JSON.parse(l) as { argv: string[]; told: string });
-  return { dataDir, store, crons, agent, env, calls };
+  return { dataDir, store, jobs, agent, env, calls };
 }
 
 /** The real runner, started as the daemon starts it. */
@@ -96,7 +100,6 @@ function run(f: ReturnType<typeof fixture>, a: Agent, extra: Record<string, stri
     env: {
       ...f.env(extra),
       AGENT_ID: a.id,
-      AGENT_TASK: a.task,
       AGENT_SANDBOX: a.sandboxPath,
       AGENT_RESULT: a.resultPath,
       AGENT_LOG: a.logPath,
@@ -133,7 +136,12 @@ describe("a sub-agent on a Codex model", () => {
     const f = fixture();
     const exited = run(f, f.agent, { FAKE_CODEX_MODE: "slow-finish", FAKE_CODEX_WAIT_MS: "1500" });
     expect(await waitFor(() => f.store.get(f.agent.id)?.cliSessionId != null)).toBe(true);
-    postToAgent(f.agent.sandboxPath, "also check the fourth source");
+    f.jobs.post({
+      jobId: f.agent.teamId!,
+      author: "edmund",
+      kind: "message",
+      body: { text: "also check the fourth source" },
+    });
     expect(await exited).toBe(0);
 
     const calls = f.calls();
@@ -156,7 +164,6 @@ describe("a sub-agent on a Codex model", () => {
     const launchEnv: LaunchEnvFor = () => f.env();
     const out = resumeInterruptedAgents({
       store: f.store,
-      crons: f.crons,
       dataDir: f.dataDir,
       launchEnv,
       alive: () => false,
@@ -174,12 +181,20 @@ describe("a sub-agent on a Codex model", () => {
     expect(readFileSync(f.agent.resultPath, "utf8")).toBe("carried on: told I was cut off");
   }, 30_000);
 
+  test("an answer in words hands nothing in; it is asked once, and then it has failed", async () => {
+    const f = fixture();
+    expect(await run(f, f.agent, { FAKE_CODEX_MODE: "talk" })).toBe(1);
+    expect(f.calls()).toHaveLength(2);
+    expect(f.calls()[1]!.told).toContain("without calling finish_work");
+    expect(f.store.get(f.agent.id)).toMatchObject({ status: "failed", reportSeq: null });
+  }, 30_000);
+
   test("a model this account cannot use is reported as that, in the CLI's words", async () => {
     const f = fixture();
     expect(await run(f, f.agent, { FAKE_CODEX_MODE: "model404" })).toBe(1);
     const row = f.store.get(f.agent.id)!;
     expect(row.status).toBe("failed");
-    const result = readFileSync(f.agent.resultPath, "utf8");
+    const result = row.stopReason!;
     expect(result).toContain("the configured agent model (gpt-test-9) is unavailable");
     expect(result).toContain("not supported when using Codex with a ChatGPT account");
   }, 30_000);

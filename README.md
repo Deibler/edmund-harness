@@ -220,7 +220,7 @@ portal. Every decision is written to a file you can read.
 
 ### Reads skills on demand
 
-Twenty nine skills ship, from delegating to sub-agents and deep research to
+Twenty three skills ship, from giving work to helpers to
 video editing and sharing a web page through a temporary URL. The model lists
 them, reads the one it needs, and follows it. The model can also write skills
 for itself, publish them to other conversations with a consent step that

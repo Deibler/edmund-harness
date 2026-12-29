@@ -714,7 +714,7 @@ describe("MirrorOrchestrator false-wake rejection", () => {
 /**
  * The roster says what Edmund is off doing while he is off doing it.
  *
- * The model cannot supply this: `spawn_agent` runs inside an MCP subprocess,
+ * The model cannot supply this: `start_job` runs inside an MCP subprocess,
  * so the turn that started a job ends without ever learning whether it is
  * still running. A roster the model wrote would be a claim about the past.
  */

@@ -96,7 +96,7 @@ account's credit, apart from that allowance; when the credit is spent, a
 
 One tool searches and one reads: `web_search` (Brave) and `web_fetch` (with an
 SSRF guard that refuses private addresses on every hop). `check_bg_job`
-looks at one long running fetch, and `list_agents` lists them.
+looks at one long running fetch, and `read_job` with no job lists them.
 
 `web_fetch` reads HTML, plain text, JSON and PDFs (through `pdftotext`).
 There are three ways to a page (`src/web/read-page.ts`), each a different
@@ -167,14 +167,29 @@ models. Details in integrations/printer/README.md and the `printing` skill.
 
 See [proactive.md](proactive.md).
 
-## Agents and research
+## Helpers
+
+Edmund's side of a job. See [helpers.md](helpers.md).
 
 | Tool | What it does |
 |---|---|
-| `spawn_agent`, `check_agent`, `list_agents`, `read_agent_result`, `cancel_agent` | Detached sub-agents that work in the session's sandbox and report back |
-| `handoff_current_work` | Hand the current task to a fresh agent |
-| `spawn_team`, `list_team`, `read_team_results`, `cancel_team` | Several agents on one question |
-| `deep_research` | Plan sub-queries, fan out researchers, synthesise when the last one finishes |
+| `start_job` | Give work to one or more helpers, or add helpers to a job |
+| `post_to_job` | Answer, correct or tell helpers something, or record a decision |
+| `mark_wrong` | Strike out something posted that turned out wrong |
+| `read_job` | One job's channel and results, or everything running |
+| `stop_job` | Stop a job, or one helper on it |
+
+What a helper has in place of the tools that reach people:
+
+| Tool | What it does |
+|---|---|
+| `post_update` | Tell the others something, or set the line that says what it is doing |
+| `post_finding` | Something found out: what was seen, where, and what it means |
+| `ask_question` | Ask Edmund, and go on with a best guess |
+| `report_blocked` | Say it cannot go on, and what it needs |
+| `claim_part` | Take a part of the work, unless someone has |
+| `read_channel` | Look something up in the job's channel |
+| `finish_work` | Hand the work in. Nothing else does |
 
 ## Skills
 

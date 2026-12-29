@@ -3,6 +3,8 @@
  * place that settles what nothing else will and starts what is waiting.
  */
 import { DEFAULT_MAX_RUNNING, takeNextInLine } from "../agents/capacity.ts";
+import { JobStore } from "../agents/job-store.ts";
+import { endFinishedJobs, ringNews } from "../agents/news.ts";
 import { reapStuckAgents } from "../agents/reaper.ts";
 import { settleStoppedByHand } from "../agents/resume.ts";
 import { type LaunchEnvFor, launchFromLine } from "../agents/spawn.ts";
@@ -15,8 +17,9 @@ import type { BgJobStore } from "./store.ts";
 
 /** Runs that hang, crash or never start are looked for this often. */
 export const SETTLE_EVERY_MS = 60_000;
-/** A free place is filled this soon. One indexed count when nothing waits. */
-export const START_EVERY_MS = 3_000;
+/** A free place is filled, and a helper's question passed on, this soon. A
+ *  few indexed reads when there is nothing to do. */
+export const LOOK_EVERY_MS = 1_000;
 
 export type SweepDeps = {
   agents: AgentStore;
@@ -31,10 +34,10 @@ export type SweepDeps = {
 
 /** Settle what is stuck, each kind on its own: one failing must not stop the other. */
 export function settleStuckWork(deps: SweepDeps): void {
-  const { agents, jobs, crons, dataDir, launchEnv } = deps;
+  const { agents, jobs, crons, dataDir } = deps;
   try {
-    settleStoppedByHand({ store: agents, crons, dataDir, launchEnv });
-    reapStuckAgents(agents, crons, dataDir, { launchEnv });
+    settleStoppedByHand({ store: agents, dataDir });
+    reapStuckAgents(agents, dataDir);
   } catch (err) {
     log.error("agents", "sweep failed", { err: (err as Error).message });
   }
@@ -45,6 +48,16 @@ export function settleStuckWork(deps: SweepDeps): void {
   } catch (err) {
     log.error("bg-jobs", "sweep failed", { err: (err as Error).message });
   }
+}
+
+/**
+ * Pass on what helpers have to say (agents/news.ts). Returns the conversations
+ * woken, whose wake-ups are due at once.
+ */
+export function passOnNews(deps: Pick<SweepDeps, "agents" | "crons">): string[] {
+  const channel = new JobStore(deps.agents);
+  endFinishedJobs(channel);
+  return ringNews(channel, deps.crons);
 }
 
 /** Start the agents that were waiting, as many as there is room for. */

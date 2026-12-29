@@ -4,8 +4,9 @@ import type { AgentStore } from "../agents/store.ts";
 import type { OperatorAlert } from "../alerts/operator-alert.ts";
 import type { BgJobStore } from "../background/store.ts";
 import {
+  LOOK_EVERY_MS,
   SETTLE_EVERY_MS,
-  START_EVERY_MS,
+  passOnNews,
   settleStuckWork,
   startWaitingWork,
 } from "../background/sweep.ts";
@@ -54,6 +55,8 @@ export function wireRecovery(args: {
   bgJobStore: BgJobStore;
   activeSessions: Set<SessionKey>;
   recentThread?: RecentThread;
+  /** A wake-up due now was made: have it looked at now. */
+  onWakeUp: () => void;
 }): {
   recoveryInterval: ReturnType<typeof setInterval>;
   reaperInterval: ReturnType<typeof setInterval>;
@@ -61,6 +64,7 @@ export function wireRecovery(args: {
   outboxDrainInterval: ReturnType<typeof setInterval>;
 } {
   const {
+    onWakeUp,
     config,
     state,
     chatDb,
@@ -181,7 +185,6 @@ export function wireRecovery(args: {
   try {
     const outcome = resumeInterruptedAgents({
       store: agentStore,
-      crons,
       dataDir: config.paths.data_dir,
       launchEnv: agentLaunchEnv,
     });
@@ -207,11 +210,12 @@ export function wireRecovery(args: {
   const reaperInterval = setInterval(() => settleStuckWork(work), SETTLE_EVERY_MS);
   const lineInterval = setInterval(() => {
     try {
+      if (passOnNews(work).length > 0) onWakeUp();
       startWaitingWork(work);
     } catch (err) {
-      log.error("agents", "could not start what is waiting", { err: (err as Error).message });
+      log.error("agents", "could not look after the helpers", { err: (err as Error).message });
     }
-  }, START_EVERY_MS);
+  }, LOOK_EVERY_MS);
 
   return { recoveryInterval, reaperInterval, lineInterval, outboxDrainInterval };
 }

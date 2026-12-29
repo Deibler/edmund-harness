@@ -21,8 +21,8 @@ import { type Ideation, IdeationStore } from "./store.ts";
 
 /**
  * What happens when a build's sub-agent stops, however it stops (finished,
- * crashed, reaped, cancelled): every path goes through notifyParent, which
- * hands ideation builds here instead of the ordinary completion wake-up.
+ * crashed, reaped): every path goes through agents/spawn.ts `settled`, and the
+ * build's job is a quiet one, so nobody is woken for it the ordinary way.
  *
  * The ordinary wake-up tells Edmund to relay the result, and on a failure to
  * "tell the user what came through". For a page nobody asked for, a failure
@@ -276,11 +276,8 @@ export function settleIdeation(deps: SettleDeps, agent: Pick<Agent, "id" | "stat
  * the real stores. Ordinary agents cost one file check: when no page was
  * ever built here, ideations.db does not exist and nothing is opened.
  */
-export function settleIdeationBuild(
-  dataDir: string,
-  agent: Pick<Agent, "id" | "status" | "teamId">,
-): boolean {
-  if (agent.teamId || !existsSync(join(dataDir, "db", "ideations.db"))) return false;
+export function settleIdeationBuild(dataDir: string, agent: Pick<Agent, "id" | "status">): boolean {
+  if (!existsSync(join(dataDir, "db", "ideations.db"))) return false;
   const store = new IdeationStore(dataDir);
   try {
     if (!store.byAgent(agent.id)) return false;

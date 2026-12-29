@@ -724,7 +724,7 @@ export class MirrorOrchestrator {
    * Put the running jobs on the glass, and take them off when they finish.
    *
    * Written by the daemon rather than the model, because the model cannot see
-   * them: `spawn_agent` runs inside an MCP subprocess, so the turn that
+   * them: `start_job` runs inside an MCP subprocess, so the turn that
    * started a job ends without ever learning whether it is still going. A
    * roster the model wrote would be a claim about the past.
    *

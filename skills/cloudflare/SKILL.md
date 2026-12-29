@@ -67,10 +67,10 @@ edmund: cf_screenshot({ url: "...", full_page: true })   ← NO async:true, bloc
 
 **Rule:** if in doubt, pass `async: true`. Inline sync mode is only for rare cases where you need the result within the same turn (e.g., you're already mid-chain and need the data to continue a calculation). For user-facing "fetch/capture/extract X", it's always async.
 
-## `check_bg_job` / `list_agents`
+## `check_bg_job` / `read_job`
 
 You usually don't need these — completed background jobs wake you up automatically with the result included. But:
-- `list_agents` — see what's currently running ("what are you working on?")
+- `read_job` with no job — see what's currently running ("what are you working on?")
 - `check_bg_job(job_id)` — inspect a specific job's status
 
 ## When to use which tool
@@ -166,13 +166,7 @@ Returns text, HTML, and attributes for each matching element.
 
 Sub-agents have the same tool palette. When an agent calls `cf_screenshot`, `cf_pdf`, etc., the output goes into **the agent's own sandbox** (`<parent-sandbox>/agents/<id>/cloudflare/<type>/`).
 
-To run browser capture in the background and surface the result:
-
-```
-spawn_agent(title: "Screenshot of the page", task: "Screenshot https://example.com full-page and return the file path")
-```
-
-The agent calls `cf_screenshot`, writes the result, and returns the path in its final text. You then `read_agent_result(id)` and `send_attachment(file_path)`.
+One capture needs no helper: `async: true` is enough. In a job that takes many, the helper hands the paths in with its result, and you send them with `send_attachment(file_path)`.
 
 ## Output cleanup
 

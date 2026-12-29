@@ -71,7 +71,7 @@ describe("contact tier", () => {
       "list_skills",
       "read_skill",
       "create_skill",
-      "spawn_agent",
+      "start_job",
     ]) {
       expect(contact.has(n)).toBe(true);
     }

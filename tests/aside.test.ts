@@ -157,8 +157,8 @@ describe("what a compaction keeps of a turn", () => {
   test("a message shown mid-turn: who, when and the words", () => {
     const note = midTurnNote(msg(), "Sam", false)!;
     const kept = outsideAsides(note);
-    expect(note).toContain("handoff_current_work");
-    expect(kept).not.toContain("handoff_current_work");
+    expect(note).toContain("start_job");
+    expect(kept).not.toContain("start_job");
     expect(kept).toContain("Sam ·");
     expect(kept).toContain("WORDS what was that place");
   });

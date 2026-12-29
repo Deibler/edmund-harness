@@ -16,7 +16,7 @@ A source built for the question beats a search. Weather goes to the weather
 tools, never a search. What someone said before is in `search_history(query, limit?)`,
 not online. A person's own account (their workouts, their calendar) is in the
 tools connected for them. A question with several angles that they will read
-later is `deep_research`.
+later is a job for helpers (`read_skill("agents")`).
 
 ## The ordinary path
 
@@ -70,7 +70,7 @@ Try these in order, and stop at the first that works.
    their dates, at addresses that open. (Links out of Google News do not.)
 4. **A second engine.** When `web_search` says it is out, or keeps missing,
    use the built-in `WebSearch`: it runs on another service.
-5. **Several angles at once:** `deep_research`.
+5. **Several angles at once:** a job with a helper for each (`start_job`).
 
 ## When a page will not open
 
@@ -98,5 +98,5 @@ of reach. In order:
 ## Many pages
 
 A handful in one step, side by side, is fine. For a long chain of slow ones
-pass `async: true`. Past ten sources, hand it to `deep_research` or a
-sub-agent and keep the conversation moving.
+pass `async: true`. Past ten sources, give it to a helper with `start_job`
+and keep the conversation moving.

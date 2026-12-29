@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { MERGED_HEAD } from "../../../src/agents/messages.ts";
+import { MERGED_HEAD, NEWS_HEAD } from "../../../src/agents/messages.ts";
 import type { CronStore } from "../../../src/cron/store.ts";
 import type { CronJob, JobSchedule } from "../../../src/cron/types.ts";
 import type { ChatDb } from "../../../src/imessage/db.ts";
@@ -77,9 +77,8 @@ function toDto(job: CronJob, deps: { contacts: ContactBook; chatDb: ChatDb }): C
 function classify(event: string): CronJobDto["kind"] {
   if (event.startsWith("Self-poke:")) return "poke";
   if (event.startsWith("[Retry")) return "retry";
-  if (event.startsWith("A sub-agent you spawned")) return "agent-done";
-  if (event.startsWith("An agent team has finished")) return "team-done";
-  if (event.startsWith(MERGED_HEAD)) return "agent-done";
+  if (event.startsWith(NEWS_HEAD)) return "agent-news";
+  if (event.startsWith(MERGED_HEAD)) return "agent-news";
   return "scheduled";
 }
 

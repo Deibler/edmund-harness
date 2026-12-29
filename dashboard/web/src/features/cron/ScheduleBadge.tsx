@@ -5,8 +5,7 @@ const toneByKind: Record<CronJobDto["kind"], "neutral" | "accent" | "warn" | "ok
   scheduled: "accent",
   poke: "neutral",
   retry: "warn",
-  "agent-done": "ok",
-  "team-done": "ok",
+  "agent-news": "ok",
 };
 
 export function KindBadge({ kind }: { kind: CronJobDto["kind"] }) {
