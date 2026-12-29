@@ -38,13 +38,13 @@ A team is strictly more overhead than a solo agent — N API calls, coordination
 
 ### `spawn_team(members)`
 
-One call starts all members. `members` is an array of `{role, task}` objects:
+One call starts all members. `members` is an array of `{role, title, task}` objects. `title` is what the person sees it called on the website, in a few plain words:
 
 ```
 spawn_team(members: [
-  { role: "scout",       task: "Search for… Write findings to {shared}/scout.json. Final text: one-line recap + path." },
-  { role: "summarizer",  task: "Read {shared}/scout.json. Pick top 5. Write to {shared}/summary.md. Final text: the 5 takeaways." },
-  { role: "verifier",    task: "Read {shared}/summary.md. Flag anything stale or over-claimed. Final text: solid vs needs-caveat vs drop." },
+  { role: "scout",       title: "Find the sources", task: "Search for… Write findings to {shared}/scout.json. Final text: one-line recap + path." },
+  { role: "summarizer",  title: "Pick the best five", task: "Read {shared}/scout.json. Pick top 5. Write to {shared}/summary.md. Final text: the 5 takeaways." },
+  { role: "verifier",    title: "Check the summary", task: "Read {shared}/summary.md. Flag anything stale or over-claimed. Final text: solid vs needs-caveat vs drop." },
 ])
 ```
 

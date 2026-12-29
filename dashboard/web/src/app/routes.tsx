@@ -1,6 +1,5 @@
-import { AgentsPage } from "@/pages/AgentsPage";
 import { AlertsPage } from "@/pages/AlertsPage";
-import { BgJobsPage } from "@/pages/BgJobsPage";
+import { BackgroundPage } from "@/pages/BackgroundPage";
 import { BrownNoseDetailPage } from "@/pages/BrownNoseDetailPage";
 import { BrownNosePage } from "@/pages/BrownNosePage";
 import { ContactsPage } from "@/pages/ContactsPage";
@@ -52,8 +51,8 @@ export const router = createBrowserRouter([
       },
       { path: "brownnose", element: <BrownNosePage /> },
       { path: "brownnose/:key", element: <BrownNoseDetailPage /> },
-      { path: "agents", element: <AgentsPage /> },
-      { path: "bgjobs", element: <BgJobsPage /> },
+      { path: "agents", element: <BackgroundPage /> },
+      { path: "bgjobs", element: <Navigate to="/agents" replace /> },
       { path: "skills", element: <SkillsPage /> },
       { path: "recall", element: <RecallPage /> },
       { path: "alerts", element: <AlertsPage /> },

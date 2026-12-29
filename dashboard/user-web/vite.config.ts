@@ -4,12 +4,19 @@ import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
 /**
- * The USER portal — the page a person opens from their standing /u/<key>/<token>
- * link. Built to dist/ and served by the dashboard's public listener:
+ * Two pages that share their components and their look:
+ *
+ * index.html, the USER portal: the page a person opens from their standing
+ * /u/<key>/<token> link, served by the dashboard's public listener.
  *   /u/:key/:token         → dist/index.html
  *   /portal/assets/*       → dist/assets/*  (hence `base`)
  *   /u/:key/:token/data    → the page's JSON (routes/portal.ts)
- * In dev, `vite` proxies those two prefixes to the local dashboard.
+ *
+ * chat.html, the website people talk to Edmund on, served by its own listener
+ * at its own address (dashboard/server/chat/). To work on it, build with
+ * `vite build --watch` beside `bun scripts/webchat-demo.ts`.
+ *
+ * In dev, `vite` proxies the portal's prefixes to the local dashboard.
  */
 export default defineConfig({
   base: "/portal/",
@@ -32,5 +39,8 @@ export default defineConfig({
     outDir: "dist",
     emptyOutDir: true,
     sourcemap: false,
+    rollupOptions: {
+      input: ["index.html", "chat.html"].map((page) => path.resolve(__dirname, page)),
+    },
   },
 });

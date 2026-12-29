@@ -40,6 +40,16 @@ export function shelfToken(dataDir: string, sessionKey: string): string {
   return token;
 }
 
+/** The chat a shelf is, by its token. Null for a token that is nobody's. */
+export function shelfOwner(root: string, token: string): string | null {
+  try {
+    const tokens = JSON.parse(readFileSync(join(root, "tokens.json"), "utf8")) as object;
+    return Object.entries(tokens).find(([, t]) => t === token)?.[0] ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /** A file name that is safe in a URL path and on disk. */
 export function shelfName(raw: string): string {
   const ext = extname(raw)

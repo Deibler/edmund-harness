@@ -13,6 +13,7 @@
 import type { HostAccess } from "../security/policy.ts";
 import { envAllowedWhenSandboxed } from "../security/policy.ts";
 import { mergeSettings, readWatchAddress, watchHookSettings } from "../security/watch/address.ts";
+import { scratchDir } from "../util/scratch-dir.ts";
 
 const ALWAYS_STRIPPED = new Set(["ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS"]);
 
@@ -70,7 +71,10 @@ export function postCompactHookSettings(bun = process.execPath): Record<string, 
           hooks: [run(POST_COMPACT_HOOK_SCRIPT, 15), run(POST_COMPACT_NOTES_SCRIPT, 15)],
         },
       ],
-      PreCompact: [{ matcher: "auto", hooks: [run(PRE_COMPACT_HOOK_SCRIPT, 10)] }],
+      PreCompact: ["auto", "manual"].map((matcher) => ({
+        matcher,
+        hooks: [run(PRE_COMPACT_HOOK_SCRIPT, 20)],
+      })),
     },
   };
 }
@@ -118,6 +122,19 @@ export function isolatedSettingsArgs(extra: Record<string, unknown> = {}): strin
  */
 export const PROMPT_SNAPSHOT_ARGS: readonly string[] = ["--system-prompt-snapshot", "off"];
 
+/**
+ * For a run whose conversation ends with it: a sub-agent, a background call, a
+ * scheduled job in a session of its own.
+ *
+ * On a subscription the CLI keeps the main conversation's cache for an hour,
+ * at $8 per million tokens written against $5 for five minutes (Opus 5.6). A
+ * conversation that waits for a person is worth the hour. These are not: of
+ * 7,092 gaps between two calls of a sub-agent, 26 were longer than five
+ * minutes (2026-12-29). Setting it is documented for `-p` runs, and
+ * `usage.cache_creation` shows which one a call was billed at.
+ */
+export const SHORT_CACHE_ENV = { CLAUDE_CODE_PROMPT_CACHE_TTL: "5m" } as const;
+
 export function directClaudeEnv(
   overrides: Record<string, string> = {},
   access: HostAccess = "full",
@@ -125,5 +142,10 @@ export function directClaudeEnv(
   const inherited = Object.entries(process.env as Record<string, string>).filter(
     ([key]) => !ALWAYS_STRIPPED.has(key) && (access === "full" || envAllowedWhenSandboxed(key)),
   );
-  return Object.fromEntries([...inherited, ...Object.entries(overrides)]);
+  const scratch = scratchDir();
+  return Object.fromEntries([
+    ...inherited,
+    ...(scratch ? [["TMPDIR", scratch]] : []),
+    ...Object.entries(overrides),
+  ]);
 }

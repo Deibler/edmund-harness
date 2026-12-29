@@ -10,6 +10,8 @@
  * inside the window returns the original result rather than sending twice.
  */
 
+import { BlockedRecipientError } from "../../sessions/blocked.ts";
+
 /** Error codes that describe a condition that may clear on its own. */
 const TRANSIENT_CODES = new Set([
   // The bridge accepted the request and did not answer in time.
@@ -71,6 +73,8 @@ export function describeError(error: unknown): string {
  * reformat it.
  */
 export function isPermanentSendError(error: string): boolean {
+  // Kept for when they are unblocked. Not transient either: trying again now is no use.
+  if (error.includes(BlockedRecipientError.name)) return false;
   for (const name of TRANSIENT_NAMES) {
     // A bounded retry wraps the final rendered error with
     // "after N attempts: ...". Requiring the class at offset zero turned that

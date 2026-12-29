@@ -357,11 +357,12 @@ describe("a team reports once", () => {
     expect(src).toMatch(
       /const agentLaunchEnv = \(parentKey: string, parentSandbox: string\) =>\s*toolEnv\(config, parentKey, parentSandbox\);/,
     );
-    // The reaper, and the two things beside it that can start or report a run.
-    expect(src).toMatch(
-      /reapStuckAgents\(agentStore, crons, config\.paths\.data_dir, \{\s*launchEnv: agentLaunchEnv,/,
-    );
-    expect(src.match(/launchEnv: agentLaunchEnv,/g)?.length).toBe(3);
+    // The resumes at boot, and the sweep: whatever it starts or reports.
+    expect(src.match(/launchEnv: agentLaunchEnv,/g)?.length).toBe(2);
+    const sweep = readFileSync(join(root, "src/background/sweep.ts"), "utf8");
+    expect(sweep).toContain("reapStuckAgents(agents, crons, dataDir, { launchEnv });");
+    expect(sweep).toContain("settleStoppedByHand({ store: agents, crons, dataDir, launchEnv });");
+    expect(sweep).toContain("launchFromLine(agents, dataDir, a, launchEnv)");
   });
 
   test("a running teammate is not failed by a sibling's settle", () => {
@@ -396,7 +397,7 @@ describe("completions that land together wake the parent once", () => {
     const wake = f.completions();
     expect(wake).toHaveLength(1);
     const ev = wake[0]!.systemEvent;
-    expect(ev).toStartWith("Several sub-agent results arrived together (3).");
+    expect(ev).toStartWith("Several background results arrived together (3).");
     for (const id of ["agent_1", "agent_2", "agent_3"]) expect(ev).toContain(id);
     expect(wake[0]!.nextFireMs).toBeGreaterThanOrEqual(t0 + COMPLETION_DEBOUNCE_MS);
     expect(wake[0]!.nextFireMs).toBeLessThanOrEqual(Date.now() + COMPLETION_DEBOUNCE_MS);
@@ -435,7 +436,7 @@ describe("completions that land together wake the parent once", () => {
 
   test("merging keeps every block", () => {
     const three = mergeCompletionEvents(mergeCompletionEvents(solo("x1"), solo("x2")), solo("x3"));
-    expect(three).toStartWith("Several sub-agent results arrived together (3).");
+    expect(three).toStartWith("Several background results arrived together (3).");
     expect(three.match(/\n--- \d+ ---\n/g)).toHaveLength(3);
     expect(isCompletionEvent(three)).toBe(true);
     expect(isCompletionEvent("Self-poke: x")).toBe(false);

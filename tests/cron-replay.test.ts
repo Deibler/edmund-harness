@@ -42,11 +42,11 @@ const due = (systemEvent: string, sessionKey = DM) =>
  * does once the model has the event.
  */
 function daemon(opts: { began?: boolean } = {}) {
-  const fired: Array<[string, FireContext]> = [];
+  const fired: Array<[string, Pick<FireContext, "cutOff">]> = [];
   const scheduler = new Scheduler({
     store,
     onFire: (job, context) => {
-      fired.push([job.id, context]);
+      fired.push([job.id, { cutOff: context.cutOff }]);
       if (opts.began !== false) store.fireBegan(fireIdOf(job));
       return new Promise<void>(() => {});
     },

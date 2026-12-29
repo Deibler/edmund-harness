@@ -224,6 +224,7 @@ describe("the operator's answer to an alert", () => {
     did: ["refused the call", "paused this chat"],
     undo: [{ kind: "resume-session", session: "imessage:dm:+15550100060" }],
     status: "open",
+    texted: true,
     ...over,
   });
   const NOW = 10_000_000;

@@ -71,7 +71,6 @@ ${color.bold("Misc")}
 ${color.bold("Flags")}
   --harness           target only the iMessage daemon
   --dashboard         target only the web dashboard
-  --fishing           target only the fishing data API (:8087)
   --local             run in the foreground after uninstalling the launchd job
   --follow, -f        stream new output as it arrives
   -h, --help          per-command help

@@ -1,5 +1,5 @@
 import { existsSync, unlinkSync } from "node:fs";
-import { basename, resolve } from "node:path";
+import { resolve } from "node:path";
 import {
   POST_COMPACT_THREAD_CHARS,
   type ThreadDeps,
@@ -9,22 +9,24 @@ import { hasResidentWorker } from "../claude/runner.ts";
 import type { Config } from "../config/config.ts";
 import type { ChatDb } from "../imessage/db.ts";
 import { unavailableIntegrationSkills } from "../integrations/host.ts";
-import { autoRecall, lessonsShown, recallVisibilityRef } from "../memory/auto-recall.ts";
-import { type EmbedProvider, makeProvider } from "../memory/embed-provider.ts";
-import { Indexer } from "../memory/indexer.ts";
+import {
+  type AutoRecallResult,
+  lessonsShown,
+  recallFailed,
+  recallVisibilityRef,
+  withRecallLines,
+} from "../memory/auto-recall.ts";
+import type { OutageEvent } from "../memory/outage.ts";
 import { recallableProfile } from "../memory/profile-recall.ts";
-import { recallSnapshotPath } from "../memory/vector-snapshot.ts";
-import { VectorStore } from "../memory/vector-store.ts";
-import { GROUPS_DIR, PEOPLE_DIR, PERSONA_DIR, personaFingerprint } from "../model/persona.ts";
-import { sandboxDir } from "../persona/sandbox.ts";
+import { RecallClient } from "../memory/recall-client.ts";
+import { personaFingerprint } from "../model/persona.ts";
 import { anyVoiceLive } from "../sessions/call-binding.ts";
 import type { ContactBook } from "../sessions/contacts.ts";
 import type { SessionKey } from "../sessions/key.ts";
-import { chatGuidsForSession, relatedChatGuids } from "../sessions/session-scope.ts";
+import { relatedChatGuids } from "../sessions/session-scope.ts";
 import type { StateStore } from "../sessions/store.ts";
 import { skillVisibleTo } from "../skills/author.ts";
 import { readDb } from "../skills/installer.ts";
-import { SmsStore } from "../sms/store.ts";
 import { humanCount, log, progressBar } from "../util/log.ts";
 
 /**
@@ -64,11 +66,11 @@ export function recallSightSince(
 }
 
 /**
- * Set up the semantic-recall background indexer + auto-recall closure that
- * the turn pipeline calls per-inbound. Both pieces are gated on
- * `memory_recall.enabled` and a working provider; when disabled, the
- * indexer interval is `null` and the closure is `undefined`. Failures
- * inside the indexer are swallowed — recall is enrichment, never on the
+ * The daemon's half of recall: it starts the process that holds the index
+ * (memory/recall-client.ts), has it index once a minute, and gives the turn
+ * pipeline the closure it calls for each inbound. All of it is gated on
+ * `memory_recall.enabled` and a provider; when disabled the closure is
+ * `undefined`. Failures are swallowed — recall is enrichment, never on the
  * critical reply path.
  */
 export function wireRecall(args: {
@@ -76,10 +78,15 @@ export function wireRecall(args: {
   state: StateStore;
   chatDb: ChatDb;
   contacts: ContactBook;
+  onOutage: (event: OutageEvent) => void;
 }): {
-  interval: ReturnType<typeof setInterval> | null;
-  store: VectorStore | null;
-  provider: EmbedProvider | null;
+  /** Have the embedding model loaded before a message's recall needs it. */
+  warm: () => void;
+  /** Start on the search a message that is still being held will need. */
+  prepare: (queryText: string) => void;
+  /** Memory is short: let the embedding model go. */
+  trim: () => void;
+  close: () => void;
   autoRecallClosure:
     | ((
         chatGuid: string,
@@ -88,187 +95,31 @@ export function wireRecall(args: {
         sessionKey?: SessionKey,
         shownSinceMs?: number,
         coldStart?: boolean,
-      ) => ReturnType<typeof autoRecall>)
+      ) => Promise<AutoRecallResult>)
     | undefined;
 } {
   const { config, state, chatDb, contacts } = args;
-  let interval: ReturnType<typeof setInterval> | null = null;
-  let store: VectorStore | null = null;
-  let provider: EmbedProvider | null = null;
-
-  if (config.memory_recall.enabled && config.memory_recall.provider !== "none") {
-    // The daemon is the one process that repairs the FTS shadow; every MCP
-    // server and background job opens the same file read-mostly. The check
-    // that decides whether to runs in a process of its own once the store is
-    // open (below), not here: it reads for 3.7 s, and this is the boot.
-    //
-    // The daemon keeps its search cache (idle 0: never evicted). With the
-    // default 10-minute eviction, the first turn after a quiet spell reloaded
-    // the whole index synchronously: 19% of turns over 14 days (265 of 1,362)
-    // waited over 5 s, every other chat waiting with them. The idle eviction
-    // is for the per-session MCP servers, which each hold their own copy.
-    //
-    // It also keeps the cache on disk between runs (memory/vector-snapshot.ts)
-    // and is the one process that writes that file; a session's search tool
-    // reads it.
-    store = new VectorStore(
-      resolve(config.paths.data_dir, "db", config.memory_recall.index_db),
-      0,
-      { snapshot: { path: recallSnapshotPath(config.paths.data_dir), write: true } },
-    );
-    const checking = store;
-    setTimeout(() => {
-      checking
-        .repairShadowOffThread()
-        .then(({ drift, checkMs }) =>
-          console.log(
-            `[recall] FTS shadow checked off the thread result=${drift ? "rebuilt" : "sound"} check_ms=${checkMs}`,
-          ),
-        )
-        .catch((err) => console.warn("[recall] FTS shadow check failed", err));
-    }, 0);
-    // Loaded at boot without holding the thread, so no turn pays for the load
-    // in one block. A turn that arrives meanwhile waits for it (autoRecall).
-    const warming = store;
-    setTimeout(() => {
-      warming
-        .warmCache()
-        .then(() => {
-          const warm = warming.lastWarm;
-          if (!warm) return;
-          console.log(
-            `[recall] search cache ready rows=${warm.rows} from=${warm.source} fetched=${warm.fetched} dropped=${warm.dropped} ms=${warm.ms}${warm.snapshotSkipped ? ` snapshot_skipped="${warm.snapshotSkipped}"` : ""}`,
-          );
-        })
-        .catch((err) => console.warn("[recall] cache warm-up failed", err));
-    }, 0);
-    provider = makeProvider({
-      provider: config.memory_recall.provider,
-      model: config.memory_recall.model,
-      dim: config.memory_recall.dim,
-      ollamaEndpoint: config.memory_recall.ollama_endpoint,
-      openaiKey: config.keys.openai,
-    });
-    // Idempotency: if the configured embedding model changed since last
-    // boot, reset the indexer watermarks so the new model gets full
-    // coverage. Old-model rows are PURGED (same-dim models would
-    // otherwise poison searches — dim filtering can't tell them apart).
-    const reset = store.resetIfModelChanged(config.memory_recall.model, config.memory_recall.dim);
-    if (reset) {
-      console.log(
-        `[recall] embedding model changed → reset watermarks (model=${config.memory_recall.model}, dim=${config.memory_recall.dim}). Backfill will re-run with the new model.`,
-      );
-    }
-    const localProvider = provider;
-    // sandbox-dir → real chat.guid resolver for the artifact indexer.
-    // Rebuilt at each call so newly-enrolled sessions are picked up
-    // without a daemon restart.
-    const resolveSandboxDir = (dirName: string): string | null => {
-      for (const s of state.listSessions()) {
-        const key = s.sessionKey as SessionKey;
-        const expected = basename(sandboxDir(key));
-        if (expected !== dirName) continue;
-        try {
-          const guids = chatGuidsForSession(key, chatDb, contacts);
-          return guids[0] ?? null;
-        } catch {
-          return null;
-        }
-      }
-      return null;
+  const cfg = config.memory_recall;
+  if (!cfg.enabled || cfg.provider === "none") {
+    const nothing = () => {};
+    return {
+      warm: nothing,
+      prepare: nothing,
+      trim: nothing,
+      close: nothing,
+      autoRecallClosure: undefined,
     };
-    const indexer = new Indexer(
-      chatDb,
-      store,
-      localProvider,
-      {
-        maxChars: config.memory_recall.max_chars,
-        minChars: config.memory_recall.min_chars,
-        batchSize: config.memory_recall.batch_size,
-        chunkSize: config.memory_recall.chunk_size,
-        backfillDays: config.memory_recall.backfill_days,
-        sandboxRoot: "sandbox",
-        standDown: anyVoiceLive,
-      },
-      PEOPLE_DIR,
-      resolveSandboxDir,
-      GROUPS_DIR,
-      // SOUL.md + persona/archive/SOUL.md. Indexed globally so the self-notes
-      // the archiver moves out of the live prompt stay reachable in every
-      // conversation rather than only the one they were written in.
-      PERSONA_DIR,
-    );
-    // The text-message line's transcript is indexed beside chat.db's. Its
-    // own handle on the store: the channel's is created later in the boot,
-    // and SQLite is content with two readers.
-    if (config.sms.enabled) {
-      const smsTranscript = new SmsStore(config.paths.data_dir);
-      indexer.attachSms((afterId, limit) => smsTranscript.rowsAfter(afterId, limit));
-    }
-    const adaptiveThreshold = config.memory_recall.adaptive_retick_threshold;
-    const kickPath = resolve(config.paths.data_dir, "run", "recall-reindex.kick");
-    let lastCoverageLogAt = 0;
-    const runTick = async () => {
-      try {
-        // Dashboard "Kick reindex" button: touch the sentinel file. We
-        // consume it by unlinking so a single press = one extra tick (the
-        // current one we're already running).
-        if (existsSync(kickPath)) {
-          try {
-            unlinkSync(kickPath);
-          } catch {}
-          console.log("[recall] dashboard kick received");
-        }
-        const r = await indexer.tick();
-        if (r.messages > 0 || r.people > 0 || r.artifacts > 0) {
-          const added: string[] = [];
-          if (r.messages > 0) added.push(`+${r.messages} msg`);
-          if (r.people > 0) added.push(`+${r.people} people`);
-          if (r.artifacts > 0) added.push(`+${r.artifacts} artifacts`);
-          console.log(`[recall] ${added.join(" ")}  ${formatCoverage(r.coverage)}`);
-          lastCoverageLogAt = Date.now();
-        } else if (Date.now() - lastCoverageLogAt > 60 * 60_000) {
-          // Quiet ticks: surface coverage hourly so the operator can confirm
-          // backfill is alive. Was every 10 min — produced 449 idle lines in
-          // the sample window; once an hour is plenty for a "still alive"
-          // signal when nothing's actually happening.
-          console.log(`[recall] idle  ${formatCoverage(r.coverage)}`);
-          lastCoverageLogAt = Date.now();
-        }
-        // Adaptive: while there's a backlog, immediately fire another
-        // tick instead of waiting 60s. Capped by chunkSize per tick.
-        if (adaptiveThreshold > 0 && r.messages >= adaptiveThreshold) {
-          setImmediate(runTick);
-        }
-      } catch (err) {
-        // Shutdown race: a 60s tick can be mid-flight when the daemon closes
-        // the store on restart. That surfaces as "Cannot use a closed
-        // database" — expected, not operator-actionable, so keep it out of
-        // the error stream the triage greps.
-        if (/closed database/i.test(String(err))) {
-          console.warn("[recall] tick aborted mid-shutdown (database closed)");
-        } else {
-          console.error("[recall] tick error", err);
-        }
-      }
-    };
-    if (config.memory_recall.backfill_on_boot) {
-      setTimeout(runTick, 3000);
-    }
-    interval = setInterval(runTick, 60_000);
-    console.log(
-      `[recall] indexer enabled (provider=${config.memory_recall.provider}, model=${config.memory_recall.model})`,
-    );
   }
+  const index = new RecallClient({
+    script: new URL("./recall-process.ts", import.meta.url),
+    onOutage: args.onOutage,
+  });
+  index.start();
+  const interval = keepIndexed(index, config);
 
   // Auto-recall closure: pre-fetch top-N semantically similar past messages
   // on every inbound and inject them into the envelope. Only wired when the
-  // recall index + provider are both ready.
-  const autoRecallEnabled =
-    config.memory_recall.enabled &&
-    config.memory_recall.auto_recall_enabled &&
-    store !== null &&
-    provider !== null;
+  // recall index + provider are both configured.
   // Refs already surfaced in an earlier envelope of the SAME context
   // window. Every envelope persists in the session transcript, so a hit
   // shown once is readable by the model for the rest of the window —
@@ -312,7 +163,7 @@ export function wireRecall(args: {
     { thread: string | null; compactAtMs: number; refs: Set<string> }
   >();
   const SURFACED_CAP = 2000;
-  const autoRecallClosure = autoRecallEnabled
+  const autoRecallClosure = cfg.auto_recall_enabled
     ? async (
         chatGuid: string,
         queryText: string,
@@ -345,7 +196,8 @@ export function wireRecall(args: {
           previous.compactAtMs === lastCompactAtMs
             ? previous.refs
             : new Set<string>();
-        const result = await autoRecall(queryText, provider!, store!, {
+        const askedAt = Date.now();
+        const asking = index.recall(queryText, {
           chatGuid,
           // One person, two lines: what they said by text is in reach of
           // their iMessage conversation, and the other way round.
@@ -384,8 +236,14 @@ export function wireRecall(args: {
           // A suggestion that dead-ends is worse than no suggestion.
           suggestSkills: config.memory_recall.suggest_skills,
           skillsToSkip: skillsUnavailableTo(sessionKey),
-          speakerLabel: (sender) => (sender === "me" ? "You" : (contacts.label(sender) ?? sender)),
         });
+        const result = await asking.then(
+          (found) =>
+            withRecallLines(found, (sender) =>
+              sender === "me" ? "You" : (contacts.label(sender) ?? sender),
+            ),
+          (error) => recallFailed((error as Error).message, Date.now() - askedAt),
+        );
         const onShown = () => {
           // The memory channel only: it is a record to count from, not news.
           for (const shown of lessonsShown(result.deep)) {
@@ -422,7 +280,74 @@ export function wireRecall(args: {
       }
     : undefined;
 
-  return { interval, store, provider, autoRecallClosure };
+  return {
+    warm: () => index.warm(),
+    prepare: (queryText) => {
+      if (cfg.auto_recall_enabled) index.prepare(queryText);
+    },
+    trim: () => index.trim(),
+    close: () => {
+      clearInterval(interval);
+      index.close();
+    },
+    autoRecallClosure,
+  };
+}
+
+/** Have the index catch up once a minute, and say what it took in. */
+function keepIndexed(index: RecallClient, config: Config): ReturnType<typeof setInterval> {
+  const cfg = config.memory_recall;
+  const kickPath = resolve(config.paths.data_dir, "run", "recall-reindex.kick");
+  let lastCoverageLogAt = 0;
+  let running = false;
+  const runTick = async () => {
+    // A pass during a call takes processor time the call's audio needs, and
+    // one at a time is enough. Nothing is lost: the indexer works from
+    // watermarks.
+    if (running || anyVoiceLive()) return;
+    running = true;
+    try {
+      // Dashboard "Kick reindex" button: touch the sentinel file. We
+      // consume it by unlinking so a single press = one extra tick (the
+      // current one we're already running).
+      if (existsSync(kickPath)) {
+        try {
+          unlinkSync(kickPath);
+        } catch {}
+        console.log("[recall] dashboard kick received");
+      }
+      const r = await index.tick();
+      if (r.messages > 0 || r.people > 0 || r.artifacts > 0) {
+        const added: string[] = [];
+        if (r.messages > 0) added.push(`+${r.messages} msg`);
+        if (r.people > 0) added.push(`+${r.people} people`);
+        if (r.artifacts > 0) added.push(`+${r.artifacts} artifacts`);
+        console.log(`[recall] ${added.join(" ")}  ${formatCoverage(r.coverage)}`);
+        lastCoverageLogAt = Date.now();
+      } else if (Date.now() - lastCoverageLogAt > 60 * 60_000) {
+        // Quiet ticks: surface coverage hourly so the operator can confirm
+        // backfill is alive. Was every 10 min — produced 449 idle lines in
+        // the sample window; once an hour is plenty for a "still alive"
+        // signal when nothing's actually happening.
+        console.log(`[recall] idle  ${formatCoverage(r.coverage)}`);
+        lastCoverageLogAt = Date.now();
+      }
+      // Adaptive: while there's a backlog, immediately fire another
+      // tick instead of waiting 60s. Capped by chunkSize per tick.
+      if (cfg.adaptive_retick_threshold > 0 && r.messages >= cfg.adaptive_retick_threshold) {
+        setImmediate(runTick);
+      }
+    } catch (err) {
+      // Said by the client when the process died or the daemon is stopping;
+      // the next minute's pass takes up where this one left off.
+      console.warn(`[recall] indexing pass not finished: ${(err as Error).message}`);
+    } finally {
+      running = false;
+    }
+  };
+  if (cfg.backfill_on_boot) setTimeout(runTick, 3000);
+  console.log(`[recall] indexer enabled (provider=${cfg.provider}, model=${cfg.model})`);
+  return setInterval(runTick, 60_000);
 }
 
 function formatCoverage(c: {

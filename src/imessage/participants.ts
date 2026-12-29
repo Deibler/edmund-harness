@@ -1,3 +1,4 @@
+import { withoutSignIn } from "../util/sign-in-text.ts";
 import type { ChatDb } from "./db.ts";
 import { decodeMessageText } from "./decode.ts";
 
@@ -70,7 +71,7 @@ export function latestMessageInGuids(chatDb: ChatDb, guids: string[]): ResolvedM
     chatGuid: row.cguid,
     messageGuid: row.mguid,
     fromMe: row.from_me === 1,
-    text: decodeMessageText(row.text, row.body),
+    text: withoutSignIn(decodeMessageText(row.text, row.body), row.from_me === 1),
   };
 }
 
@@ -121,7 +122,9 @@ export function findRecentMessageByText(
     .all(...guids, opts.lookback ?? 60);
   for (const r of rows) {
     if (opts.requireFromMe && r.from_me !== 1) continue;
-    const text = decodeMessageText(r.text, r.body);
+    // Matched as the assistant has it: matching the real text would tell a
+    // sign-in code to whoever tries it letter by letter.
+    const text = withoutSignIn(decodeMessageText(r.text, r.body), r.from_me === 1);
     if (text.toLowerCase().includes(n)) {
       return { chatGuid: r.cguid, messageGuid: r.mguid, fromMe: r.from_me === 1, text };
     }
@@ -171,7 +174,7 @@ export function resolveMessageGuid(chatDb: ChatDb, messageGuid: string): Resolve
     chatGuid: row.cguid,
     messageGuid,
     fromMe: row.from_me === 1,
-    text: decodeMessageText(row.text, row.body),
+    text: withoutSignIn(decodeMessageText(row.text, row.body), row.from_me === 1),
   };
 }
 

@@ -125,8 +125,8 @@ describe("a thread the provider refused", () => {
   });
 
   test("a refused /compact re-anchors the thread instead of retrying it", () => {
-    const turn = readFileSync(join(import.meta.dir, "../src/channels/turn.ts"), "utf8");
-    expect(turn).toContain('await dropRefusedThread(compactResult, null, state, key, "claude")');
+    const src = readFileSync(join(import.meta.dir, "../src/channels/compaction.ts"), "utf8");
+    expect(src).toContain('await dropRefusedThread(done, null, state, key, "claude")');
   });
 
   test("the healer drops a refused thread that was stored anyway", async () => {

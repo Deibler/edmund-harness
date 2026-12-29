@@ -1,8 +1,7 @@
 /**
  * Reading integration config sections from core.
  *
- * Core keeps `[mirror]`, `[radaromega]`, `[fishing]`, and
- * `[cloudflare]` as opaque values — their schemas live with their packages, so
+ * Core keeps `[mirror]`, `[radaromega]` and `[cloudflare]` as opaque values — their schemas live with their packages, so
  * core cannot (and must not) import them. But a handful of core paths still
  * need a value out of one: the model resolver needs the mirror's model, the
  * skill filter needs to know whether RadarOmega is on.
@@ -46,11 +45,6 @@ export type RadarOmegaSection = {
   cdp_port: number;
 };
 
-export type FishingSection = {
-  enabled: boolean;
-  api_url: string;
-};
-
 export type CloudflareSection = {
   account_id: string;
   api_token: string;
@@ -80,11 +74,6 @@ const RADAROMEGA_DEFAULTS: RadarOmegaSection = {
   cdp_port: 9222,
 };
 
-const FISHING_DEFAULTS: FishingSection = {
-  enabled: false,
-  api_url: "http://127.0.0.1:8087/api/v1",
-};
-
 const CLOUDFLARE_DEFAULTS: CloudflareSection = { account_id: "", api_token: "" };
 
 /** Merge the raw section over its absent-integration defaults. */
@@ -94,5 +83,4 @@ function withDefaults<T extends object>(config: Config, key: string, defaults: T
 
 export const mirror = (c: Config) => withDefaults(c, "mirror", MIRROR_DEFAULTS);
 export const radaromega = (c: Config) => withDefaults(c, "radaromega", RADAROMEGA_DEFAULTS);
-export const fishing = (c: Config) => withDefaults(c, "fishing", FISHING_DEFAULTS);
 export const cloudflare = (c: Config) => withDefaults(c, "cloudflare", CLOUDFLARE_DEFAULTS);

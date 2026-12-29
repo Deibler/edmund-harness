@@ -18,6 +18,7 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { conversationKey } from "../sessions/key.ts";
 import { revokeConsentFor } from "./consent.ts";
 import {
   type InstallOptions,
@@ -208,7 +209,7 @@ export function updateAuthoredSkill(input: UpdateInput): AuthorResult {
 export function skillVisibleTo(record: InstallRecord | undefined, sessionKey: string): boolean {
   if (!record) return true; // pre-shipped skills have no record → global
   if (record.disabled) return false;
-  return !record.scope || record.scope === sessionKey;
+  return !record.scope || record.scope === conversationKey(sessionKey);
 }
 
 function parseSkillMd(md: string): {

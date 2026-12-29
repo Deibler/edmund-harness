@@ -1,3 +1,4 @@
+import { withoutSignIn } from "../util/sign-in-text.ts";
 import type { ChatDb } from "./db.ts";
 import { decodeMessageText } from "./decode.ts";
 import type { ReplyContext } from "./types.ts";
@@ -70,7 +71,7 @@ export function lookupReplyContext(
 
   return {
     msgGuid: row.msg_guid,
-    text: decodeMessageText(row.text, row.attributed_body),
+    text: withoutSignIn(decodeMessageText(row.text, row.attributed_body), row.from_me === 1),
     fromHandle: row.from_handle ?? "",
     fromMe: row.from_me === 1,
     timestampMs: Math.floor(row.date_ns / 1_000_000) + 978_307_200_000,

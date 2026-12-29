@@ -1,0 +1,382 @@
+/*
+ * The chat's page: panels that float on the cloth, and the rows inside them.
+ * Sizes and colours are the theme's; the glass itself is in liquid.css.
+ */
+@layer components {
+  /* Two columns. The menu keeps its width and slides away under the edge, so
+     nothing inside it is laid out again on the way. The width at which there is
+     room for it is also in lib/room.ts. Nothing here is fixed to the window: a
+     phone paints what is fixed at an edge into its own bars. */
+  .shell {
+    position: absolute;
+    inset: 0 0 auto;
+    height: 100dvh;
+    /* A phone may still slide the page under its bars: it goes down again as far. */
+    translate: 0 var(--slid);
+    overflow: clip;
+    display: grid;
+    isolation: isolate;
+    /* One row, never taller than the window: each column scrolls in itself. */
+    grid-template-rows: minmax(0, 1fr);
+    --left: 0rem;
+    grid-template-columns: var(--left) minmax(0, 1fr);
+    transition: grid-template-columns 380ms var(--ease);
+  }
+  /* Under a phone's menu or search the keyboard is theirs */
+  .shell[data-under] {
+    translate: none;
+  }
+  .shell > main {
+    position: relative;
+    display: flex;
+    min-width: 0;
+    grid-column: 2;
+    flex-direction: column;
+  }
+  .top-bar {
+    display: grid;
+    height: var(--bar-height);
+    flex: none;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    padding-inline: 1rem;
+  }
+  .bar-group {
+    display: flex;
+    align-items: center;
+  }
+  .bar-group:last-child {
+    grid-column: 3;
+    justify-self: end;
+  }
+  .shell-rail {
+    display: none;
+    min-width: 0;
+    overflow: hidden;
+  }
+  @media (min-width: 48rem) {
+    .shell[data-rail="open"] {
+      --left: var(--rail-width);
+    }
+    .shell-rail {
+      display: flex;
+      justify-content: flex-end;
+    }
+    .shell-rail > * {
+      width: calc(var(--rail-width) - var(--float));
+      margin: var(--float) 0 var(--float) var(--float);
+    }
+  }
+
+  /* A pane of glass lying on the cloth: tinted, with the light on its upper edge */
+  .glass-panel {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    overflow: hidden;
+    border-radius: var(--float-radius);
+    background: color-mix(in srgb, var(--glass-tint) 66%, transparent);
+    box-shadow:
+      inset 0 0 0 1px color-mix(in srgb, var(--glass-edge) 70%, transparent),
+      inset 0 1px 0 var(--glass-edge),
+      0 10px 32px -14px color-mix(in srgb, var(--glass-shadow) 45%, transparent);
+  }
+  .rail-row,
+  .rail-search {
+    display: flex;
+    width: 100%;
+    height: 2.25rem;
+    align-items: center;
+    gap: 0.625rem;
+    border-radius: 0.75rem;
+    padding-inline: 0.75rem;
+    text-align: left;
+    font-size: 0.875rem;
+    outline: none;
+    transition: background-color var(--quick);
+  }
+  @media (hover: hover) {
+    .rail-row:not(:disabled):hover {
+      background: color-mix(in srgb, var(--foreground) 5%, transparent);
+    }
+  }
+  .rail-row[aria-current] {
+    background: color-mix(in srgb, var(--foreground) 9%, transparent);
+    font-weight: 500;
+  }
+  .rail-row svg,
+  .rail-search svg {
+    width: 1rem;
+    height: 1rem;
+    flex: none;
+    color: var(--muted-foreground);
+  }
+  .rail-title {
+    padding: 1.5rem 0.75rem 0.375rem;
+    font-family: var(--font-sans);
+    font-size: 0.75rem;
+    font-weight: 500;
+    letter-spacing: 0;
+    color: var(--muted-foreground);
+  }
+  /* As many of its rows as there is room for, whole. One that would be cut goes
+     to a column beside it, out of sight; the first thing in a column always
+     stays, so that is nothing. */
+  .rail-fits {
+    display: flex;
+    min-height: 0;
+    flex: 1 1 0;
+    flex-flow: column wrap;
+    align-content: flex-start;
+    overflow: hidden;
+  }
+  .rail-fits::before {
+    height: 1px;
+    content: "";
+  }
+  .rail-fits > * {
+    width: 100%;
+  }
+  .rail-row,
+  .rail-item {
+    flex: none;
+  }
+
+  /* The conversation: where nearly everything is said */
+  .rail-main {
+    display: grid;
+    width: 100%;
+    flex: none;
+    grid-template: "mark title when" auto "mark line line" auto / auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0 0.6875rem;
+    border-radius: 1.125rem;
+    margin-block: 0.375rem;
+    padding: 0.625rem 0.75rem 0.6875rem 0.625rem;
+    background: color-mix(in srgb, var(--primary) 12%, transparent);
+    text-align: left;
+    outline: none;
+    transition: background-color var(--quick);
+  }
+  .rail-main-mark {
+    display: grid;
+    width: 2.25rem;
+    height: 2.25rem;
+    grid-area: mark;
+    place-items: center;
+    border-radius: 50%;
+    background: var(--primary);
+    color: var(--primary-foreground);
+  }
+  .rail-main-mark svg {
+    width: 1.125rem;
+    height: 1.125rem;
+  }
+  .rail-main strong {
+    font-size: 0.9375rem;
+    font-weight: 600;
+    line-height: 1.35;
+  }
+  .rail-main-line {
+    overflow: hidden;
+    grid-area: line;
+    font-size: 0.8125rem;
+    line-height: 1.35;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: color-mix(in srgb, var(--foreground) 72%, transparent);
+  }
+  .rail-main[aria-current] {
+    background: color-mix(in srgb, var(--primary) 22%, transparent);
+  }
+  @media (hover: hover) {
+    .rail-main:not([aria-current]):hover {
+      background: color-mix(in srgb, var(--primary) 17%, transparent);
+    }
+  }
+  /* One of a kind, under the row that names the kind and in line with its name */
+  .rail-row[data-under] {
+    height: 2rem;
+    padding-left: 2.375rem;
+    font-size: 0.8125rem;
+    color: color-mix(in srgb, var(--foreground) 82%, transparent);
+  }
+  .rail-add {
+    position: absolute;
+    top: 0.25rem;
+    right: 0.375rem;
+    display: grid;
+    width: 1.75rem;
+    height: 1.75rem;
+    place-items: center;
+    border-radius: 50%;
+    color: var(--muted-foreground);
+    outline: none;
+    transition: background-color var(--quick);
+  }
+  .rail-add svg {
+    width: 1rem;
+    height: 1rem;
+  }
+  @media (hover: hover) {
+    .rail-add:hover {
+      background: color-mix(in srgb, var(--foreground) 9%, transparent);
+      color: var(--foreground);
+    }
+  }
+  .rail-item:has(.rail-add) .rail-row {
+    padding-right: 2.5rem;
+  }
+  .rail-search {
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--foreground) 6%, transparent);
+    color: var(--muted-foreground);
+  }
+  @media (hover: hover) {
+    .rail-search:hover {
+      background: color-mix(in srgb, var(--foreground) 10%, transparent);
+    }
+  }
+  .rail-search kbd {
+    font-family: inherit;
+    font-size: 0.6875rem;
+    opacity: 0.8;
+  }
+  /* How many wait for an answer */
+  .count {
+    display: grid;
+    min-width: 1.25rem;
+    height: 1.25rem;
+    place-items: center;
+    border-radius: 999px;
+    padding-inline: 0.375rem;
+    background: var(--primary);
+    color: var(--primary-foreground);
+    font-size: 0.6875rem;
+    font-weight: 600;
+  }
+
+  /* Tasks, topics and found messages: a card of lines that open */
+  .line-card {
+    overflow: hidden;
+    border-radius: 1.125rem;
+    background: color-mix(in srgb, var(--card) 88%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--foreground) 8%, transparent);
+  }
+  .line-row {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.75rem 1rem;
+    text-align: left;
+    font-size: 0.9375rem;
+    line-height: 1.4;
+    outline: none;
+    transition: background-color var(--quick);
+  }
+  .line-row + .line-row {
+    border-top: 1px solid color-mix(in srgb, var(--foreground) 7%, transparent);
+  }
+  .line-row[aria-current] {
+    background: color-mix(in srgb, var(--foreground) 4%, transparent);
+  }
+  @media (hover: hover) {
+    button.line-row:hover {
+      background: color-mix(in srgb, var(--foreground) 4%, transparent);
+    }
+  }
+  :is(.rail-row, .rail-main, .rail-add, .rail-search, .line-row, .topic-label):focus-visible {
+    box-shadow: inset 0 0 0 2px var(--ring);
+  }
+
+  .topic-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4375rem;
+    border-radius: 999px;
+    padding: 0.3125rem 0.875rem;
+    background: color-mix(in srgb, var(--card) 88%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--foreground) 9%, transparent);
+    font-family: var(--font-heading);
+    font-size: 0.9375rem;
+    color: var(--foreground);
+    outline: none;
+    transition: background-color var(--quick);
+  }
+  @media (hover: hover) {
+    .topic-label:hover {
+      background: var(--accent);
+    }
+  }
+
+  .topic-label svg {
+    width: 0.875rem;
+    height: 0.875rem;
+    color: var(--primary);
+  }
+  /* The kind of thing a topic is, as a picture */
+  .area-mark {
+    display: grid;
+    flex: none;
+    width: 2.25rem;
+    height: 2.25rem;
+    place-items: center;
+    border-radius: 50%;
+    background: var(--accent);
+    color: var(--accent-foreground);
+  }
+  .area-mark svg {
+    width: 1.0625rem;
+    height: 1.0625rem;
+  }
+  /* The word at the end of a line: when it was, or that it is their turn */
+  .note {
+    flex: none;
+    font-size: 0.75rem;
+    color: var(--muted-foreground);
+  }
+  .note[data-waiting] {
+    font-weight: 500;
+    color: var(--primary);
+  }
+
+  .more summary {
+    cursor: pointer;
+    list-style: none;
+  }
+  .more summary::-webkit-details-marker {
+    display: none;
+  }
+  .more summary::after {
+    content: "Show all";
+    color: var(--primary);
+    font-weight: 500;
+  }
+  .more[open] summary::after {
+    content: "Show less";
+  }
+  .more[open] summary span {
+    display: none;
+  }
+
+  .wordmark[data-working] .star {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: breathe 2.2s ease-in-out infinite;
+  }
+  @keyframes breathe {
+    50% {
+      transform: scale(0.72) rotate(45deg);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .shell {
+      transition: none;
+    }
+    .wordmark[data-working] .star {
+      animation: none;
+    }
+  }
+}

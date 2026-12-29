@@ -1,6 +1,6 @@
-import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, statSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
+import { isSafeToUnpack, measurePicture, runShutIn } from "./picture-guard.ts";
 
 const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".heic", ".webp", ".tiff"]);
 const DEFAULT_MAX_DIM = 1800;
@@ -29,40 +29,23 @@ export async function maybeResizeImage(
   const cacheDir = join(dirname(inputPath), ".resized");
   mkdirSync(cacheDir, { recursive: true });
   const out = join(cacheDir, `${basename(inputPath, extname(inputPath))}-${maxDim}.jpg`);
-  if (existsSync(out) && statSync(out).size <= maxBytes) return out;
+  // Older than the picture is a picture made before under the same name.
+  const made = statSync(out, { throwIfNoEntry: false });
+  if (made && made.size <= maxBytes && made.mtimeMs >= stat.mtimeMs) return out;
 
-  try {
-    await runSips([
-      "-Z",
-      String(maxDim),
-      "--setProperty",
-      "format",
-      "jpeg",
-      inputPath,
-      "--out",
-      out,
-    ]);
-    return existsSync(out) ? out : inputPath;
-  } catch (err) {
-    console.warn(`[image-resize] ${basename(inputPath)}: ${(err as Error).message}`);
-    return inputPath;
-  }
+  // It may be one that somebody sent, passed on.
+  const picture = await measurePicture(inputPath);
+  if (!picture || !isSafeToUnpack(inputPath, picture)) return inputPath;
+  const { code, stderr } = await runShutIn(
+    "/usr/bin/sips",
+    ["-Z", String(maxDim), "-s", "format", "jpeg", inputPath, "--out", out],
+    { from: inputPath, to: out },
+  );
+  if (code === 0 && existsSync(out)) return out;
+  console.warn(`[image-resize] ${basename(inputPath)}: sips exit ${code}: ${stderr.trim()}`);
+  return inputPath;
 }
 
 function isImage(p: string): boolean {
   return IMAGE_EXTS.has(extname(p).toLowerCase());
-}
-
-function runSips(args: string[]): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const proc = spawn("sips", args, { stdio: ["ignore", "ignore", "pipe"] });
-    let stderr = "";
-    proc.stderr.on("data", (c) => {
-      stderr += c.toString();
-    });
-    proc.on("error", reject);
-    proc.on("close", (code) =>
-      code === 0 ? resolve() : reject(new Error(`sips exit ${code}: ${stderr.trim()}`)),
-    );
-  });
 }

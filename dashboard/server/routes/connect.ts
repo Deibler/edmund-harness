@@ -15,6 +15,7 @@ import type { ChatDb } from "../../../src/imessage/db.ts";
 import type { ContactBook } from "../../../src/sessions/contacts.ts";
 import { chatIdFromKey } from "../../../src/sessions/key.ts";
 import { RateLimiter } from "../../../src/web/rate-limit.ts";
+import { clientKey } from "../services/clientKey.ts";
 import { type ConnectPage, renderConnectPage } from "../views/connectPage.ts";
 
 /**
@@ -53,11 +54,6 @@ export function connectRoutes(deps: {
   const limiter = new RateLimiter({ max: 60, windowMs: 60_000 });
 
   type Ctx = Context;
-  const clientIp = (c: Ctx): string =>
-    c.req.header("cf-connecting-ip") ||
-    c.req.header("x-forwarded-for")?.split(",")[0]?.trim() ||
-    c.req.header("x-real-ip") ||
-    "unknown";
   const page = (c: Ctx, p: ConnectPage, status: 200 | 400 | 404 | 429 | 502 = 200) =>
     c.html(renderConnectPage(p), status);
   const slowDown = (c: Ctx) =>
@@ -95,7 +91,7 @@ export function connectRoutes(deps: {
 
   // Registered before /:id, which would otherwise take "callback" for an id.
   app.get("/callback", async (c) => {
-    if (!limiter.allow(clientIp(c))) return slowDown(c);
+    if (!limiter.allow(clientKey(c))) return slowDown(c);
     const state = c.req.query("state") ?? "";
     const code = c.req.query("code") ?? "";
     const refusal = c.req.query("error");
@@ -177,7 +173,7 @@ export function connectRoutes(deps: {
   });
 
   app.get("/:id", (c) => {
-    if (!limiter.allow(clientIp(c))) return slowDown(c);
+    if (!limiter.allow(clientKey(c))) return slowDown(c);
     const conn = store.get(c.req.param("id"));
     if (!conn) return gone(c);
     const host = hostOf(conn);
@@ -218,7 +214,7 @@ export function connectRoutes(deps: {
   });
 
   app.get("/:id/go", async (c) => {
-    if (!limiter.allow(clientIp(c))) return slowDown(c);
+    if (!limiter.allow(clientKey(c))) return slowDown(c);
     const conn = store.get(c.req.param("id"));
     if (!conn || conn.auth !== "oauth") return gone(c);
     try {

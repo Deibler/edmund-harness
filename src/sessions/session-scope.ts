@@ -74,6 +74,29 @@ export function relatedChatGuids(
   return [...out];
 }
 
+/**
+ * The same chats of a person in no order, for a caller that reads across them
+ * and is asked often: the order takes the date of every message they have,
+ * which is a read of each one.
+ */
+export function chatsOfPerson(
+  sessionKey: SessionKey,
+  chatDb: ChatDb,
+  contacts: ContactBook,
+): string[] {
+  const handles = withTypePrefixes(handlesForCanon(chatIdFromKey(sessionKey), contacts));
+  const rows = chatDb
+    .query<{ guid: string }>(
+      `SELECT DISTINCT c.guid AS guid
+       FROM handle h
+       JOIN chat_handle_join chj ON chj.handle_id = h.ROWID
+       JOIN chat c               ON c.ROWID = chj.chat_id
+       WHERE c.style = 45 AND h.id IN (${handles.map(() => "?").join(",")})`,
+    )
+    .all(...handles);
+  return rows.map((r) => r.guid);
+}
+
 /** Every one-to-one chat.db row for a person, most recently active first. */
 function dmChatGuids(canon: string, chatDb: ChatDb, contacts: ContactBook): string[] {
   const handles = withTypePrefixes(handlesForCanon(canon, contacts));

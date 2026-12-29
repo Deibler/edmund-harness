@@ -252,6 +252,34 @@ describe("hybrid search (dense + BM25 RRF)", () => {
       // An artifact written under a prefix nobody declared.
       store.upsert([row(["attachment:/y/h.md#0", "artifact"], 0)]);
       expect(store.countDocsByKind("artifact")).toBe(3);
+
+      // The same from the rows in memory, once they are all there: apart or
+      // together, with one document's name the start of another's.
+      store.upsert([
+        row(["artifact:/x/f.md#1", "artifact"], 1),
+        row(["artifact:/x/f.md2#0", "artifact"], 0),
+      ]);
+      store.deleteRefs(["artifact:/x/g.md#0"]);
+      const onDisk = (["artifact", "person-file", "skill"] as const).map((k) =>
+        store.countDocsByKind(k),
+      );
+      expect(onDisk).toEqual([3, 3, 0]);
+      await store.warmCache();
+      const db = (store as unknown as { db: { prepare: (sql: string) => unknown } }).db;
+      const prepare = db.prepare.bind(db);
+      const counted = () =>
+        (["artifact", "person-file", "skill"] as const).map((k) => store.countDocsByKind(k));
+      db.prepare = (sql) => {
+        if (/COUNT\(/.test(sql)) throw new Error("counted in the index");
+        return prepare(sql);
+      };
+      expect(counted()).toEqual(onDisk);
+      // Another process has written since: its rows are read, not recounted.
+      const other = new VectorStore(join(dir, "v.sqlite"));
+      other.upsert([row(["person:b.md#0", "person-file"], 2)]);
+      other.close();
+      expect(counted()).toEqual([3, 4, 0]);
+      db.prepare = prepare;
     } finally {
       store.close();
       rmSync(dir, { recursive: true, force: true });

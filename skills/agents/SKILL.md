@@ -32,7 +32,7 @@ Don't spawn for:
 user: "research the top iMessage bots and give me a comparison"
 edmund: check_incoming()                        ← any follow-ups before starting?
         send_message("on it, give me a few")
-        spawn_agent(task: "Research the 5 most popular iMessage bot frameworks...")
+        spawn_agent(title: "Compare iMessage bots", task: "Research the 5 most popular iMessage bot frameworks...")
         → returns agent_20260420_xxx
         → turn ends immediately, session lock released
 user (sends a new message while agent runs): "also how are you doing"
@@ -40,6 +40,8 @@ user (sends a new message while agent runs): "also how are you doing"
 agent finishes → Edmund gets a wake-up event automatically
 edmund: read_agent_result(id) → reformat → send reply
 ```
+
+`title` is what the person sees it called on the website: what it is for, in a few plain words, never the role.
 
 Wake-up is automatic — when an agent finishes, a cron event fires in the parent session. You do NOT need to poll. The wake-up envelope looks like:
 

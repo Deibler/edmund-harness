@@ -1,0 +1,157 @@
+/*
+ * A thread that is looked at (chat/thread/ReadOnly.tsx). It has the measures of
+ * the conversation, its name over it, and in the place of the field a line that
+ * says why there is none.
+ */
+@layer components {
+  .page[data-read-only] {
+    max-width: none;
+    height: 100%;
+    padding: 0;
+  }
+  .read-only {
+    display: flex;
+    height: 100%;
+    flex-direction: column;
+  }
+  /* What a thread is, over it: a task's window has this too (chat/thread/ThreadHead.tsx) */
+  .thread-head,
+  .read-only > footer {
+    width: 100%;
+    max-width: var(--reading-width);
+    flex: none;
+    margin-inline: auto;
+  }
+  .thread-head {
+    display: flex;
+    align-items: center;
+    gap: 0.875rem;
+    padding: 0.25rem 1rem 0.75rem;
+  }
+  .thread-head h1 {
+    overflow: hidden;
+    font-size: 1.375rem;
+    font-weight: 450;
+    line-height: 1.2;
+    letter-spacing: -0.015em;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .thread-head p {
+    font-size: 0.8125rem;
+    color: var(--muted-foreground);
+  }
+  .thread-head p button {
+    text-decoration: underline;
+    text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
+    text-underline-offset: 0.2em;
+  }
+  @media (hover: hover) {
+    .thread-head p button:hover {
+      color: var(--foreground);
+    }
+  }
+
+  .read-only > footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem 1rem;
+    border-top: 1px solid color-mix(in srgb, var(--foreground) 10%, transparent);
+    padding: 0.75rem 1rem max(0.75rem, env(safe-area-inset-bottom));
+    font-size: 0.875rem;
+  }
+  .read-only > footer p {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    color: var(--muted-foreground);
+  }
+  .read-only > footer strong {
+    font-weight: 600;
+    color: var(--foreground);
+  }
+  .read-only > footer svg {
+    width: 1rem;
+    height: 1rem;
+    flex: none;
+  }
+  .read-only > footer > div {
+    display: flex;
+    gap: 0.5rem;
+  }
+  /* Beside its buttons there is room for two words */
+  @media (max-width: 39.99rem) {
+    .read-only > footer .why {
+      display: none;
+    }
+  }
+  @media (min-width: 40rem) {
+    .thread-head {
+      padding-inline: 1.5rem;
+    }
+    .read-only > footer {
+      max-width: calc(var(--reading-width) - 3rem);
+      padding: 0.875rem 0 1.25rem;
+    }
+  }
+
+  /* The shade that comes in from the edges of the window, and says from the
+     corner of an eye that this is somebody else's work. It lies on the cloth,
+     under everything there is to read. */
+  .shell::before {
+    position: absolute;
+    z-index: -1;
+    inset: 0;
+    box-shadow: inset 0 0 var(--edge-depth) var(--edge);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 520ms var(--ease);
+    content: "";
+  }
+  .shell:has(> main[data-read-only])::before {
+    opacity: 1;
+  }
+
+  /* The first lines of something long */
+  .folded {
+    max-height: 8.5rem;
+    overflow: hidden;
+  }
+  .folded[data-open="true"] {
+    max-height: none;
+  }
+  .folded[data-cut] {
+    mask-image: linear-gradient(to bottom, black calc(100% - 3rem), transparent);
+  }
+  .folded-more {
+    padding-top: 0.375rem;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    color: var(--primary);
+  }
+
+  /* How it ended, in a sentence, over what it wrote */
+  .ended {
+    margin-top: 2rem;
+    border-top: 1px solid color-mix(in srgb, var(--foreground) 10%, transparent);
+    padding-top: 1.25rem;
+  }
+  .ended h2 {
+    padding-bottom: 0.375rem;
+    font-family: var(--font-sans);
+    font-size: 0.8125rem;
+    font-weight: 600;
+    letter-spacing: 0;
+    color: var(--muted-foreground);
+  }
+  .agent-thinking {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding-top: 0.75rem;
+    font-size: 0.875rem;
+    color: var(--muted-foreground);
+  }
+}

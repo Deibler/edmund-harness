@@ -3,7 +3,7 @@ import { Paper, Row, Tag } from "@/components/Sheet";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { post } from "@/lib/api";
-import { describeJob } from "@/lib/format";
+import { jobTime } from "@/lib/format";
 import type { PortalPageData } from "@/types";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -63,7 +63,6 @@ export function Schedules({ data, reload }: { data: PortalPageData; reload: () =
             <p className="py-2 text-[14px] text-muted-foreground">Nothing scheduled right now.</p>
           ) : (
             data.jobs.map((j) => {
-              const d = describeJob(j, data.tz);
               const paused = j.status === "paused";
               return (
                 <Row
@@ -79,7 +78,7 @@ export function Schedules({ data, reload }: { data: PortalPageData; reload: () =
                       >
                         {paused ? "Resume" : "Pause"}
                       </Button>
-                      {d.mine ? (
+                      {j.mine ? (
                         <Button
                           variant="destructive"
                           size="sm"
@@ -94,12 +93,14 @@ export function Schedules({ data, reload }: { data: PortalPageData; reload: () =
                 >
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="line-clamp-3 text-[15px] font-medium leading-snug [overflow-wrap:anywhere]">
-                      {d.title}
+                      {j.title}
                     </span>
                     {paused ? <Tag tone="warn">paused</Tag> : null}
-                    {d.mine ? <Tag>yours</Tag> : null}
+                    {j.mine ? <Tag>yours</Tag> : null}
                   </div>
-                  <div className="mt-0.5 text-[13px] text-muted-foreground">{d.when}</div>
+                  <div className="mt-0.5 text-[13px] text-muted-foreground">
+                    {jobTime(j, data.tz)}
+                  </div>
                 </Row>
               );
             })

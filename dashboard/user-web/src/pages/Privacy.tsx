@@ -18,6 +18,10 @@ import type { PortalPageData } from "@/types";
 import { useState } from "react";
 import { toast } from "sonner";
 
+/** Said where the erase is confirmed, here and on the plain page (portalPage.ts): a test holds the two together. */
+const STAYS =
+  "Some things stay: the messages in the Messages app, on your devices and on Edmund’s Mac; his own record of past turns, which the person who runs him keeps; the log of plain text messages (SMS) and whether you asked for none; and what was paid and what the work cost.";
+
 type Action = "wipe-media" | "wipe-files" | "reset-convo" | "erase-all";
 
 export function Privacy({ data, reload }: { data: PortalPageData; reload: () => Promise<void> }) {
@@ -161,7 +165,7 @@ export function Privacy({ data, reload }: { data: PortalPageData; reload: () => 
           action="erase-all"
           button="Erase everything"
           title="Erase everything for this chat?"
-          body="Workspace, media, notes, search index, history, schedules and the running conversation are all removed. This cannot be undone."
+          body={`Workspace, media, notes, search index, history, schedules and the running conversation are all removed. This cannot be undone. ${STAYS}`}
           requireWord="ERASE"
         />
       </Paper>

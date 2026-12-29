@@ -1,6 +1,8 @@
+import { withoutSignIn } from "../util/sign-in-text.ts";
 import { extractAppleTranscript } from "./apple-transcript.ts";
 import type { ChatDb } from "./db.ts";
 import { decodeMessageText } from "./decode.ts";
+import { mergeLines } from "./side-transcript.ts";
 
 export type HistoryLine = {
   /** Stable transport ID where a recorded transcript can be attached. */
@@ -60,18 +62,12 @@ const HISTORY_SQL = `
 `;
 
 /**
- * Fetch the most recent `limit` messages in a chat, ordered oldest → newest
- * (natural reading order). `beforeRowId` lets us exclude the current inbound
- * batch — pass the lowest ROWID of the batch so we get everything strictly
- * before it.
- */
-/**
  * Resolve a "before-time" anchor to a rowid the SQL can use. Returns the
  * highest rowid in the chat with `m.date` strictly less than the given
  * unix ms. If the chat has no message before that time, returns 0 — which
  * `getRecentMessages` interprets as "no candidates."
  */
-export function resolveBeforeRowId(chatDb: ChatDb, chatGuid: string, beforeMs: number): number {
+function resolveBeforeRowId(chatDb: ChatDb, chatGuid: string, beforeMs: number): number {
   const appleNs = (beforeMs - 978_307_200_000) * 1_000_000;
   const row = chatDb
     .query<{ row_id: number | null }>(
@@ -87,20 +83,53 @@ export function resolveBeforeRowId(chatDb: ChatDb, chatGuid: string, beforeMs: n
   return (row?.row_id ?? 0) + 1;
 }
 
-/** Count how many messages exist in the chat strictly before a rowid. */
-export function countBefore(chatDb: ChatDb, chatGuid: string, beforeRowId: number): number {
+/** Count how many messages exist in the chat strictly before a moment. */
+export function countBefore(chatDb: ChatDb, chatGuid: string, beforeMs: number): number {
   const row = chatDb
     .query<{ n: number }>(
       `SELECT COUNT(*) AS n
        FROM message m
        JOIN chat_message_join cmj ON cmj.message_id = m.ROWID
        JOIN chat c ON c.ROWID = cmj.chat_id
-       WHERE c.guid = ? AND m.ROWID < ?`,
+       WHERE c.guid = ? AND m.date < ?`,
     )
-    .get(chatGuid, beforeRowId);
-  return row?.n ?? 0;
+    .get(chatGuid, (beforeMs - 978_307_200_000) * 1_000_000);
+  return (row?.n ?? 0) + (chatDb.side?.countBefore(chatGuid, beforeMs) ?? 0);
 }
 
+/** When the row at an anchor was sent; an anchor past every row is "now". */
+function momentOf(chatDb: ChatDb, rowId: number): number {
+  const row = chatDb
+    .query<{ date_ns: number }>("SELECT date AS date_ns FROM message WHERE ROWID = ?")
+    .get(rowId);
+  return row ? Math.floor(row.date_ns / 1_000_000) + 978_307_200_000 : Number.MAX_SAFE_INTEGER;
+}
+
+/**
+ * The most recent `limit` messages of a conversation before a moment, oldest
+ * first: its texts together with what was said outside Messages.
+ */
+export function getMessagesBefore(
+  chatDb: ChatDb,
+  chatGuid: string,
+  beforeMs: number,
+  limit: number,
+): HistoryLine[] {
+  if (limit <= 0) return [];
+  const lines = textsBefore(
+    chatDb,
+    chatGuid,
+    resolveBeforeRowId(chatDb, chatGuid, beforeMs),
+    limit,
+  );
+  return mergeLines(lines, chatDb.side?.before(chatGuid, beforeMs, limit) ?? [], limit);
+}
+
+/**
+ * The same, anchored to a chat.db row. `beforeRowId` lets us exclude the
+ * current inbound batch: pass the lowest ROWID of the batch so we get
+ * everything strictly before it.
+ */
 export function getRecentMessages(
   chatDb: ChatDb,
   chatGuid: string,
@@ -109,6 +138,19 @@ export function getRecentMessages(
   voice?: ReadonlyMap<string, string>,
 ): HistoryLine[] {
   if (limit <= 0) return [];
+  const lines = textsBefore(chatDb, chatGuid, beforeRowId, limit, voice);
+  if (!chatDb.side) return lines;
+  const side = chatDb.side.before(chatGuid, momentOf(chatDb, beforeRowId), limit);
+  return mergeLines(lines, side, limit);
+}
+
+function textsBefore(
+  chatDb: ChatDb,
+  chatGuid: string,
+  beforeRowId: number,
+  limit: number,
+  voice?: ReadonlyMap<string, string>,
+): HistoryLine[] {
   const rows = chatDb
     .query<{
       row_id: number;
@@ -155,7 +197,12 @@ export function getRecentMessages(
       timestampMs: Math.floor(r.date_ns / 1_000_000) + 978_307_200_000,
       fromHandle: r.from_handle ?? "",
       fromMe: r.from_me === 1,
-      text: [decodeMessageText(r.text, r.attributed_body), speech.get(r.row_id)]
+      // Hidden here, before anything reads it: a link in the conversation signs in
+      // whoever has it, and the model must not be able to pass one on.
+      text: [
+        withoutSignIn(decodeMessageText(r.text, r.attributed_body), r.from_me === 1),
+        speech.get(r.row_id),
+      ]
         .filter(Boolean)
         .join(" "),
       isTapback: r.is_tapback === 1,

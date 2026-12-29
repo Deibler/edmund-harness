@@ -1,3 +1,4 @@
+import { type CompactionDeps, compactionWanted, startIfWanted } from "../channels/compaction.ts";
 import { deliverReply } from "../channels/deliver.ts";
 import { buildProactiveEnvelope } from "../channels/envelope.ts";
 import { isKeepQuiet } from "../channels/sanitize-outbound.ts";
@@ -124,6 +125,8 @@ export async function fireBrownNose(
   prefs: GhostPrefsStore,
   onHeartbeat: (() => void) | undefined,
   recentThread: RecentThread,
+  /** What a compaction after this turn needs (channels/compaction.ts). */
+  compaction: Pick<CompactionDeps, "locks" | "queuedCount"> = {},
 ): Promise<void> {
   const payload = decodeBrownNoseSystemEvent(job.systemEvent);
   if (!payload) {
@@ -248,6 +251,7 @@ export async function fireBrownNose(
       onHeartbeat,
       recentThread,
       crons,
+      compaction,
     );
   } finally {
     acq.release();
@@ -265,6 +269,7 @@ async function fireImpl(
   onHeartbeat: (() => void) | undefined,
   recentThread: RecentThread,
   crons: Pick<CronStore, "takeFreshFireNotes">,
+  compaction: Pick<CompactionDeps, "locks" | "queuedCount">,
 ): Promise<void> {
   const session = state.getSession(sessionKey);
   if (!session) {
@@ -362,6 +367,8 @@ async function fireImpl(
   }
   state.setClaudeSessionId(sessionKey, result.claudeSessionId);
   reanchorCodexIfNeeded(result, compactConfigFor("codex", config), state, sessionKey);
+  const sizing = { config, state, ...compaction };
+  startIfWanted(sessionKey, compactionWanted(sessionKey, result, sizing), sizing);
 
   // KEEP_QUIET veto: main read the brief, decided context has shifted,
   // and declined to act. That's the system working — log + done.

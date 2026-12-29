@@ -16,149 +16,110 @@
  * altered or old is the same as no file: the load goes to the index.
  *
  * Layout, little-endian: a header, the vectors as `count` rows of `dim`
- * floats, then the fields. Each of the two blocks has its SHA-256 in the
- * header, because the file is written without waiting for the disk and a
- * crash could leave the right length holding the wrong bytes.
+ * bytes (`VectorTable`'s own form), then the names the fields refer to and
+ * the fields. Each of the two blocks has its SHA-256 in the header, because
+ * the file is written without waiting for the disk and a crash could leave
+ * the right length holding the wrong bytes.
  */
 import { closeSync, mkdirSync, openSync, renameSync, writeSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { VectorTable } from "./vector-table.ts";
 
 /** Where the daemon keeps the snapshot of its search cache. */
 export function recallSnapshotPath(dataDir: string): string {
   return resolve(dataDir, "recall", "vectors.snapshot");
 }
 
-export type SnapshotRow = {
-  ref: string;
-  kind: string;
-  chatGuid: string | null;
-  sender: string | null;
-  ts: number;
-  /** The row's rowid in the index when it was read: a rewrite gives a row a new one. */
-  rowid: number;
-  vec: Float32Array;
-  dim: number;
-};
-
 export type Snapshot = {
-  rows: SnapshotRow[];
+  /** Its rows in slots 0 to `table.end`, none of them empty. */
+  table: VectorTable;
   /** Every index row at or below this rowid was in the cache when it was written. */
   maxRowid: number;
   createdAtMs: number;
-  dim: number;
 };
 
 const MAGIC = 0x53564845; // "EHVS"
-const VERSION = 1;
+/** 2: vectors as bytes with a scale, names once. 1 held 32-bit floats. */
+const VERSION = 2;
 const HEADER_BYTES = 112;
 const DIGEST_BYTES = 32;
 const VECTOR_DIGEST_AT = 40;
 const FIELD_DIGEST_AT = 72;
+/** What a row's fields take before its ref. */
+const FIELD_BYTES = 34;
 /** Rows a slice, on both sides: one write, or one read, between pauses. */
-const SLICE_ROWS = 2_048;
-const NONE = 0xffff;
-const EMPTY_VECTOR = new Float32Array(0);
+const SLICE_ROWS = 8_192;
+const LONGEST_REF = 0xffff;
 
 const pauseForOthers = () => new Promise<void>((r) => setTimeout(r, 0));
 
 /**
- * Write a snapshot beside `path` and move it into place. Rows of another
- * width than `dim`, or with a field too long for the format, are left out:
- * the loader fetches them from the index like any row the file lacks.
+ * Write a snapshot beside `path` and move it into place. The table may change
+ * between slices: a row is read whole, vector and fields, in the slice its
+ * slot falls in, and one that moved or came later is the loader's to fetch.
+ * A ref too long for the format is left out the same way.
  */
 export async function writeVectorSnapshot(
   path: string,
-  rows: readonly SnapshotRow[],
-  info: { dim: number; maxRowid: number; createdAtMs?: number },
+  table: VectorTable,
+  info: { maxRowid: number; createdAtMs?: number },
   pause: () => Promise<void> = pauseForOthers,
 ): Promise<{ rows: number; bytes: number }> {
   const encoder = new TextEncoder();
-  const { dim } = info;
-  const kept = rows.filter((r) => r.dim === dim && r.vec.length === dim);
+  const { dim } = table;
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const tmp = `${path}.tmp`;
   const fd = openSync(tmp, "w", 0o600);
-  let written = 0;
   let count = 0;
+  let written = HEADER_BYTES;
   try {
     writeSync(fd, new Uint8Array(HEADER_BYTES));
-    written += HEADER_BYTES;
-
-    // The fields are encoded first, since a row whose strings do not fit is
-    // dropped and the vectors must be the same rows in the same order.
-    const kinds: string[] = [];
-    const kindIndex = new Map<string, number>();
+    const vectorHash = new Bun.CryptoHasher("sha256");
     const fieldParts: Uint8Array[] = [];
-    const included: SnapshotRow[] = [];
-    for (let at = 0; at < kept.length; at += SLICE_ROWS) {
-      const slice = kept.slice(at, at + SLICE_ROWS);
-      const encoded = slice.map((r) => ({
-        r,
-        ref: encoder.encode(r.ref),
-        chat: r.chatGuid === null ? null : encoder.encode(r.chatGuid),
-        sender: r.sender === null ? null : encoder.encode(r.sender),
-      }));
-      const fits = encoded.filter(
-        (e) =>
-          e.ref.length < NONE &&
-          (e.chat?.length ?? 0) < NONE &&
-          (e.sender?.length ?? 0) < NONE &&
-          (kindIndex.has(e.r.kind) || kinds.length < 255),
-      );
+    for (let from = 0; from < table.end; from += SLICE_ROWS) {
+      const rows: { slot: number; ref: Uint8Array }[] = [];
       let bytes = 0;
-      for (const e of fits) {
-        bytes += 23 + e.ref.length + (e.chat?.length ?? 0) + (e.sender?.length ?? 0);
+      for (let slot = from; slot < Math.min(from + SLICE_ROWS, table.end); slot++) {
+        const ref = table.refAt(slot);
+        if (ref === null) continue;
+        const encoded = encoder.encode(ref);
+        if (encoded.length > LONGEST_REF) continue;
+        rows.push({ slot, ref: encoded });
+        bytes += FIELD_BYTES + encoded.length;
       }
+      const vectors = new Uint8Array(rows.length * dim);
       const part = new Uint8Array(bytes);
       const view = new DataView(part.buffer);
       let o = 0;
-      for (const e of fits) {
-        let kind = kindIndex.get(e.r.kind);
-        if (kind === undefined) {
-          kind = kinds.push(e.r.kind) - 1;
-          kindIndex.set(e.r.kind, kind);
-        }
-        view.setFloat64(o, e.r.rowid, true);
-        view.setFloat64(o + 8, e.r.ts, true);
-        view.setUint8(o + 16, kind);
-        view.setUint16(o + 17, e.ref.length, true);
-        view.setUint16(o + 19, e.chat ? e.chat.length : NONE, true);
-        view.setUint16(o + 21, e.sender ? e.sender.length : NONE, true);
-        o += 23;
-        part.set(e.ref, o);
-        o += e.ref.length;
-        if (e.chat) {
-          part.set(e.chat, o);
-          o += e.chat.length;
-        }
-        if (e.sender) {
-          part.set(e.sender, o);
-          o += e.sender.length;
-        }
-        included.push(e.r);
+      for (const [i, { slot, ref }] of rows.entries()) {
+        const { codes, scale } = table.coded(slot);
+        vectors.set(new Uint8Array(codes.buffer, codes.byteOffset, dim), i * dim);
+        view.setFloat64(o, table.rowid(slot), true);
+        view.setFloat64(o + 8, table.ts(slot), true);
+        view.setFloat32(o + 16, scale, true);
+        view.setUint32(o + 20, table.kindId(slot), true);
+        view.setUint32(o + 24, table.chatId(slot), true);
+        view.setUint32(o + 28, table.senderId(slot), true);
+        view.setUint16(o + 32, ref.length, true);
+        part.set(ref, o + FIELD_BYTES);
+        o += FIELD_BYTES + ref.length;
       }
+      vectorHash.update(vectors);
+      writeSync(fd, vectors);
+      written += vectors.length;
       fieldParts.push(part);
-      await pause();
-    }
-    count = included.length;
-
-    const vectorHash = new Bun.CryptoHasher("sha256");
-    for (let at = 0; at < included.length; at += SLICE_ROWS) {
-      const slice = included.slice(at, at + SLICE_ROWS);
-      const floats = new Float32Array(slice.length * dim);
-      for (let i = 0; i < slice.length; i++) floats.set(slice[i]!.vec, i * dim);
-      const bytes = new Uint8Array(floats.buffer);
-      vectorHash.update(bytes);
-      writeSync(fd, bytes);
-      written += bytes.length;
+      count += rows.length;
       await pause();
     }
 
+    // Last, so that every name a row above refers to is in them.
+    const names = encoder.encode(
+      JSON.stringify([table.kinds.list, table.chats.list, table.senders.list]),
+    );
+    const preamble = new Uint8Array(4 + names.length);
+    new DataView(preamble.buffer).setUint32(0, names.length, true);
+    preamble.set(names, 4);
     const fieldHash = new Bun.CryptoHasher("sha256");
-    const kindTable = encoder.encode(JSON.stringify(kinds));
-    const preamble = new Uint8Array(4 + kindTable.length);
-    new DataView(preamble.buffer).setUint32(0, kindTable.length, true);
-    preamble.set(kindTable, 4);
     let fieldBytes = 0;
     for (const part of [preamble, ...fieldParts]) {
       fieldHash.update(part);
@@ -188,9 +149,7 @@ export async function writeVectorSnapshot(
 }
 
 function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
-  return true;
+  return a.length === b.length && a.every((x, i) => x === b[i]);
 }
 
 /**
@@ -214,77 +173,68 @@ export async function readVectorSnapshot(
   const maxRowid = view.getFloat64(16, true);
   const createdAtMs = view.getFloat64(24, true);
   const fieldBytes = view.getFloat64(32, true);
-  const stride = dim * 4;
-  const fieldsAt = HEADER_BYTES + count * stride;
+  const fieldsAt = HEADER_BYTES + count * dim;
   if (dim === 0 || size !== fieldsAt + fieldBytes) return { ok: false, reason: "cut short" };
   if (opts.maxAgeMs !== undefined && (opts.nowMs ?? Date.now()) - createdAtMs > opts.maxAgeMs) {
     return { ok: false, reason: "too old" };
   }
 
   const fields = new Uint8Array(await file.slice(fieldsAt, size).arrayBuffer());
-  const fieldDigest = new Bun.CryptoHasher("sha256")
-    .update(fields)
-    .digest()
-    .subarray(0, DIGEST_BYTES);
+  const fieldDigest = new Bun.CryptoHasher("sha256").update(fields).digest();
   if (!sameBytes(fieldDigest, header.subarray(FIELD_DIGEST_AT, FIELD_DIGEST_AT + DIGEST_BYTES))) {
     return { ok: false, reason: "its fields do not match their checksum" };
   }
-  const rows: SnapshotRow[] = new Array(count);
+
+  const table = new VectorTable(dim);
+  const vectorHash = new Bun.CryptoHasher("sha256");
   try {
     const decoder = new TextDecoder("utf-8", { fatal: true });
     const fieldView = new DataView(fields.buffer, fields.byteOffset, fields.byteLength);
-    const kindBytes = fieldView.getUint32(0, true);
-    const kinds = JSON.parse(decoder.decode(fields.subarray(4, 4 + kindBytes))) as string[];
-    let o = 4 + kindBytes;
-    for (let i = 0; i < count; i++) {
-      const rowid = fieldView.getFloat64(o, true);
-      const ts = fieldView.getFloat64(o + 8, true);
-      const kind = kinds[fieldView.getUint8(o + 16)];
-      const refLen = fieldView.getUint16(o + 17, true);
-      const chatLen = fieldView.getUint16(o + 19, true);
-      const senderLen = fieldView.getUint16(o + 21, true);
-      o += 23;
-      if (kind === undefined) return { ok: false, reason: "a row of an unknown kind" };
-      const ref = decoder.decode(fields.subarray(o, o + refLen));
-      o += refLen;
-      let chatGuid: string | null = null;
-      if (chatLen !== NONE) {
-        chatGuid = decoder.decode(fields.subarray(o, o + chatLen));
-        o += chatLen;
+    const nameBytes = fieldView.getUint32(0, true);
+    const [kinds, chats, senders] = JSON.parse(
+      decoder.decode(fields.subarray(4, 4 + nameBytes)),
+    ) as (string | null)[][];
+    let o = 4 + nameBytes;
+    for (let from = 0; from < count; from += SLICE_ROWS) {
+      const n = Math.min(SLICE_ROWS, count - from);
+      const at = HEADER_BYTES + from * dim;
+      const bytes = new Uint8Array(await file.slice(at, at + n * dim).arrayBuffer());
+      if (bytes.length !== n * dim) return { ok: false, reason: "cut short" };
+      vectorHash.update(bytes);
+      const codes = new Int8Array(bytes.buffer, bytes.byteOffset, n * dim);
+      for (let i = 0; i < n; i++) {
+        const kind = kinds![fieldView.getUint32(o + 20, true)];
+        const chatGuid = chats![fieldView.getUint32(o + 24, true)];
+        const sender = senders![fieldView.getUint32(o + 28, true)];
+        if (!kind || chatGuid === undefined || sender === undefined) {
+          return { ok: false, reason: "a row names something it does not list" };
+        }
+        const refAt = o + FIELD_BYTES;
+        const refEnd = refAt + fieldView.getUint16(o + 32, true);
+        table.setCoded(
+          {
+            ref: decoder.decode(fields.subarray(refAt, refEnd)),
+            kind,
+            chatGuid,
+            sender,
+            rowid: fieldView.getFloat64(o, true),
+            ts: fieldView.getFloat64(o + 8, true),
+          },
+          codes.subarray(i * dim, (i + 1) * dim),
+          fieldView.getFloat32(o + 16, true),
+        );
+        o = refEnd;
       }
-      let sender: string | null = null;
-      if (senderLen !== NONE) {
-        sender = decoder.decode(fields.subarray(o, o + senderLen));
-        o += senderLen;
-      }
-      // The vector is filled in below, once its slice has been read.
-      rows[i] = { ref, kind, chatGuid, sender, ts, rowid, dim, vec: EMPTY_VECTOR };
-      if (i % (SLICE_ROWS * 8) === SLICE_ROWS * 8 - 1) await pauseForOthers();
     }
     if (o !== fields.length) return { ok: false, reason: "its fields do not end where they say" };
   } catch (err) {
     return { ok: false, reason: `unreadable fields: ${(err as Error).message}` };
   }
-
-  const vectorHash = new Bun.CryptoHasher("sha256");
-  for (let at = 0; at < count; at += SLICE_ROWS) {
-    const n = Math.min(SLICE_ROWS, count - at);
-    const from = HEADER_BYTES + at * stride;
-    const bytes = new Uint8Array(await file.slice(from, from + n * stride).arrayBuffer());
-    if (bytes.length !== n * stride) return { ok: false, reason: "cut short" };
-    vectorHash.update(bytes);
-    const floats = new Float32Array(bytes.buffer, bytes.byteOffset, n * dim);
-    for (let i = 0; i < n; i++) {
-      // A copy of its own, so that replacing a row frees its vector instead
-      // of leaving the whole slice held by its neighbours.
-      rows[at + i]!.vec = floats.slice(i * dim, (i + 1) * dim);
-    }
-  }
-  const vectorDigest = vectorHash.digest().subarray(0, DIGEST_BYTES);
+  const vectorDigest = vectorHash.digest();
   if (
     !sameBytes(vectorDigest, header.subarray(VECTOR_DIGEST_AT, VECTOR_DIGEST_AT + DIGEST_BYTES))
   ) {
     return { ok: false, reason: "its vectors do not match their checksum" };
   }
-  return { ok: true, rows, maxRowid, createdAtMs, dim };
+  return { ok: true, table, maxRowid, createdAtMs };
 }

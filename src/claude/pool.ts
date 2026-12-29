@@ -210,6 +210,14 @@ export class WorkerPool {
       entry = undefined;
     }
 
+    // A reset or an erase cleared the thread, so this turn starts a new one.
+    // The process still holds the old one, and answered from it for as long as
+    // it was kept warm (up to half an hour, found 2026-12-23).
+    if (entry && args.spawn.argv.includes("--session-id")) {
+      await this.evict(args.sessionKey, "a new thread was asked for");
+      entry = undefined;
+    }
+
     // Recycle if the worker died between turns (process exit, crash, etc.).
     if (entry?.worker.isDead) {
       // Death reason is opaque without this — operator can't tell whether
@@ -372,17 +380,10 @@ export class WorkerPool {
     }
     entry.busy = true;
     try {
-      const startedAt = Date.now();
-      log.info("claude-pool", "injecting /compact", {
-        session: sessionKey,
-      });
+      // Its boundary says it is done, and channels/compaction.ts says when it
+      // was not (auto-compact.ts logCompaction).
       const result = await entry.worker.compact(signal);
       entry.lastUsedMs = Date.now();
-      log.info("claude-pool", result.ok ? "/compact ok" : "/compact failed", {
-        session: sessionKey,
-        dur_ms: Date.now() - startedAt,
-        error: result.ok ? undefined : result.error,
-      });
       return result;
     } finally {
       entry.busy = false;

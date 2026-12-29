@@ -71,12 +71,16 @@ export function instrumentProcess(write: Write): void {
   monitorExit(write);
 }
 
+/** A path is anybody's to write, as long as they like: 8,000 letters of it a line is a full disk. */
+const MAX_PATH = 200;
+
 /**
- * A URL path that is safe to keep: no query string, and long opaque segments
- * (share tokens, signed ids, keys in a path) cut to their first six characters.
+ * A URL path that is safe to keep: no query string, long opaque segments
+ * (share tokens, signed ids, keys in a path) cut to their first six
+ * characters, and no more than its beginning when it is very long.
  */
 export function safePath(pathname: string): string {
-  return pathname
+  const path = pathname
     .split("/")
     .map((segment) =>
       segment.length >= 20 && /\d/.test(segment) && /^[\w.~%-]+$/.test(segment)
@@ -84,6 +88,7 @@ export function safePath(pathname: string): string {
         : segment,
     )
     .join("/");
+  return path.length > MAX_PATH ? `${path.slice(0, MAX_PATH)}…` : path;
 }
 
 function describeRequest(

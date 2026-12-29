@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { unreadablePageText } from "../src/mcp/tools/web.ts";
-import { looksBlocked, renderInBrowser } from "../src/web/fetch.ts";
+import { looksBlocked } from "../src/web/fetch.ts";
 
 describe("a wall is not the page", () => {
   test("block-page titles seen on real sites read as blocked", () => {
@@ -42,12 +42,6 @@ describe("a wall is not the page", () => {
         `${"Some sites ask you to press and hold a button. ".repeat(60)}`,
       ),
     ).toBe(false);
-  });
-
-  test("no Chrome means no fallback, not a crash", async () => {
-    expect(await renderInBrowser("https://example.com", { chromeBin: "/nonexistent/chrome" })).toBe(
-      null,
-    );
   });
 });
 

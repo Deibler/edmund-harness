@@ -1,9 +1,10 @@
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
   type SessionKey,
   chatIdFromKey,
   isGroupSession,
+  normalizeHandle,
 } from "../sessions/key.ts";
 
 /**
@@ -17,8 +18,13 @@ import {
  *   - DMs:    `dm_<handleSlug>`
  *
  * Using a deterministic slug (not a hash) so directories are human-readable
- * from the filesystem.
+ * from the filesystem. Two email addresses can come to one slug (a.b@… and
+ * a_b@…), as with person files (model/persona.ts): whoever has the folder
+ * keeps it, and the other one's name gets a mark.
  */
+
+/** In a folder of someone known by an address: the mark of whose it is. */
+export const OWNER_FILE = ".owner";
 
 /** Resolved per call (not at import) so tests can point it at a temp dir
  *  via EDMUND_SANDBOX_ROOT — unit tests were writing ghost decisions into
@@ -33,13 +39,48 @@ export function ensureSandbox(sessionKey: SessionKey, displayName: string | null
     mkdirSync(dir, { recursive: true });
     writeFileSync(`${dir}/README.md`, scaffoldReadme(sessionKey, displayName));
   }
-  return dir;
+  const whose = markOf(sessionKey);
+  if (!whose) return dir;
+  try {
+    writeFileSync(`${dir}/${OWNER_FILE}`, whose, { flag: "wx" });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+  }
+  // Another's first message may have made it at the same moment, and it is theirs.
+  return sandboxDir(sessionKey) === dir ? dir : ensureSandbox(sessionKey, displayName);
 }
 
 export function sandboxDir(sessionKey: SessionKey): string {
-  const id = chatIdFromKey(sessionKey);
   const prefix = isGroupSession(sessionKey) ? "group" : "dm";
-  return `${sandboxRoot()}/${prefix}_${slug(id)}`;
+  const dir = `${sandboxRoot()}/${prefix}_${slug(chatIdFromKey(sessionKey))}`;
+  const whose = markOf(sessionKey);
+  if (!whose) return dir;
+  const apart = `${dir}-${whose.slice(0, 16)}`;
+  if (existsSync(apart)) return apart;
+  const owner = ownerOf(dir);
+  return owner === null || owner === whose ? dir : apart;
+}
+
+/** Only an address can share a slug: a number is the same number however it is written. */
+function markOf(sessionKey: SessionKey): string | null {
+  const handle = normalizeHandle(chatIdFromKey(sessionKey));
+  if (isGroupSession(sessionKey) || !handle.includes("@")) return null;
+  return new Bun.CryptoHasher("sha256").update(handle).digest("hex");
+}
+
+/** Whose a folder is: by its mark, or by the README of one made before there were marks. */
+function ownerOf(dir: string): string | null {
+  const read = (name: string) => {
+    try {
+      return readFileSync(`${dir}/${name}`, "utf8");
+    } catch {
+      return "";
+    }
+  };
+  const mark = read(OWNER_FILE).trim();
+  if (mark) return mark;
+  const key = /session key: `([^`]+)`/.exec(read("README.md"))?.[1];
+  return key ? markOf(key as SessionKey) : null;
 }
 
 /**

@@ -98,7 +98,7 @@ describe("the record", () => {
 
   test("the report sums the door: who, from where, what they tried, and what is open", async () => {
     const server = "router";
-    const handler = withAccessLog(server, (r: Request) =>
+    const handler = withAccessLog({ name: server, closed: () => false }, (r: Request) =>
       new URL(r.url).pathname.startsWith("/kitchen")
         ? new Response("ok")
         : new Response("no", { status: 404 }),

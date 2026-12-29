@@ -43,7 +43,7 @@ const MAX_OUTPUT_BYTES = 8_000_000;
 /** WebKit starts three processes a page. Two pages at once is plenty for this machine. */
 const AT_ONCE = 2;
 /** A read that waited longer than this for its turn is dropped. */
-const QUEUE_PATIENCE_MS = 12_000;
+const QUEUE_PATIENCE_MS = 20_000;
 
 function run(
   cmd: string,
@@ -80,7 +80,7 @@ let building: Promise<string | null> | undefined;
  * The compiled helper, built if this source has not been built yet. `null`
  * where it cannot be: not a Mac, or no Swift compiler.
  */
-export async function pageReaderBinary(): Promise<string | null> {
+async function pageReaderBinary(): Promise<string | null> {
   building ??= build();
   const have = await building;
   // A process that outlives an edit to the source remembers a helper the
@@ -142,6 +142,7 @@ type HelperOutput = { title?: string; text?: string; html?: string; url?: string
 export function safariReader(opts: { bin?: string } = {}): PageReader {
   return {
     name: "safari",
+    browser: true,
     timeoutMs: READER_TIMEOUT_MS + 2_000,
     read: (url) => {
       const asked = Date.now();

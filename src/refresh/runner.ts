@@ -74,6 +74,8 @@ type RefreshApplyResult = { ok: true; summary: string } | { ok: false; error: st
 
 export type RefreshWatcherOpts = {
   store: RefreshScriptStore;
+  /** Whose scripts wait, still armed. Handed in: sessions/ is no layer below this one. */
+  isBlocked: (sessionKey: string) => boolean;
   /** Loop tick; each script also has its own interval (+ backoff) gate. */
   intervalMs: number;
   /** Apply a script's returned value (dispatches on script.applyKind). */
@@ -106,6 +108,7 @@ export class RefreshWatcher {
     this.ticking = true;
     try {
       for (const s of this.opts.store.listArmed()) {
+        if (this.opts.isBlocked(s.sessionKey)) continue;
         if (nowMs - s.lastRunMs < effectiveRefreshIntervalMs(s)) continue;
         try {
           await this.refresh(s, nowMs);
@@ -129,6 +132,7 @@ export class RefreshWatcher {
       this.recordFailure(s, nowMs, `run: ${run.error}`);
       return;
     }
+    if (!this.stillWanted(s)) return;
     const applied = await this.opts.apply(s, run.value);
     if (!applied.ok) {
       this.recordFailure(s, nowMs, `apply: ${applied.error}`);
@@ -138,7 +142,13 @@ export class RefreshWatcher {
     log.info("refresh", `applied ${s.name}`, { id: s.id, summary: applied.summary });
   }
 
+  /** False once it was cancelled, or erased with its owner, during its own run. */
+  private stillWanted(s: RefreshScript): boolean {
+    return this.opts.store.get(s.id)?.status === "armed";
+  }
+
   private recordFailure(s: RefreshScript, nowMs: number, error: string): void {
+    if (!this.stillWanted(s)) return;
     const failures = s.consecutiveFailures + 1;
     this.opts.store.markRun(s.id, nowMs, { ok: false, error });
     log.warn("refresh", `script failed ${s.name} — failure #${failures}`, {

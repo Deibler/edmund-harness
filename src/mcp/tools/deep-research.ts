@@ -31,6 +31,7 @@ import {
   buildSynthesizerTask,
   formatSpawnReturn,
 } from "../../research/reducer.ts";
+import { threadOf } from "../../sessions/key.ts";
 import { genId } from "../../util/ids.ts";
 import type { ToolContext } from "../context.ts";
 import type { ToolDef } from "./types.ts";
@@ -84,7 +85,7 @@ export function deepResearchTools(ctx: ToolContext): ToolDef[] {
             ctx.config.claude.background_model,
             {
               dataDir: ctx.dataDir,
-              sessionKey: ctx.sessionKey,
+              sessionKey: threadOf(ctx),
             },
           );
           queries = plan.queries;
@@ -107,6 +108,7 @@ export function deepResearchTools(ctx: ToolContext): ToolDef[] {
         const members: TeamMember[] = queries.map((q, i) => ({
           role: `researcher-${i + 1}`,
           task: buildResearcherTask(q, sharedDir),
+          title: q.length > 60 ? `${q.slice(0, 59).trimEnd()}…` : q,
         }));
 
         // The synthesizer is NOT a spawned member: it runs as a follow-on,
@@ -117,11 +119,11 @@ export function deepResearchTools(ctx: ToolContext): ToolDef[] {
         writeFollowOnMarker(sharedDir, {
           role: "synthesizer",
           task: buildSynthesizerTask(args.question, sharedDir, queries.length),
-          parentSessionKey: ctx.sessionKey,
+          parentSessionKey: threadOf(ctx),
           parentSandbox: ctx.sandboxPath,
         });
 
-        const spawned = spawnTeam(store, ctx.dataDir, ctx.sandboxPath, ctx.sessionKey, members, {
+        const spawned = spawnTeam(store, ctx.dataDir, ctx.sandboxPath, threadOf(ctx), members, {
           teamId,
         });
 

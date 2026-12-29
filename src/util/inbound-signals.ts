@@ -9,8 +9,8 @@
  *
  * Two readings, both from what is already in hand when the request arrives:
  * what kind of client the user agent claims to be, and which known probes the
- * method and address match. The address is read whole, query included, and
- * only the names of what matched are kept: the access log never stores a
+ * method and address match. The start of the address is read, query included,
+ * and only the names of what matched are kept: the access log never stores a
  * query string, and this does not change that.
  */
 
@@ -60,7 +60,7 @@ const SIGNATURES: [name: string, pattern: RegExp][] = [
   ],
   [
     "probe:admin",
-    /\/(actuator|server-status|server-info|manager\/html|jenkins|hudson|solr\/|jolokia|console\/|_cat\/|_cluster\/|api\/v1\/(pods|namespaces|secrets)|v2\/_catalog|debug\/pprof|telescope|horizon|\.well-known\/.*\.php)/i,
+    /\/(actuator|server-status|server-info|manager\/html|jenkins|hudson|solr\/|jolokia|console\/|_cat\/|_cluster\/|api\/v1\/(pods|namespaces|secrets)|v2\/_catalog|debug\/pprof|telescope|horizon|\.well-known\/.{0,200}\.php)/i,
   ],
   // Routers, cameras and modems.
   [
@@ -78,9 +78,16 @@ const SIGNATURES: [name: string, pattern: RegExp][] = [
   ],
   [
     "injection",
-    /(union[\s+%20]+(all[\s+%20]+)?select|select[\s+%20].+[\s+%20]from|sleep\(\d|benchmark\(|<script|%3cscript|javascript:|onerror=|;(cat|ls|id|wget|curl)[\s+%20]|\|\|?(cat|id|wget|curl)[\s+%20]|`(id|whoami)`|\$\((id|whoami)\))/i,
+    /(union(\s|\+|%20)+(all(\s|\+|%20)+)?select|select(\s|\+|%20).{1,200}?(\s|\+|%20)from|sleep\(\d|benchmark\(|<script|%3cscript|javascript:|onerror=|;(cat|ls|id|wget|curl)(\s|\+|%20)|\|\|?(cat|id|wget|curl)(\s|\+|%20)|`(id|whoami)`|\$\((id|whoami)\))/i,
   ],
 ];
+
+/**
+ * How much of an address is read. The patterns run on the thread that answers
+ * everybody, before anyone has signed in, and 15 KB of one word over and over
+ * held it for 36 ms a request (2026-12-23). A probe names itself at the start.
+ */
+const READ_CHARS = 2_000;
 
 const ODD_METHODS = new Set(["CONNECT", "TRACE", "TRACK", "PROPFIND", "DEBUG", "SEARCH"]);
 
@@ -100,7 +107,8 @@ export function threatSignals(
   } catch {
     // Not valid percent-encoding: the patterns read it as it came.
   }
-  const text = decoded === address ? address : `${address} ${decoded}`;
+  const start = address.slice(0, READ_CHARS);
+  const text = decoded === address ? start : `${start} ${decoded.slice(0, READ_CHARS)}`;
   for (const [name, pattern] of SIGNATURES) {
     if (pattern.test(text)) found.push(name);
   }

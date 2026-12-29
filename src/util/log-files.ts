@@ -330,16 +330,96 @@ export function readChannel(
     } catch {
       continue;
     }
-    for (const line of text.split("\n")) {
-      if (!line) continue;
-      try {
-        const record = JSON.parse(line) as ChannelRecord;
-        const at = Date.parse(record.ts);
-        if (at >= sinceMs && at <= untilMs) out.push(record);
-      } catch {}
+    for (const record of parsedLines(text)) {
+      const at = Date.parse(record.ts);
+      if (at >= sinceMs && at <= untilMs) out.push(record);
     }
   }
   return out;
+}
+
+/** Read at most this much of a channel at once. What is left is read the next time. */
+const TAIL_BYTES = 8 << 20;
+
+/**
+ * One channel as it grows: each read returns what was written since the last,
+ * starting from the end of what was there when this was made.
+ *
+ * For whoever asks every few seconds. `readChannel` reads the day's file from
+ * its start each time, and a stranger who made 755 MB of it held the daemon
+ * for 0.7 s and 1.8 GB on every look (measured 2026-12-23).
+ */
+export class ChannelTail {
+  private day: string;
+  private at: number;
+
+  constructor(
+    private readonly logsDir: string,
+    private readonly channel: Channel,
+    now: number = Date.now(),
+  ) {
+    this.day = utcDay(now);
+    this.at = this.size();
+  }
+
+  private get path(): string {
+    return channelFile(this.logsDir, this.channel, this.day);
+  }
+
+  private size(): number {
+    try {
+      return statSync(this.path).size;
+    } catch {
+      return 0;
+    }
+  }
+
+  read(now: number = Date.now()): ChannelRecord[] {
+    const from = this.at;
+    const records = this.next();
+    // The day before is read to its end, then today's file from its start. A
+    // line it never finished is left behind.
+    if (this.day === utcDay(now) || this.at !== from) return records;
+    this.day = utcDay(now);
+    this.at = 0;
+    return this.next();
+  }
+
+  /** The whole lines from here on. One still being written waits for its end. */
+  private next(): ChannelRecord[] {
+    const size = this.size();
+    // Shorter than it was: emptied, or begun again.
+    if (size < this.at) this.at = 0;
+    if (size === this.at) return [];
+    const piece = Buffer.alloc(Math.min(size - this.at, TAIL_BYTES));
+    try {
+      const fd = openSync(this.path, "r");
+      try {
+        readSync(fd, piece, 0, piece.length, this.at);
+      } finally {
+        closeSync(fd);
+      }
+    } catch {
+      return [];
+    }
+    const end = piece.lastIndexOf(10) + 1;
+    // No end of a line in all of that is no line of ours: step over it.
+    this.at += end === 0 && piece.length === TAIL_BYTES ? piece.length : end;
+    return parsedLines(piece.toString("utf8", 0, end));
+  }
+}
+
+/** The records in some lines. Unreadable ones are skipped. */
+function parsedLines(text: string): ChannelRecord[] {
+  return text.split("\n").flatMap((line) => {
+    if (!line) return [];
+    try {
+      const record = JSON.parse(line) as ChannelRecord | null;
+      return typeof record?.ts === "string" ? [record] : [];
+    } catch {
+      return [];
+    }
+  });
 }
 
 export type LogPolicy = {
@@ -347,7 +427,10 @@ export type LogPolicy = {
   retentionDays: number;
   /** Days a file stays plain text before it is compressed. */
   compressAfterDays: number;
-  /** Everything under logs/ except the archive is kept below this, oldest days going first. */
+  /**
+   * Everything under logs/ except the archive and the `security` channel is
+   * kept below this, oldest days going first.
+   */
   maxTotalMb: number;
   /** A log some other program appends to (launchd, a tunnel) is archived and emptied past this size. */
   captureMaxMb: number;
@@ -504,7 +587,12 @@ export async function runLogJanitor(
   } catch {}
 
   // Over the cap: whole days go, oldest first, across every channel at once.
-  const all = dayDirs(logsDir).flatMap((dir) => dayFiles(dir));
+  // Not `security`: a stranger can fill the request log, and must not be able
+  // to push out the record of who was here. Its size is bounded where it is
+  // written (access-log.ts), and it still ends at the retention.
+  const all = dayDirs(logsDir)
+    .filter((dir) => dir !== channelDir(logsDir, "security"))
+    .flatMap((dir) => dayFiles(dir));
   let total = all.reduce((sum, f) => sum + f.bytes, 0);
   const cap = policy.maxTotalMb * 1024 * 1024;
   if (total > cap) {

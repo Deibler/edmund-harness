@@ -1,3 +1,8 @@
+/** A settled entry as a file holds it: date, status, name, note
+ * (`src/persona/settled.ts` writes it; the prompt's layer has to read the name). */
+export const SETTLED_LINE_RE =
+  /^- \*\*(\d{4}-\d{2}-\d{2})\*\* — \[([a-z ]+)\] ([^:\n]{2,80}): (.+)$/;
+
 /** Only a move for space is proof that a missing line still holds. The
  * earlier size gate used "## Archived YYYY-MM-DD". Retraction wins if a
  * line occurs under more than one heading. */

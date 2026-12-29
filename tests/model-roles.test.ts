@@ -23,6 +23,7 @@ const NOT_A_CLI_MODEL = new Set([
   "group_addressing.model",
   "memory_recall.model",
   "skill_suggest.model",
+  "topics.model",
   "computer_use.classifier_model",
 ]);
 

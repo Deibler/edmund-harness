@@ -42,8 +42,9 @@
 
 import { type ChildProcess, spawn } from "node:child_process";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { followUpPrompt, peekInbox, takeInbox } from "../src/agents/inbox.ts";
+import { agentRecorder } from "../src/agents/record.ts";
 import {
   agentBriefPath,
   configuredAgentModel,
@@ -68,7 +69,12 @@ import type { AgentEngineRun } from "../src/integrations/contracts.ts";
 import { loadEngine } from "../src/integrations/engines.ts";
 import { initRegistryFromConfig } from "../src/integrations/registry.ts";
 import { backendForModel } from "../src/model/backend.ts";
-import { directClaudeEnv, isolatedSettingsArgs, workerSettings } from "../src/model/direct-env.ts";
+import {
+  SHORT_CACHE_ENV,
+  directClaudeEnv,
+  isolatedSettingsArgs,
+  workerSettings,
+} from "../src/model/direct-env.ts";
 import type { ModelEffort } from "../src/model/profile.ts";
 import {
   type HostAccess,
@@ -143,6 +149,7 @@ const systemPrompt = [
   ``,
   "Instructions:",
   "- Do the task in as few steps as possible. Use skills when relevant (call list_skills).",
+  "- Read web pages with web_fetch, not curl or a script: when a site turns it away it tries other readers, and a script stops there. A page it could not read is not to be forced: use another source.",
   "- The send_message and send_attachment tools will not reach the user from here; don't call them. Produce your output as your final assistant text. It will be written to your result file and returned to the parent.",
   `- Be concise. Your final text IS the deliverable. If the task is "summarize X", reply with the summary. If it's "research X and list sources", reply with the list.`,
   "- If the task is impossible or needs clarification, say so in your final text. Don't loop on dead ends.",
@@ -307,6 +314,9 @@ const heartbeat = (): void => {
 // Set when SIGTERM arrives, so the CLI's exit that follows is not reported
 // as an ordinary finish.
 let stopping = false;
+/** For whoever watches it on the website. */
+const record = agentRecorder(dirname(logPath));
+
 let proc: ChildProcess | null = null;
 
 /** Run the CLI once on a prompt, and resolve with its exit code. */
@@ -318,7 +328,11 @@ function runCli(cliArgs: string[], prompt: string): Promise<number | null> {
     let stdoutBuf = "";
     interruptedForInbox = false;
     const cwd = engineRun ? engineRun.cwd : resolve(sandbox);
-    const sessionEnv = { EDMUND_SESSION_KEY: `agent:${id}`, EDMUND_SANDBOX_PATH: cwd };
+    const sessionEnv = {
+      EDMUND_SESSION_KEY: `agent:${id}`,
+      EDMUND_TASK: "",
+      EDMUND_SANDBOX_PATH: cwd,
+    };
     // An engine's executable was resolved when its run was prepared.
     const child = spawn(
       engineRun ? engineRun.executable : backend === "codex" ? codexExecutable() : "claude",
@@ -327,7 +341,7 @@ function runCli(cliArgs: string[], prompt: string): Promise<number | null> {
         stdio: ["pipe", "pipe", "pipe"],
         env: engineRun
           ? engineRun.env(process.env, sessionEnv)
-          : { ...directClaudeEnv(), ...sessionEnv },
+          : { ...directClaudeEnv(), ...SHORT_CACHE_ENV, ...sessionEnv },
         cwd,
       },
     );
@@ -373,6 +387,7 @@ function readLine(line: string): void {
   appendLog(`[stream] ${line.slice(0, 500)}`);
   try {
     const evt = JSON.parse(line) as StreamEvent;
+    record.observe(evt);
     if (engineRun) {
       try {
         engineRun.observe(evt);
@@ -603,6 +618,7 @@ async function deliverFollowUps(code: number | null): Promise<number | null> {
     }
     const messages = takeInbox(sandbox);
     appendLog(`[agent-runner] delivering ${messages.length} message(s) from the parent`);
+    for (const m of messages) record.told(m.text);
     last = await runCli(resumeArgs(session), followUpPrompt(messages));
   }
   return last;

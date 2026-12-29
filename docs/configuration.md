@@ -52,6 +52,7 @@ not given a place, or if the example's order drifts.
 | Key | Default | Meaning |
 |---|---|---|
 | `dm` | `[]` | Who may DM. Empty admits nobody unless `[security].open_dm_allowlist` is on |
+| `blocked` | `[]` | People for whom everything is off: no answer on any line or in a group, nothing sent, jobs held, calls refused, pages and links closed. It beats `dm`, an open list and a guest key. Nothing is deleted, and taking the line out restores it all; neither needs a restart. One handle covers everybody's others listed under `[[contacts]]`. See [operations](operations.md#blocking-somebody) |
 | `groups` | `[]` | Chat GUIDs of groups it may speak in. Empty registers none unless `[security].open_group_allowlist` is on |
 
 ### `[security]`
@@ -156,9 +157,9 @@ Applies to both providers despite the name.
 | `model` | `claude-opus-4-8[1m]` | `gpt-*`, `o*`, `chatgpt-*`, `codex-*` select Codex CLI; anything else selects Claude Code |
 | `timeout_seconds` | `180` | Per turn |
 | `effort` | `high` | `low`, `medium`, `high`, `xhigh`, `max` |
-| `context_window_tokens` | unset | Codex only. Leave unset so the CLI uses its own metadata |
 | `agent_model` | `claude-sonnet-5` | Model for detached sub-agents |
 | `agent_effort` | unset | Effort for sub-agents |
+| `agent_max_running` | `8` | Sub-agents running at once, over all conversations. More wait in line and start by themselves |
 | `background_effort` | unset | Effort for satellite one-shots (maintainer, consolidation, ghost, judge, curator). Unset = no flag, the model's CLI default. Never inherits `effort` |
 
 ### `[claude.pool]`
@@ -451,7 +452,7 @@ All default to empty, and empty disables the feature that needs the key.
 | `gemini` | Video understanding fallback |
 | `elevenlabs` | Speech |
 | `openrouter` | The house generation key |
-| `brave` | `web_search` |
+| `brave` | `web_search`, and the last resort of `web_fetch`. Page text needs LLM Context switched on for the key and some credit on the account |
 | `openrouter_provisioning` | Minting per person keys for credits |
 | `stripe_secret` | Checkout sessions |
 | `stripe_publishable` | Unused today |
@@ -509,11 +510,37 @@ See [sms-channel.md](sms-channel.md).
 | `webhook_port` | `4790` | Loopback listener |
 | `allowlist` | `[]` | Who may text |
 | `allow_unknown_senders` | `false` | |
-| `history_messages` | `20` | |
 | `max_segments_per_message`, `max_parts` | `3`, `3` | Up to 10 |
 | `normalize_to_gsm7` | `true` | |
 | `carrier_handles_keywords` | `true` | STOP, START, HELP handled upstream |
 | `help_text` | a default line | Reply to HELP. Set your own; the built in default names the original operator |
+
+### `[webchat]`
+
+The website. Off by default; see [website.md](website.md).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | |
+| `origin` | `""` | Its address: `https`, and used by nothing else here |
+| `port` | `4750` | Loopback listener for the tunnel |
+| `tiers` | `["operator", "contact"]` | Who may open their conversation there. Never guests |
+| `link_minutes` | `30` | How long an unused link or code works |
+| `idle_days`, `max_days` | `14`, `90` | When a browser is signed out: unused, and in any case |
+| `max_upload_mb` | `50` | One file |
+| `max_message_chars` | `16000` | One message; longer than this is sent as a file |
+| `announce_sign_in` | `true` | Text the person when a browser signs in |
+
+### `[topics]`
+
+What each direct conversation has been about, sorted by a small model. Off by
+default: it sends the text of those conversations to OpenRouter, to hosts that
+keep none of it. Needs `[keys].openrouter`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | |
+| `model` | `deepseek/deepseek-v4.1-flash-1214` | |
 
 ### `[dashboard]`
 
@@ -531,7 +558,6 @@ See [sms-channel.md](sms-channel.md).
 | Key | Default | Meaning |
 |---|---|---|
 | `admin_password` | `""` | Passed to the share server |
-| `expire_minutes` | `120` | Default lease |
 
 ### `[integrations]`
 
@@ -558,7 +584,6 @@ See [sms-channel.md](sms-channel.md).
 |---|---|---|
 | `[cloudflare]` | cloudflare-browser | `account_id`, `api_token` |
 | `[radaromega]` | radaromega | `enabled` (example `false`), `package_path`, `cdp_port` 9222, `refresh_hours` 6 |
-| `[fishing]` | fishing | `enabled` false, `api_url` |
 | `[mirror]` | mirror | `enabled` false, host, port 8789, `token` required when enabled, speech settings, `session_key` |
 | `[kitchen]` | kitchen | `enabled` true, `dir`, `price_max_age_days` 21. The shipped default `dir` is an absolute path from the author's machine; set your own |
 | `[printer]` | printer | `enabled` false, `host`, `access_code` (LAN password, never in tracked files), `serial`, `approvers` (default: operator handles), `plate`, `timelapse`, `slicer_path`, `page_origin` (default `[shelf]` origin), `approval_ttl_hours` 12, `auto_progress` [25, 50, 75]. See integrations/printer/README.md |
@@ -580,7 +605,7 @@ are not for you to set.
 | `EDMUND_REPO` | Repository root for the CLI |
 | `EDMUND_CONFIG_PATH` | Config path for subprocesses and hooks |
 | `SKYSTREAM_API_HOSTS`, `SKYCAM_CAMERA_HOST` | LAN hosts for two personal skills |
-| `KITCHEN_*`, `INSTANT_SHARE_*`, `FISHING_API_URL`, `CONSTELLATION_REPO` | Integration and skill specific |
+| `KITCHEN_*`, `INSTANT_SHARE_*`, `CONSTELLATION_REPO` | Integration and skill specific |
 
 ## Media, the shelf and the CLI
 

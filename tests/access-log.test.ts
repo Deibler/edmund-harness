@@ -31,7 +31,7 @@ const req = (path: string, method = "GET") => new Request(`http://localhost${pat
 describe("requests a server answered", () => {
   test("a poll repeated by one caller is one record and a count; another caller is its own", async () => {
     const name = `dash-${Math.random().toString(36).slice(2)}`;
-    const handler = withAccessLog(name, () => new Response("ok"));
+    const handler = withAccessLog({ name: name, closed: () => false }, () => new Response("ok"));
     for (let i = 0; i < 30; i++) await handler(req("/api/pool"), caller("192.0.2.10"));
     await handler(req("/api/pool"), caller("192.0.2.99"));
     let records = readChannel(dir, "net-in", 0).filter((r) => r.fields!.server === name);
@@ -49,7 +49,7 @@ describe("requests a server answered", () => {
 
   test("a change, a refusal and a failure are each their own record every time", async () => {
     const name = `dash-${Math.random().toString(36).slice(2)}`;
-    const handler = withAccessLog(name, (r: Request) => {
+    const handler = withAccessLog({ name: name, closed: () => false }, (r: Request) => {
       const path = new URL(r.url).pathname;
       if (path === "/api/secret") return new Response("no", { status: 401 });
       if (path === "/api/broken") throw new Error("handler fell over");
@@ -69,7 +69,7 @@ describe("requests a server answered", () => {
 
   test("a connection that became a WebSocket is recorded as one", async () => {
     const name = `ws-${Math.random().toString(36).slice(2)}`;
-    const handler = withAccessLog(name, () => undefined);
+    const handler = withAccessLog({ name: name, closed: () => false }, () => undefined);
     expect(await handler(req("/ws"), caller("192.0.2.10"))).toBeUndefined();
     expect(
       readChannel(dir, "net-in", 0).find((r) => r.fields!.server === name)!.fields!.status,

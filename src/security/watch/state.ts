@@ -13,6 +13,7 @@
  */
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { conversationKey } from "../../sessions/key.ts";
 import { atomicWriteFileSync } from "../../util/atomic-write.ts";
 
 export type Lockdown = {
@@ -79,7 +80,9 @@ export function updateWatchState(dataDir: string, change: (state: WatchState) =>
 
 /** Why a chat may not start a turn, or null when it may. */
 export function pausedReason(dataDir: string, sessionKey: string): string | null {
-  return readWatchState(dataDir).paused[sessionKey]?.why ?? null;
+  const { paused } = readWatchState(dataDir);
+  // A paused person is paused in their tasks too.
+  return (paused[sessionKey] ?? paused[conversationKey(sessionKey)])?.why ?? null;
 }
 
 export function isLockedDown(dataDir: string): boolean {

@@ -14,7 +14,6 @@
 #   scripts/launchd/service.sh debug off   # disable debug logging + restart
 #   scripts/launchd/service.sh debug       # show current state
 #   scripts/launchd/service.sh dashboard {install|uninstall|start|stop|restart|status|logs}
-#   scripts/launchd/service.sh fishing {install|uninstall|start|stop|restart|status|logs}
 #   scripts/launchd/service.sh kitchen-host {install|uninstall|start|stop|restart|status|logs}
 #   scripts/launchd/service.sh sms-tunnel {install|uninstall|start|stop|restart|status|logs}
 #   scripts/launchd/service.sh grok-tunnel {install|uninstall|start|stop|restart|status|logs}
@@ -204,9 +203,6 @@ manage() {
     dashboard)
       label="$LABEL.dashboard"; strays='bun.*dashboard/server/main.ts'
       log="$REPO_ROOT/logs/dashboard.log"; hint="$0 dashboard install" ;;
-    fishing)
-      label="$LABEL.fishing"; strays='fishctl serve'
-      log="$REPO_ROOT/logs/services/fishing.launchd.out.log"; hint="$0 fishing install" ;;
     *)
       label="$LABEL.$name"; hint="$0 $name install" ;;
   esac
@@ -320,12 +316,12 @@ main() {
       esac
       ;;
 
-    dashboard|fishing|kitchen-host|sms-tunnel|grok-tunnel)
+    dashboard|kitchen-host|sms-tunnel|grok-tunnel)
       manage "$cmd" "${2:-status}"
       ;;
 
     *)
-      echo "usage: $0 {install|uninstall|start|stop|restart|status|logs|errors|debug|dashboard|fishing|kitchen-host|sms-tunnel|grok-tunnel}" >&2
+      echo "usage: $0 {install|uninstall|start|stop|restart|status|logs|errors|debug|dashboard|kitchen-host|sms-tunnel|grok-tunnel}" >&2
       exit 2
       ;;
   esac

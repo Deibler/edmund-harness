@@ -37,6 +37,11 @@ const SWEET = id(1);
 const QUESTION = id(2);
 const THEIR_TAPBACK = id(3);
 const OTHER_CHAT = id(4);
+/** A conversation whose newest messages are a sign-in link and the code for it. */
+const INVITED = "any;-;+15550100043";
+const LINK = id(5);
+const CODE = id(6);
+const TICKET = "abcDEF123_-ghiJKL456_-mnoPQR789_-stuVWX012_";
 
 const db = emptyChatDb();
 {
@@ -57,6 +62,12 @@ const db = emptyChatDb();
   // The newest row in the chat is the other person's own tapback.
   add(3, 1, THEIR_TAPBACK, "Liked an earlier message", 2001, QUESTION);
   add(4, 2, OTHER_CHAT, "a message in another conversation", 0);
+  w.exec(
+    `INSERT INTO chat (ROWID, guid, chat_identifier) VALUES (3, '${INVITED}', '+15550100043')`,
+  );
+  add(5, 3, LINK, `https://a.example/open#${TICKET}`, 0);
+  add(6, 3, CODE, "Go to a.example and enter BCD-FGH-JKL. It works once.", 0);
+  w.exec("UPDATE message SET is_from_me = 1 WHERE ROWID IN (5, 6)");
   w.close();
 }
 const chatDb = new ChatDb(db.path);
@@ -243,6 +254,26 @@ describe("the message a reply names", () => {
 
   test("is found by a few of its words", () => {
     expect(findReplyTarget(ctx, "respond to me")?.messageGuid).toBe(QUESTION);
+  });
+
+  test("an invitation is found by the words the model sees, and its secrets find nothing", async () => {
+    const invited = { ...ctx, sessionKey: "imessage:dm:+15550100043", chatGuids: [INVITED] };
+    const theirs = new Map(messageTools(invited).map((t: ToolDef) => [t.name, t]));
+    const reactTo = (args: object) => callTool(theirs, "react", { reaction: "love", ...args });
+    expect(findReplyTarget(invited, "a.example/open#hidden")?.messageGuid).toBe(LINK);
+    expect(findReplyTarget(invited, "and enter (code). It works")?.messageGuid).toBe(CODE);
+    for (const guess of [TICKET, "open#abc", "BCD-FGH-JKL", "enter B"]) {
+      expect(findReplyTarget(invited, guess)).toBeNull();
+      expect((await reactTo({ target: guess })).isError).toBe(true);
+    }
+    expect(text(await reactTo({ target: "open#hidden" }))).toBe(
+      'reacted love to your own message "https://a.example/open#hidden"',
+    );
+    // With no target it is the newest message, which is the code's.
+    expect(text(await reactTo({}))).toBe(
+      'reacted love to your own message "Go to a.example and enter (code). It works once."',
+    );
+    expect(sent().map((s) => s.message)).toEqual([LINK, CODE]);
   });
 
   test("is never a message in another conversation: the reply goes where the message is", () => {

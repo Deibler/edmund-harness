@@ -180,17 +180,6 @@ describe("every published tool schema is valid JSON Schema 2020-12", () => {
     const count = assertAllValid(kitchenTools(ctx));
     expect(count).toBeGreaterThan(10);
   });
-
-  test("fishing integration publishes its two direct tools", async () => {
-    const { fishingTools } = await import("../integrations/fishing/tools.ts");
-    const ctx = {
-      config: { fishing: { enabled: true } },
-      sandboxPath: dir,
-    } as never;
-    const tools = fishingTools(ctx);
-    expect(tools.map((tool) => tool.name)).toEqual(["fishing_query", "fishing_viz"]);
-    expect(assertAllValid(tools)).toBe(2);
-  });
 });
 
 describe("the mirror render tool as the model sees it", () => {

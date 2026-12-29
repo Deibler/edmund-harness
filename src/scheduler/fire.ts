@@ -1,4 +1,5 @@
 import { type DispatchResult, dispatchHandoff } from "../agents/handoff.ts";
+import { MERGED_HEAD, TOOL_JOB_HEAD, mergeCompletionEvents } from "../agents/messages.ts";
 import {
   type OperatorAlert,
   isAuthFailure,
@@ -7,7 +8,9 @@ import {
   isUsageLimit,
 } from "../alerts/operator-alert.ts";
 import { watchPlanAllowance } from "../alerts/plan-allowance.ts";
+import { compactionWanted, startIfWanted, turnBegan } from "../channels/compaction.ts";
 import { deliverReply } from "../channels/deliver.ts";
+import { newsOfTasks } from "../channels/turn.ts";
 import { injectIntoRunningTurnAndConfirm } from "../claude/runner.ts";
 import { readCodexMeter } from "../codex/meter.ts";
 import type { Config } from "../config/config.ts";
@@ -31,9 +34,10 @@ import { planModelName } from "../model/roles.ts";
 import { compactConfigFor, reanchorCodexIfNeeded, runModel } from "../model/runner.ts";
 import { ensureSandbox } from "../persona/sandbox.ts";
 import { parseInboundDepth } from "../relay/relay.ts";
+import { isBlocked } from "../sessions/blocked.ts";
 import { voiceBindingFor } from "../sessions/call-binding.ts";
 import type { EchoCache } from "../sessions/echo-cache.ts";
-import { chatIdFromKey, isGroupSession, isSmsSession } from "../sessions/key.ts";
+import { chatIdFromKey, conversationKey, isGroupSession, isSmsSession } from "../sessions/key.ts";
 import type { SessionLocks } from "../sessions/locks.ts";
 import type { StateStore } from "../sessions/store.ts";
 import { skillIndexFor } from "../skills/index-text.ts";
@@ -41,6 +45,7 @@ import { recordSpend, resumedRunSpend } from "../spend/ledger.ts";
 import { envelopeStamp } from "../util/clock.ts";
 import { beginTurn, endTurn, withLogContext } from "../util/log-context.ts";
 import { humanMs, log, snippet } from "../util/log.ts";
+import type { WebChannel } from "../webchat/channel.ts";
 import { fireReceptions, receptionBlock } from "./reception.ts";
 
 const MAX_RETRIES = 3;
@@ -123,14 +128,29 @@ export async function fireJob(
     smsHistory?: SmsHistory;
     /** This fire's turn had begun before a restart cut it off (scheduler/replay.ts). */
     cutOff?: boolean;
+    /** The conversation's other fires still behind this one that `accept`
+     *  wants: this turn handles them too (scheduler.ts). */
+    takeWaiting?: (accept: (job: CronJob) => boolean) => CronJob[];
     /** True once the daemon has begun to stop. */
     stopping?: () => boolean;
+    /** Messages waiting for a turn of a conversation: a compaction gives way to them. */
+    queuedCount?: (sessionKey: string) => number;
+    /** The website, when it is on: shown the turn, and given its reply when
+     *  that is where the person is. */
+    website?: WebChannel | null;
     /** The model run. A test's stand-in; the real one otherwise. */
     run?: typeof runModel;
     /** Starts a job's agent (CronJob.agent). A test's stand-in; the real one otherwise. */
     dispatchAgent?: (args: Parameters<typeof dispatchHandoff>[0]) => Promise<DispatchResult>;
   } = {},
 ): Promise<void> {
+  // Blocked since this fire was handed on: back on the schedule, which holds it.
+  if (isBlocked(job.sessionKey)) {
+    const kept = crons.deferMidFire(job.id, job.nextFireMs);
+    log.info("blocked", "job held", { job: job.id, session: job.sessionKey, kept });
+    return;
+  }
+
   const showToRunningTurn = opts.showToRunningTurn ?? injectIntoRunningTurnAndConfirm;
   // A finished result for a chat whose turn is still running joins that turn
   // at its next tool step instead of waiting for the lock: sub-agent results
@@ -158,6 +178,7 @@ export async function fireJob(
   // concurrency semaphore.
   if (isBrownNoseEvent(job.systemEvent)) {
     await locks.withLock(job.sessionKey, async () => {
+      turnBegan(job.sessionKey);
       await fireBrownNose(
         job,
         config,
@@ -167,6 +188,7 @@ export async function fireJob(
         ghostPrefs,
         () => locks.touch(job.sessionKey),
         recentThread,
+        { locks, queuedCount: opts.queuedCount },
       );
     });
     return;
@@ -260,12 +282,16 @@ export async function fireJob(
     };
   }
 
+  const answers = answersThePerson(job.systemEvent);
   // The fallback changes only the event, so the lock is the job's own.
   await locks.withLock(job.sessionKey, async () => {
-    const job = turnJob;
+    const { job, fires } = withWaitingResults(turnJob, opts.cutOff ? undefined : opts.takeWaiting);
+    // A job in a session of its own leaves the conversation as quiet as it was.
+    if (job.context !== "fresh") turnBegan(job.sessionKey);
     // A fire is a turn of its conversation; its records are found under the job's id.
     beginTurn(job.sessionKey, job.id);
     const firedMs = Date.now();
+    const onWebsite = opts.website?.wakeUp(job.sessionKey, answers);
     try {
       await withLogContext({ session: job.sessionKey, turn: job.id }, () =>
         runAndDeliver(
@@ -278,15 +304,48 @@ export async function fireJob(
           session.chatGuid,
           () => locks.touch(job.sessionKey),
           recentThread,
-          opts,
+          { ...opts, fires, locks, repliesOnWebsite: onWebsite?.here, whereItIs: onWebsite?.note },
         ),
       );
     } finally {
+      onWebsite?.end();
       endTurn(job.sessionKey, job.id);
       if (job.context === "fresh")
         noteFreshFire(job, crons, session.chatGuid, firedMs, opts.chatDb, opts.smsHistory);
     }
   });
+}
+
+/**
+ * A finished result's turn, with the other results that came in while it
+ * waited for the conversation. Ones that land together are one wake-up before
+ * it fires (agents/messages.ts); behind a long turn each had already fired and
+ * ran as a turn of its own: 48 of them on 2026-12-27, behind one turn of 87
+ * minutes, every one reading the whole conversation again.
+ */
+export function withWaitingResults(
+  job: CronJob,
+  takeWaiting: ((accept: (job: CronJob) => boolean) => CronJob[]) | undefined,
+): { job: CronJob; fires: string[] } {
+  const isResult = (j: CronJob) =>
+    isResultWakeUp(j.systemEvent) &&
+    j.context !== "fresh" &&
+    !j.attachImages?.length &&
+    j.harnessWritten === job.harnessWritten;
+  const more = takeWaiting && isResult(job) ? takeWaiting(isResult) : [];
+  if (more.length === 0) return { job, fires: [fireIdOf(job)] };
+  log.info("cron", "took in results that were waiting", {
+    job: job.id,
+    session: job.sessionKey,
+    results: more.length,
+  });
+  return {
+    job: {
+      ...job,
+      systemEvent: more.reduce((e, j) => mergeCompletionEvents(e, j.systemEvent), job.systemEvent),
+    },
+    fires: [job, ...more].map(fireIdOf),
+  };
 }
 
 /** What a scheduled agent is told besides the job's own words. */
@@ -393,11 +452,19 @@ async function runAndDeliver(
     chatDb?: ChatDb;
     cutOff?: boolean;
     stopping?: () => boolean;
+    website?: WebChannel | null;
+    repliesOnWebsite?: boolean;
+    /** For a turn in one of the person's tasks: which, and whether they are there. */
+    whereItIs?: string | null;
     run?: typeof runModel;
+    locks?: SessionLocks;
+    queuedCount?: (sessionKey: string) => number;
+    /** Every fire this turn handles, for the store's record of them. */
+    fires?: string[];
   } = {},
 ): Promise<void> {
   const { chatDb } = opts;
-  const fireId = fireIdOf(job);
+  const fires = opts.fires ?? [fireIdOf(job)];
   const now = Date.now();
   const latenessMs = now - job.nextFireMs;
   const latenessNote = latenessMs > 90_000 ? ` · ${Math.round(latenessMs / 60_000)}m late` : "";
@@ -434,8 +501,14 @@ async function runAndDeliver(
   );
   // A fire in the conversation's own session is one of its turns: it is
   // told what its fresh jobs sent since the last one (cron/fresh-notes.ts).
-  const told = fresh ? null : freshFireBlock(crons, job.sessionKey);
-  const envelope = told ? `${told}\n\n${wake}` : wake;
+  const told = fresh
+    ? []
+    : [
+        freshFireBlock(crons, job.sessionKey),
+        newsOfTasks({ website: opts.website ?? undefined }, job.sessionKey, false),
+        opts.whereItIs,
+      ];
+  const envelope = [...told, wake].filter(Boolean).join("\n\n");
 
   log.info("cron", `fire ${kind}`, {
     job: job.id,
@@ -448,7 +521,7 @@ async function runAndDeliver(
   const sandboxPath = ensureSandbox(job.sessionKey, null);
   // From here the model has the event. A restart that cuts the turn off
   // hands it over again with CUT_OFF_NOTE (scheduler/replay.ts).
-  crons.fireBegan(fireId);
+  for (const id of fires) crons.fireBegan(id);
   const result = await (opts.run ?? runModel)(
     {
       sessionKey: job.sessionKey,
@@ -471,13 +544,15 @@ async function runAndDeliver(
       inboundDepth: parseInboundDepth(job.systemEvent),
       cronJob: job.id,
       onHeartbeat,
+      onActivity: (phase, detail) => opts.website?.activity(job.sessionKey, phase, detail),
+      onTextDelta: (text) => opts.website?.text(job.sessionKey, text),
       ...(fresh ? { ownSession: true } : {}),
     },
     config,
     state,
   );
   recordSpend(config.paths.data_dir, {
-    sessionKey: job.sessionKey,
+    sessionKey: conversationKey(job.sessionKey),
     subsystem: fresh ? "cron-fresh" : "cron",
     ...resumedRunSpend(result),
     durMs: Date.now() - started,
@@ -526,11 +601,13 @@ async function runAndDeliver(
   }
   // The turn ran to its end. What is left is delivery and bookkeeping, and a
   // restart from here on must not run the turn a second time.
-  crons.fireRan(fireId);
+  for (const id of fires) crons.fireRan(id);
   // A fresh job's session is its own, and is not kept.
   if (!fresh) {
     state.setClaudeSessionId(job.sessionKey, result.claudeSessionId);
     reanchorCodexIfNeeded(result, compactConfigFor("codex", config), state, job.sessionKey);
+    const compaction = { config, state, locks: opts.locks, queuedCount: opts.queuedCount };
+    startIfWanted(job.sessionKey, compactionWanted(job.sessionKey, result, compaction), compaction);
   }
 
   // Tool-only handling: if the model handled the event entirely via mid-turn
@@ -564,6 +641,7 @@ async function runAndDeliver(
       // A wake-up landing while the conversation is on a call (an agent's
       // result, a reminder) is spoken to the person on the call.
       sessionKey: job.sessionKey,
+      website: opts.repliesOnWebsite ? job.sessionKey : undefined,
     },
     config,
     echoes,
@@ -627,6 +705,15 @@ export function isResultWakeUp(systemEvent: string): boolean {
   return kind === "agent-done" || kind === "team-done" || kind === "bg-job-done";
 }
 
+/**
+ * Wake-ups that finish something the person asked for. A result or a retried
+ * answer goes back where it was asked for; a reminder is for wherever they
+ * are, and that is their phone.
+ */
+function answersThePerson(systemEvent: string): boolean {
+  return isResultWakeUp(systemEvent) || isInboundRetryEvent(systemEvent);
+}
+
 /** How a finished result is shown to a turn that is still running. */
 export function resultNote(systemEvent: string): string {
   return [
@@ -642,8 +729,8 @@ export function classifyEvent(systemEvent: string): string {
   if (systemEvent.startsWith("[Retry")) return "retry";
   if (systemEvent.startsWith("A sub-agent you spawned")) return "agent-done";
   if (systemEvent.startsWith("An agent team has finished")) return "team-done";
-  if (systemEvent.startsWith("Several sub-agent results arrived together")) return "agent-done";
-  if (systemEvent.startsWith("Background tool job")) return "bg-job-done";
+  if (systemEvent.startsWith(MERGED_HEAD)) return "agent-done";
+  if (systemEvent.startsWith(TOOL_JOB_HEAD)) return "bg-job-done";
   if (systemEvent.startsWith("[System recovery check")) return "recovery";
   return "scheduled";
 }

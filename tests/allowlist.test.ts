@@ -4,7 +4,12 @@ import { gateInbound, isAssistantMentioned, stripMention } from "../src/gating/a
 import type { InboundMessage } from "../src/imessage/types.ts";
 
 function cfg(
-  over: { dm?: string[]; groups?: string[]; names?: string[]; open?: boolean } = {},
+  over: {
+    dm?: string[];
+    groups?: string[];
+    names?: string[];
+    open?: boolean;
+  } = {},
 ): Config {
   return {
     identity: { names: over.names ?? ["edmund", "claude"] },

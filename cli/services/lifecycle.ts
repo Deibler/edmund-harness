@@ -47,11 +47,10 @@ import {
 } from "./launchctl.ts";
 import { LOGS_DIR, REPO } from "./paths.ts";
 import { classifyHolders, ensurePortFree, findPortPids } from "./ports.ts";
-import { servicePort, serviceSignature } from "./preflight.ts";
+import { DASHBOARD_SIGNATURE, servicePort } from "./preflight.ts";
 
 function unitName(unit: Unit): string {
   if (unit === "harness") return "iMessage daemon";
-  if (unit === "fishing") return "fishing data API";
   if (unit === "kitchen-host") return "kitchen host";
   return "dashboard";
 }
@@ -328,13 +327,13 @@ async function portProblem(svc: Svc): Promise<string | null> {
   if (svc === "harness") return null;
   const port = servicePort(svc, loadConfig());
   if (port === null) return null;
-  const foreign = classifyHolders(findPortPids(port), [], serviceSignature(svc)).filter(
+  const foreign = classifyHolders(findPortPids(port), [], DASHBOARD_SIGNATURE).filter(
     (h) => h.ownership === "foreign",
   );
   if (foreign.length > 0) {
     return `port ${port} is held by something else (pid ${foreign.map((h) => h.pid).join(", ")}: ${foreign[0]?.command.slice(0, 60)})`;
   }
-  const { stillHeldBy } = await ensurePortFree(port, [], serviceSignature(svc));
+  const { stillHeldBy } = await ensurePortFree(port, [], DASHBOARD_SIGNATURE);
   return stillHeldBy.length > 0
     ? `port ${port} is still held by pid ${stillHeldBy.join(", ")}`
     : null;

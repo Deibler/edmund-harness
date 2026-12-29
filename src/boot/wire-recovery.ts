@@ -1,10 +1,14 @@
 import { existsSync, unlinkSync } from "node:fs";
-import { reapStuckAgents } from "../agents/reaper.ts";
-import { resumeInterruptedAgents, settleStoppedByHand } from "../agents/resume.ts";
+import { resumeInterruptedAgents } from "../agents/resume.ts";
 import type { AgentStore } from "../agents/store.ts";
 import type { OperatorAlert } from "../alerts/operator-alert.ts";
-import { reapStuckBgJobs } from "../background/reaper.ts";
 import type { BgJobStore } from "../background/store.ts";
+import {
+  SETTLE_EVERY_MS,
+  START_EVERY_MS,
+  settleStuckWork,
+  startWaitingWork,
+} from "../background/sweep.ts";
 import type { Config } from "../config/config.ts";
 import type { CronStore } from "../cron/store.ts";
 import type { RecentThread } from "../cron/wake-thread.ts";
@@ -19,6 +23,7 @@ import type { SessionKey } from "../sessions/key.ts";
 import type { SessionLocks } from "../sessions/locks.ts";
 import type { StateStore } from "../sessions/store.ts";
 import { FailureEscalator } from "../util/failure-escalator.ts";
+import { log } from "../util/log.ts";
 
 /**
  * Wire up the two background loops the daemon needs for liveness:
@@ -30,12 +35,11 @@ import { FailureEscalator } from "../util/failure-escalator.ts";
  *      `config.recovery.sweep_interval_seconds`; an escalator alerts the
  *      operator once if the sweep itself fails repeatedly.
  *
- *   2. **zombie reaper** — sweeps stuck sub-agents + bg jobs every 60s.
- *      Covers cases the in-runner reaper can't (solo agents that hang
- *      without exiting, teams where every member died silently, crashed
- *      bg-runners that never fired their on-exit wake-up).
+ *   2. **background work** (background/sweep.ts): settles sub-agents and tool
+ *      jobs that hung or died without a word, every 60s, and starts agents
+ *      that were waiting for a place, every few seconds.
  *
- * Returns the two interval handles so the shutdown path can clear them.
+ * Returns the interval handles so the shutdown path can clear them.
  */
 export function wireRecovery(args: {
   config: Config;
@@ -53,6 +57,7 @@ export function wireRecovery(args: {
 }): {
   recoveryInterval: ReturnType<typeof setInterval>;
   reaperInterval: ReturnType<typeof setInterval>;
+  lineInterval: ReturnType<typeof setInterval>;
   outboxDrainInterval: ReturnType<typeof setInterval>;
 } {
   const {
@@ -189,33 +194,24 @@ export function wireRecovery(args: {
     console.error("[agents] could not resume the runs the last stop cut off", err);
   }
 
-  const reaperInterval = setInterval(() => {
+  // Everything running in the background is looked after from here on
+  // (background/sweep.ts).
+  const work = {
+    agents: agentStore,
+    jobs: bgJobStore,
+    crons,
+    dataDir: config.paths.data_dir,
+    launchEnv: agentLaunchEnv,
+    maxRunning: config.claude.agent_max_running,
+  };
+  const reaperInterval = setInterval(() => settleStuckWork(work), SETTLE_EVERY_MS);
+  const lineInterval = setInterval(() => {
     try {
-      settleStoppedByHand({
-        store: agentStore,
-        crons,
-        dataDir: config.paths.data_dir,
-        launchEnv: agentLaunchEnv,
-      });
-      reapStuckAgents(agentStore, crons, config.paths.data_dir, {
-        launchEnv: agentLaunchEnv,
-      });
+      startWaitingWork(work);
     } catch (err) {
-      console.error("[reaper] agents error", err);
+      log.error("agents", "could not start what is waiting", { err: (err as Error).message });
     }
-    // Bg-job reaper: catches crashed bg-runner processes. Pending >60s =
-    // runner never started (spawn silently failed). Running >20min = runner
-    // crashed without firing its on-exit wake-up. Without this, the session
-    // would never get invoked again for that job.
-    try {
-      reapStuckBgJobs(bgJobStore, crons, {
-        pendingStaleMs: 60_000,
-        runningStaleMs: 20 * 60 * 1000,
-      });
-    } catch (err) {
-      console.error("[reaper] bg-jobs error", err);
-    }
-  }, 60_000);
+  }, START_EVERY_MS);
 
-  return { recoveryInterval, reaperInterval, outboxDrainInterval };
+  return { recoveryInterval, reaperInterval, lineInterval, outboxDrainInterval };
 }

@@ -10,7 +10,8 @@
  * note was in the file both times and in the context neither.
  *
  * So after every compaction, manual or the CLI's own, this is added beside
- * the thread (`scripts/post-compact-notes.ts`): what was settled since the
+ * the thread (`scripts/post-compact-notes.ts`): what the prompt still says
+ * that the file no longer does, what was settled since the
  * prompt was written, then the other lines added since, newest kept when
  * there is no room. It is built from the file, not from the summary, and it
  * says so: where the two differ the file is the record.
@@ -21,7 +22,7 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { groupFilePath, personFilePath } from "../model/persona.ts";
-import { addedSincePrompt, snapshotPathFor } from "../model/subject-freeze.ts";
+import { sincePrompt, snapshotPathFor } from "../model/subject-freeze.ts";
 import { isGroupSession, isSubagentSession, profileIdFromKey } from "../sessions/key.ts";
 import { parseSettledLine, readSettled, settledLine } from "./settled.ts";
 
@@ -49,8 +50,13 @@ export function notesAfterCompaction(opts: {
   const livePath = opts.livePath ?? subjectPathForSession(opts.sessionKey);
   if (!livePath || !existsSync(livePath)) return null;
   const body = readFileSync(livePath, "utf8");
-  const added = addedSincePrompt(snapshotPathFor(opts.dataDir, opts.sessionKey), body);
-  return buildNotes(body, added, opts.limitChars ?? NOTES_AFTER_COMPACTION_CHARS);
+  const since = sincePrompt(snapshotPathFor(opts.dataDir, opts.sessionKey), body, livePath);
+  return buildNotes(
+    body,
+    since?.added ?? null,
+    opts.limitChars ?? NOTES_AFTER_COMPACTION_CHARS,
+    since?.changed ?? null,
+  );
 }
 
 /**
@@ -62,16 +68,18 @@ export function buildNotes(
   body: string,
   added: { text: string; section: string }[] | null,
   limitChars: number,
+  /** What the prompt says that no longer holds; it comes first, and whole. */
+  changed: string | null = null,
 ): string | null {
   const addedSet = added ? new Set(added.map((l) => l.text)) : null;
   const settled = readSettled(body)
     .filter((e) => addedSet === null || addedSet.has(e.line.trim()))
     .reverse();
   const others = (added ?? []).filter((l) => parseSettledLine(l.text) === null).reverse();
-  if (settled.length === 0 && others.length === 0) return null;
+  if (settled.length === 0 && others.length === 0 && !changed) return null;
 
-  const parts: string[] = [HEAD];
-  let used = HEAD.length;
+  const parts: string[] = changed ? [HEAD, "", changed] : [HEAD];
+  let used = HEAD.length + (changed?.length ?? 0);
   let left = 0;
   const room = (text: string) => {
     if (used + text.length + 1 > limitChars - 120) return false;

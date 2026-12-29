@@ -1,5 +1,5 @@
 /**
- * `edmund stop [--harness] [--dashboard] [--fishing]`
+ * `edmund stop [--harness] [--dashboard]`
  *
  * Stops the services and leaves them stopped: each launchd job is unloaded,
  * and this waits until its process is gone. They stay down until `edmund

@@ -18,6 +18,7 @@ import { AlertStore } from "./alerts/store.ts";
 import { UndeliveredAlert } from "./alerts/undelivered.ts";
 import { BgJobStore } from "./background/store.ts";
 import { banner, highWaterMark } from "./boot/banner.ts";
+import { watchBlocked } from "./boot/blocked-watch.ts";
 import { daemonBusy } from "./boot/busy.ts";
 import { type CatchUp, runCatchUp } from "./boot/catchup.ts";
 import { ExposureWatch } from "./boot/exposure.ts";
@@ -40,12 +41,18 @@ import { wireRecall } from "./boot/wire-recall.ts";
 import { wireRecovery } from "./boot/wire-recovery.ts";
 import { startCallRuntime } from "./calls/runtime.ts";
 import { isBargeIn } from "./channels/barge-in.ts";
-import { deliverReply, setGrokDeliverer, setSmsDeliverer } from "./channels/deliver.ts";
+import {
+  deliverReply,
+  setGrokDeliverer,
+  setSmsDeliverer,
+  setWebsiteDeliverer,
+} from "./channels/deliver.ts";
 import type { Deps } from "./channels/deps.ts";
 import { wakeThread } from "./channels/history.ts";
-import { SessionPipeline } from "./channels/pipeline.ts";
+import { type BatchHandler, SessionPipeline, leftUnanswered } from "./channels/pipeline.ts";
+import { sanitizeOutbound } from "./channels/sanitize-outbound.ts";
 import { toPendingEntry, writePending } from "./channels/session-queue.ts";
-import { handleBatch, shouldAccept } from "./channels/turn.ts";
+import { handleBatch, queryTextAhead, shouldAccept } from "./channels/turn.ts";
 import { startCliWatch } from "./claude/cli-canary.ts";
 import { showToRunningTurn } from "./claude/mid-turn.ts";
 import {
@@ -102,7 +109,8 @@ import { replayCutOffFires } from "./scheduler/replay.ts";
 import { Scheduler } from "./scheduler/scheduler.ts";
 import { hostAccess } from "./security/policy.ts";
 import { AddressBook } from "./sessions/address-book.ts";
-import { anyVoiceLive } from "./sessions/call-binding.ts";
+import { isBlocked } from "./sessions/blocked.ts";
+import { anyVoiceLive, voiceBindingFor } from "./sessions/call-binding.ts";
 import { ContactBook } from "./sessions/contacts.ts";
 import { EchoCache } from "./sessions/echo-cache.ts";
 import {
@@ -122,6 +130,7 @@ import { startSmsServer } from "./sms/server.ts";
 import { SmsStore } from "./sms/store.ts";
 import { ensureTwilioWebhooks } from "./sms/twilio-config.ts";
 import { startDailyCostLine } from "./spend/day-line.ts";
+import { floodAlert } from "./watch/flood-alert.ts";
 import { startWatch } from "./watch/runtime.ts";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -130,21 +139,30 @@ import { clearAbandonedTurnSends } from "./channels/turn-sends.ts";
 import { startIntegrationRuntimes, stopIntegrationRuntimes } from "./integrations/host.ts";
 import { integrationExport } from "./integrations/optional.ts";
 import { initRegistryFromConfig } from "./integrations/registry.ts";
-import { setEmbedHealthHook, trimTransformerEmbeddingWorkers } from "./memory/embed-provider.ts";
+import type { OutageEvent } from "./memory/outage.ts";
 import { guardTurnWorkers } from "./model/turn-workers.ts";
 import { RefreshWatcher, buildRefreshRepairEvent } from "./refresh/runner.ts";
 import { RefreshScriptStore } from "./refresh/store.ts";
 import { SessionLocks, sessionLockTimeoutMs } from "./sessions/locks.ts";
 import { StateStore } from "./sessions/store.ts";
+import { startTopics } from "./topics/start.ts";
 import { defaultProbe } from "./triggers/evaluate.ts";
 import { DataTriggerStore } from "./triggers/store.ts";
 import { DataTriggerWatcher } from "./triggers/watcher.ts";
 import { PREFLIGHT_OK, markDaemonReady } from "./util/daemon-restart.ts";
 import { dataFolderProblem, prepareDataFolder, strayDatabasesNote } from "./util/data-migrate.ts";
-import { readChannel, runLogJanitor } from "./util/log-files.ts";
+import { runLogJanitor } from "./util/log-files.ts";
 import { onSyncSpawn, withoutProcessLog } from "./util/log-instrument.ts";
 import { installLogSink } from "./util/log-sink.ts";
 import { log } from "./util/log.ts";
+import { mayUseWebsite } from "./webchat/admission.ts";
+import { WebChannel } from "./webchat/channel.ts";
+import { mediumWhileRunning } from "./webchat/note.ts";
+import { makeWebsiteOffer } from "./webchat/offer.ts";
+import type { PlainKeeper } from "./webchat/plain/keeper.ts";
+import { plainAsker, startPlainWords } from "./webchat/plain/start.ts";
+import { signInNoticesFor } from "./webchat/sign-in-notices.ts";
+import { attachWebTranscript } from "./webchat/transcript.ts";
 
 const CURSOR_KEY = "imessage_rowid";
 
@@ -277,8 +295,9 @@ async function main() {
   // A DM session whose handle resolves to a guest tier (or to nothing at
   // all) is excluded from proactive machinery — ghost outreach, enrollment.
   // The allowlist wins: a vouched handle that is ALSO allowlisted stays a
-  // full operator session.
-  const isGuestExcludedSession = (key: SessionKey): boolean => {
+  // full operator session. Somebody blocked is left alone as well.
+  const isLeftAlone = (key: SessionKey): boolean => {
+    if (isBlocked(key)) return true;
     if (!config.guest_access.enabled || !isDmSession(key)) return false;
     return resolveDmTier(chatIdFromKey(key), config, guests) !== "operator";
   };
@@ -297,7 +316,7 @@ async function main() {
           isGroup: s.isGroup === 1,
         }))
         // Guest/vouched DMs never enroll in proactive outreach.
-        .filter((s) => !isGuestExcludedSession(s.sessionKey)),
+        .filter((s) => !isLeftAlone(s.sessionKey)),
       {
         dmEnabled: config.brown_nose.dms_enabled_by_default,
         groupEnabled: config.brown_nose.groups_enabled_by_default,
@@ -341,7 +360,7 @@ async function main() {
     prefs: ghostPrefs,
     crons,
     state,
-    isExcludedSession: isGuestExcludedSession,
+    isExcludedSession: isLeftAlone,
   };
   const ghostObserver = new GhostObserver(ghostDeps);
   ghostObserver.start();
@@ -370,7 +389,7 @@ async function main() {
     chatDb,
     contacts,
     crons,
-    isExcludedSession: isGuestExcludedSession,
+    isExcludedSession: isLeftAlone,
   };
   const personMaintainer = new PersonMaintainer(maintenanceDeps);
   // Pages built unasked for an interest someone keeps coming back to
@@ -386,7 +405,7 @@ async function main() {
         // Its own handle on the transcript: the channel's store is made
         // further down, and this only reads.
         sms: config.sms.enabled ? new SmsStore(config.paths.data_dir) : null,
-        isExcludedSession: isGuestExcludedSession,
+        isExcludedSession: isLeftAlone,
       })
     : undefined;
   // Cross-conversation skill curation. Unlike the person maintainer this is
@@ -449,28 +468,28 @@ async function main() {
       context: { crashes: crashes.length, uptime: describeUptime(lastCrash.uptimeMs) },
     });
   }
-  setEmbedHealthHook((event) => {
+  const onRecallOutage = (event: OutageEvent) => {
     const minutes = Math.round(event.failingForMs / 60_000);
     if (event.kind === "recovered") {
-      log.info("recall", "the embedder is working again", {
-        model: event.model,
+      log.info("recall", "recall is working again", {
+        part: event.part,
         failures: event.failures,
         minutes,
       });
       return;
     }
-    log.error("recall", "the embedder keeps failing; replies are going out without recall", {
-      model: event.model,
+    log.error("recall", "recall keeps failing; replies are going out without it", {
+      part: event.part,
       failures: event.failures,
       minutes,
       err: event.error,
     });
     void alert.notify({
       category: "recall-embedder",
-      error: `Recall is off: the embedder has failed ${event.failures} times in a row. ${event.error}`,
-      context: { model: event.model, minutes },
+      error: `Recall is off: it has failed ${event.failures} times in a row. ${event.error}`,
+      context: { part: event.part, minutes },
     });
-  });
+  };
   // Guest gate context for shouldAccept: the store plus the activation
   // alert ("<label> key activated by <handle>").
   const guestGate = guestGateFor(guests, alert);
@@ -607,7 +626,7 @@ async function main() {
     },
   });
 
-  const recall = wireRecall({ config, state, chatDb, contacts });
+  const recall = wireRecall({ config, state, chatDb, contacts, onOutage: onRecallOutage });
 
   // Dump claude-pool stats to disk every 30s so the dashboard (running in
   // a different process) can show live worker counts and miss rate. The
@@ -685,7 +704,7 @@ async function main() {
       // A live call counts: see boot/busy.ts.
       isBusy: daemonBusy,
       evictIdleWorker: evictIdleWorkerForMemory,
-      trimEmbeddings: trimTransformerEmbeddingWorkers,
+      trimEmbeddings: recall.trim,
       collectMemory: () => ({
         ...process.memoryUsage(),
         footprint: defaultFootprintReader()(process.pid),
@@ -724,29 +743,7 @@ async function main() {
   exposure.start();
   watchRuntime.setExposureSampler(() => exposure.sample());
 
-  // A scan is the internet's weather and is only recorded. A flood, or
-  // someone refused again and again at a login, is worth being told about:
-  // the servers that see it are other processes, so it is read from the
-  // record they leave.
-  let attacksReadTo = Date.now();
-  const watchAttacks = setInterval(() => {
-    const from = attacksReadTo;
-    attacksReadTo = Date.now();
-    try {
-      for (const r of readChannel(
-        resolve(config.paths.logs_dir),
-        "security",
-        from,
-        attacksReadTo,
-      )) {
-        const kind = String(r.fields?.kind ?? "");
-        // A login being guessed at is the security watch's to review and
-        // block (src/watch/inbound-watch.ts); one address flooding is still told here.
-        if (r.tag !== "inbound" || kind !== "flood") continue;
-        void alert.notify({ category: `inbound-${kind}`, error: r.msg });
-      }
-    } catch {}
-  }, 60_000);
+  const watchAttacks = setInterval(floodAlert(resolve(config.paths.logs_dir), alert), 60_000);
   watchAttacks.unref?.();
 
   // Keep the logs within [logs]: file what rotation moved aside, compress
@@ -780,6 +777,12 @@ async function main() {
   const logTidyTimer = setInterval(tidyLogs, 3_600_000);
   logTidyTimer.unref?.();
 
+  // What each conversation has been about: shown to Edmund when an old one
+  // comes up again, and a page on the website. Inert unless [topics].enabled.
+  const topics = startTopics(config, chatDb, contacts, (key) =>
+    state.getLastCompactAtMs(key as SessionKey),
+  );
+
   const deps: Deps = {
     config,
     state,
@@ -806,6 +809,10 @@ async function main() {
       });
       return shown.note;
     },
+    topicsFor: topics?.noteFor,
+    websiteOffer: config.webchat.enabled
+      ? makeWebsiteOffer({ config, dataDir: config.paths.data_dir, chatDb })
+      : undefined,
     suggestSkills: makeSkillSuggester({
       config,
       dataDir: config.paths.data_dir,
@@ -816,6 +823,60 @@ async function main() {
   // A thread set aside while turns ran on the other CLI is shown what it
   // missed when it is carried on: this is what reads that.
   wireThreadGap(deps, config.paths.data_dir);
+
+  // ── The website ───────────────────────────────────────────────────────
+  // Inert unless [webchat].enabled: no store, no listener, no tools. A person
+  // writes there in their own DM session; see src/webchat/channel.ts. The
+  // site itself is served by the dashboard process (dashboard/server/chat/).
+  // His notes and task names in plain words, for whoever has the page open.
+  let plainWords: PlainKeeper | null = null;
+  const askPlain = config.webchat.enabled ? plainAsker(config) : null;
+  const signInNotices = signInNoticesFor(config, async (key, text) => {
+    const chatGuid = state.getSession(key)?.chatGuid || `any;-;${chatIdFromKey(key)}`;
+    const to = { to: chatIdFromKey(key), isGroup: false };
+    return (await deliverReply({ ...to, chatGuid, text }, config, echoes)).sent > 0;
+  });
+  const website = config.webchat.enabled
+    ? new WebChannel({
+        askPlain,
+        dataDir: config.paths.data_dir,
+        maxMessageChars: config.webchat.max_message_chars,
+        admits: (key) => mayUseWebsite(config, key),
+        chatGuidFor: (key) => state.getSession(key)?.chatGuid,
+        deliver: (key, msg) => deliverToSession(key, msg),
+        interrupt: (key) => {
+          const controller = turnControllers.get(key);
+          if (!controller || controller.signal.aborted) return false;
+          controller.abort("stopped from the website");
+          return true;
+        },
+        presentable: (key, text, unchecked) =>
+          watchRuntime.watch.mayShow(key, unchecked) ? sanitizeOutbound(text) : null,
+        // The watch's own words are read from texts only: a browser left open
+        // must not be able to answer an alert.
+        notHere: (key, text) =>
+          /^\s*lockdown(\s+off)?[\s.!]*$/i.test(text) && watchRuntime.operatorSaid(key, text)
+            ? "LOCKDOWN works only as a text. Send it to Edmund in Messages."
+            : null,
+        opened: (key) => {
+          topics?.opened(key);
+          return plainWords?.opened(key);
+        },
+        announceDevice: () => void signInNotices?.sendOwed(),
+      })
+    : null;
+  if (website && askPlain) {
+    const agents = new AgentStore(config.paths.data_dir);
+    plainWords = startPlainWords(config, website.store.db, { agents, crons }, askPlain);
+  }
+  if (website) {
+    attachWebTranscript(chatDb, config, config.paths.data_dir);
+    setWebsiteDeliverer((key, markdown) => website.reply(key, markdown));
+    deps.website = website;
+  }
+  const runTurn: BatchHandler = website
+    ? website.track((key, batch) => handleBatch(key, batch, deps))
+    : (key, batch) => handleBatch(key, batch, deps);
 
   // Late-bound: the Grok channel is built after the pipeline it feeds.
   let grokRelay: GrokRelay | null = null;
@@ -828,9 +889,15 @@ async function main() {
     // trackGrokTurns lets the Grok channel know when a turn holding one of its
     // requests ends; a batch without one passes straight through.
     handler: trackGrokTurns(
-      (key, batch) => handleBatch(key, batch, deps),
+      (key, batch) => runTurn(key, batch).finally(() => topics?.said(key)),
       () => grokRelay,
     ),
+    // The person may still be typing; the search their message will need
+    // starts now, in the recall process.
+    // Not on a call: a call's turns do not recall (`wantsAutoRecall`).
+    onHeld: (key, held) => {
+      if (!voiceBindingFor(key)) recall.prepare(queryTextAhead(held, config.identity.names));
+    },
     locks,
   });
   deps.pipeline = pipeline;
@@ -1018,10 +1085,16 @@ async function main() {
           chatDb,
           smsHistory: deps.sms?.history,
           cutOff: context.cutOff,
+          takeWaiting: context.takeWaiting,
           stopping: () => shuttingDown,
+          queuedCount: (key) => pipeline.queuedCount(key),
+          website,
         },
       ),
   });
+  // First, so that whoever was let back in while the daemon was down is known
+  // before their jobs run and their backlog is read.
+  const blockedWatch = watchBlocked(config.paths.data_dir, turnControllers);
   // Before anything new can fire: whatever is still on record as in flight
   // was cut off by the last stop.
   replayCutOffFires({ store: crons, relaunch: (job, context) => scheduler.relaunch(job, context) });
@@ -1161,6 +1234,7 @@ async function main() {
   const refreshStore = new RefreshScriptStore(config.paths.data_dir);
   const refreshWatcher = new RefreshWatcher({
     store: refreshStore,
+    isBlocked,
     intervalMs: 60_000,
     apply: async (script, value) => {
       if (script.applyKind === "mirror_content") {
@@ -1364,6 +1438,7 @@ async function main() {
    * text would: mid-turn showing, barge-in and coalescing included.
    */
   const deliverToSession = (key: SessionKey, msg: InboundMessage): void => {
+    if (leftUnanswered(key, msg)) return;
     if (activeSessions.has(key)) {
       const bargeIn = isBargeIn(msg.text);
       // Shown to the running turn at its next tool step, so the model can
@@ -1379,6 +1454,7 @@ async function main() {
               label: (handle) => contacts.label(handle),
               parent: (guid) => lookupReplyContext(chatDb, guid, msg.chatGuid),
               inject: injectIntoRunningTurn,
+              medium: mediumWhileRunning(msg, website?.isAnswering(key) ?? false),
             });
       writePending(key, msg, config.paths.data_dir, shown ?? undefined);
       // Barge-in: a clear cancel/redirect aborts the in-flight turn NOW
@@ -1406,7 +1482,7 @@ async function main() {
     }
     // A new turn's recall runs when the debounce window closes; load the
     // embedding model meanwhile if it was released (embed-provider.ts warm).
-    recall.provider?.warm?.();
+    recall.warm();
     pipeline.enqueue(key, msg);
   };
 
@@ -1416,6 +1492,7 @@ async function main() {
   // message Jev judged to be for the assistant, after the cursor has moved on.
   const routeAccepted = (msg: InboundMessage): void => {
     const key = sessionKeyFor(msg, contacts);
+    website?.textArrived(key, msg.timestampMs);
 
     // An operator's answer to a security alert (OK, UNDO, LOCKDOWN) is
     // acted on here and never becomes a turn: it has to work when the model
@@ -1594,6 +1671,9 @@ async function main() {
     turnControllers,
   });
 
+  website?.replayQueued();
+  signInNotices?.start();
+
   // The boot is done: messages are watched and the backlog is queued. Said in
   // a file, because whoever restarted this daemon is waiting to see it, and a
   // restart that was asked for is answered from here (boot/restart-watch.ts).
@@ -1627,6 +1707,7 @@ async function main() {
     scheduler.stop();
     restartWatch?.stop();
     clearInterval(externalPoke);
+    blockedWatch.stop();
     clearInterval(outcomeSweep);
     clearInterval(poolStatsTimer);
     resourceGovernor.stop();
@@ -1643,6 +1724,11 @@ async function main() {
     await stopIntegrationRuntimes(integrationRuntimes);
     smsRuntime?.stop();
     grokRuntime?.stop();
+    setWebsiteDeliverer(null);
+    topics?.close();
+    plainWords?.close();
+    website?.close();
+    signInNotices?.stop();
     await callRuntime?.stop();
     creditsMaintenance.stop();
     dataTriggerWatcher?.stop();
@@ -1653,11 +1739,11 @@ async function main() {
     clearInterval(instantShareReapInterval);
     if (recoveryTimers) {
       clearInterval(recoveryTimers.reaperInterval);
+      clearInterval(recoveryTimers.lineInterval);
       clearInterval(recoveryTimers.outboxDrainInterval);
       clearInterval(recoveryTimers.recoveryInterval);
     }
-    if (recall.interval) clearInterval(recall.interval);
-    if (recall.store) recall.store.close();
+    recall.close();
     await bridgeControl.close();
     // Leaves Messages.app running — the daemon exiting is not a reason to close
     // the operator's messaging client.

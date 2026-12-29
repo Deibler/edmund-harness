@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { parseSchedule } from "../../cron/parse.ts";
 import type { JobContext, JobSchedule } from "../../cron/types.ts";
+import { threadOf } from "../../sessions/key.ts";
 import type { AgentHandoff } from "../../util/agent-handoff.ts";
 import { describeCadence, describeEastern, humanDelta } from "../../util/clock.ts";
 import type { ToolContext } from "../context.ts";
@@ -295,7 +296,7 @@ export function cronTools(ctx: ToolContext): ToolDef[] {
       handler: (args) => {
         const note = args.note ? ` — ${args.note}` : "";
         const job = ctx.cron.create({
-          sessionKey: ctx.sessionKey,
+          sessionKey: threadOf(ctx),
           systemEvent: [
             `Self-poke: review in-progress work${note}.`,
             ``,

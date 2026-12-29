@@ -100,6 +100,7 @@ describe("RefreshWatcher", () => {
       let applyOk = true;
       const escalations: number[] = [];
       const w = new RefreshWatcher({
+        isBlocked: () => false,
         store: s,
         intervalMs: 999_999,
         apply: async () =>
@@ -122,6 +123,50 @@ describe("RefreshWatcher", () => {
       applyOk = true;
       await w.tick(3_500_000); // recovery resets
       expect(s.get(a.id)?.consecutiveFailures).toBe(0);
+    });
+  });
+
+  test("one erased while its script runs is not applied", async () => {
+    await withStore(async (s) => {
+      const a = arm(s, {
+        intervalMs: 60_000,
+        script: "await new Promise((r) => setTimeout(r, 60)); return 1;",
+      });
+      let applied = 0;
+      const w = new RefreshWatcher({
+        isBlocked: () => false,
+        store: s,
+        intervalMs: 999_999,
+        apply: async () => ({ ok: true, summary: `${++applied}` }),
+      });
+      await w.tick(1_000_000);
+      expect(applied).toBe(1);
+      const tick = w.tick(2_000_000);
+      s.erase(KEY);
+      await tick;
+      expect(applied).toBe(1);
+      expect(s.get(a.id)).toBeNull();
+    });
+  });
+
+  test("one erased during the run that would be its third failure starts no repair", async () => {
+    await withStore(async (s) => {
+      arm(s, { intervalMs: 60_000, script: "return 1;" });
+      const escalations: number[] = [];
+      let runs = 0;
+      const w = new RefreshWatcher({
+        isBlocked: () => false,
+        store: s,
+        intervalMs: 999_999,
+        apply: async () => {
+          if (++runs === PERSISTENT_REFRESH_FAILURE_AT) s.erase(KEY);
+          return { ok: false, error: "glass rejected it" };
+        },
+        escalate: (_s, _e, failures) => escalations.push(failures),
+      });
+      for (let i = 1; i <= PERSISTENT_REFRESH_FAILURE_AT; i++) await w.tick(i * 10_000_000);
+      expect(runs).toBe(PERSISTENT_REFRESH_FAILURE_AT);
+      expect(escalations).toEqual([]);
     });
   });
 

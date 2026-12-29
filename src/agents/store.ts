@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { openDb } from "../db/open.ts";
+import { inThreads, threadsOf } from "../sessions/key.ts";
 import { genId } from "../util/ids.ts";
 import {
   type Agent,
@@ -77,6 +78,10 @@ export class AgentStore {
       // What runs it (types.ts AgentEngine). Null on rows from before the
       // column, which all ran the agent model.
       "engine TEXT",
+      // What the person sees it called. Null when whoever started it did not say.
+      "title TEXT",
+      // Waiting for a place to run (agents/capacity.ts).
+      "queued_at INTEGER",
     ]) {
       try {
         this.db.exec(`ALTER TABLE agents ADD COLUMN ${column}`);
@@ -109,6 +114,7 @@ export class AgentStore {
       exitCode: null,
       teamId: input.teamId ?? null,
       role: input.role ?? null,
+      title: input.title?.trim() || null,
       deliveredAt: null,
       heartbeatAt: null,
       stopReason: null,
@@ -117,13 +123,14 @@ export class AgentStore {
       resumedAt: null,
       interruptedAt: null,
       engine: input.engine ?? MODEL_ENGINE,
+      queuedAt: input.waiting ? Date.now() : null,
     };
     this.db
       .query(
         `INSERT INTO agents(id, parent_session_key, task, status, pid, spawned_at, finished_at,
          sandbox_path, result_path, log_path, exit_code, team_id, role, delivered_at, engine,
-         cli_session_id)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+         cli_session_id, title, queued_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       )
       .run(
         agent.id,
@@ -142,6 +149,8 @@ export class AgentStore {
         null,
         agent.engine,
         agent.cliSessionId,
+        agent.title,
+        agent.queuedAt,
       );
     return agent;
   }
@@ -151,12 +160,25 @@ export class AgentStore {
     return row ? rowToAgent(row as RawRow) : null;
   }
 
-  list(filter: { parentSessionKey?: string; status?: AgentStatus; teamId?: string } = {}): Agent[] {
+  list(
+    filter: {
+      parentSessionKey?: string;
+      /** Sent off from this thread, or from one of its tasks. */
+      within?: string;
+      status?: AgentStatus;
+      teamId?: string;
+      limit?: number;
+    } = {},
+  ): Agent[] {
     const clauses: string[] = [];
     const args: string[] = [];
     if (filter.parentSessionKey) {
       clauses.push("parent_session_key = ?");
       args.push(filter.parentSessionKey);
+    }
+    if (filter.within) {
+      clauses.push(inThreads("parent_session_key"));
+      args.push(...threadsOf(filter.within));
     }
     if (filter.status) {
       clauses.push("status = ?");
@@ -168,8 +190,8 @@ export class AgentStore {
     }
     const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
     const rows = this.db
-      .query(`SELECT * FROM agents ${where} ORDER BY spawned_at DESC`)
-      .all(...args);
+      .query(`SELECT * FROM agents ${where} ORDER BY spawned_at DESC LIMIT ?`)
+      .all(...args, filter.limit ?? -1);
     return (rows as RawRow[]).map(rowToAgent);
   }
 
@@ -191,6 +213,37 @@ export class AgentStore {
       .query("SELECT * FROM agents WHERE status IN ('pending','running') ORDER BY spawned_at ASC")
       .all();
     return (rows as RawRow[]).map(rowToAgent);
+  }
+
+  /** Started and not settled, on one engine. One that waits is not started. */
+  countRunning(engine: string): number {
+    const row = this.db
+      .query(
+        `SELECT COUNT(*) AS n FROM agents
+         WHERE status IN ('pending','running') AND queued_at IS NULL AND COALESCE(engine, ?) = ?`,
+      )
+      .get(MODEL_ENGINE, engine) as { n: number };
+    return row.n;
+  }
+
+  /** Agents waiting for a place to run. */
+  countWaiting(): number {
+    const row = this.db
+      .query("SELECT COUNT(*) AS n FROM agents WHERE status='pending' AND queued_at IS NOT NULL")
+      .get() as { n: number };
+    return row.n;
+  }
+
+  /** A waiting agent gets its place: its time starts now. Null when it had
+   *  been canceled or started meanwhile. */
+  leaveLine(id: string, atMs = Date.now()): Agent | null {
+    const res = this.db
+      .query(
+        `UPDATE agents SET queued_at=NULL, spawned_at=?
+         WHERE id=? AND status='pending' AND queued_at IS NOT NULL`,
+      )
+      .run(atMs, id);
+    return Number(res.changes ?? 0) > 0 ? this.get(id) : null;
   }
 
   /** The CLI named its conversation: what a resume of this run asks for. */
@@ -287,6 +340,18 @@ export class AgentStore {
     return this.db.transaction(fn).immediate();
   }
 
+  /** Every agent a conversation or its tasks sent off. Returns how many. */
+  erase(sessionKey: string): number {
+    const mine = threadsOf(sessionKey);
+    const theirs = `FROM agents WHERE ${inThreads("parent_session_key")}`;
+    return this.immediate(() => {
+      this.db
+        .query(`DELETE FROM team_done WHERE team_id IN (SELECT team_id ${theirs})`)
+        .run(...mine);
+      return this.db.query(`DELETE ${theirs}`).run(...mine).changes;
+    });
+  }
+
   close(): void {
     this.db.close();
   }
@@ -313,7 +378,8 @@ export class AgentStore {
       .query(
         `UPDATE agents SET status='failed', finished_at=?, exit_code=NULL, pid=NULL,
            stop_reason='never started'
-         WHERE team_id=? AND status='pending' AND COALESCE(resumed_at, spawned_at) < ?`,
+         WHERE team_id=? AND status='pending' AND queued_at IS NULL
+           AND COALESCE(resumed_at, spawned_at) < ?`,
       )
       .run(now, teamId, now - pendingStaleMs);
     return Number(res.changes ?? 0);
@@ -351,7 +417,7 @@ export class AgentStore {
     const rows = this.db
       .query(
         `SELECT * FROM agents
-         WHERE (status='pending' AND COALESCE(resumed_at, spawned_at) < ?)
+         WHERE (status='pending' AND queued_at IS NULL AND COALESCE(resumed_at, spawned_at) < ?)
             OR (status='running' AND (COALESCE(heartbeat_at, resumed_at, spawned_at) < ?
                                       OR COALESCE(resumed_at, spawned_at) < ?))`,
       )
@@ -382,6 +448,7 @@ type RawRow = {
   exit_code: number | null;
   team_id: string | null;
   role: string | null;
+  title: string | null;
   delivered_at: number | null;
   heartbeat_at: number | null;
   stop_reason: string | null;
@@ -390,6 +457,7 @@ type RawRow = {
   resume_count: number | null;
   resumed_at: number | null;
   interrupted_at: number | null;
+  queued_at: number | null;
 };
 
 function rowToAgent(row: RawRow): Agent {
@@ -407,6 +475,7 @@ function rowToAgent(row: RawRow): Agent {
     exitCode: row.exit_code,
     teamId: row.team_id,
     role: row.role,
+    title: row.title ?? null,
     deliveredAt: row.delivered_at,
     heartbeatAt: row.heartbeat_at ?? null,
     stopReason: row.stop_reason ?? null,
@@ -415,6 +484,7 @@ function rowToAgent(row: RawRow): Agent {
     resumedAt: row.resumed_at ?? null,
     interruptedAt: row.interrupted_at ?? null,
     engine: row.engine || MODEL_ENGINE,
+    queuedAt: row.queued_at ?? null,
   };
 }
 

@@ -32,6 +32,7 @@ type JsonMcpConfig = { mcpServers?: Record<string, JsonMcpServer> };
 export const HARNESS_MCP_ENV_VARS = [
   "EDMUND_CONFIG_PATH",
   "EDMUND_SESSION_KEY",
+  "EDMUND_TASK",
   "EDMUND_FRESH_RUN",
   "EDMUND_SESSION_TIER",
   // What a sub-agent's runner reads. Without the host-access line a Claude
@@ -40,6 +41,7 @@ export const HARNESS_MCP_ENV_VARS = [
   // was confined to its folder.
   "EDMUND_HOST_ACCESS",
   "EDMUND_AGENT_MODEL",
+  "EDMUND_AGENT_MAX_RUNNING",
   "EDMUND_AGENT_EFFORT",
   "EDMUND_EFFORT",
   "EDMUND_PLUGIN_DIRS",

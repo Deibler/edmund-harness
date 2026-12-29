@@ -50,6 +50,8 @@ export type Incident = {
   did: string[];
   undo: UndoStep[];
   status: "open" | "ok" | "undone";
+  /** The operator was texted about it. Not every one is: see `alertSignature`. */
+  texted?: true;
   drill?: true;
 };
 
@@ -74,8 +76,8 @@ export type Reply =
 /**
  * What an operator's message means to the watch, or null when it is an
  * ordinary message for the assistant. `lastSaidWasAlert` is whether the
- * newest thing the assistant sent in that chat is the alert for
- * `open[0]`: only then does a bare word answer it.
+ * newest thing the assistant sent in that chat is the alert for the newest
+ * incident it was texted about: only then does a bare word answer it.
  */
 export function readReply(
   text: string,
@@ -96,7 +98,7 @@ export function readReply(
     // "ok 2pm?" is not addressed to the watch: only an id that exists counts.
     return incident ? { word, incident } : null;
   }
-  const newest = live[0];
+  const newest = live.find((i) => i.texted);
   if (!newest || !lastSaidWasAlert || now - newest.at > DIRECT_REPLY_MS) return null;
   return { word, incident: newest };
 }
@@ -121,10 +123,24 @@ export function alertText(incident: Incident, observeOnly: boolean): string {
   return lines.join("\n");
 }
 
+/**
+ * What makes two alerts the same one, so that the second is not texted within
+ * the alert window. What a visitor does is one alert for each kind: anybody on
+ * the internet can be a new visitor as often as they like, and an alert for
+ * each let a stranger fill the operator's phone (25 texts from 200 requests,
+ * 2026-12-23). Every one of them is on record all the same.
+ */
+export function alertSignature(incident: Incident): string {
+  return incident.kind.startsWith("inbound-") ? incident.kind : incident.id;
+}
+
 /** A marker that says "this message is an alert for incident X", to recognise a direct reply to it. */
 export function alertMarker(id: string): string {
   return `Security alert ${id}:`;
 }
+
+/** Incidents held in memory, newest first. The file has them all. */
+const KEPT = 500;
 
 /** Incidents, newest first, kept as a line a time so that nothing is lost in a crash. */
 export class IncidentLog {
@@ -144,7 +160,7 @@ export class IncidentLog {
           byId.set(incident.id, incident);
         } catch {}
       }
-      this.items = [...byId.values()].sort((a, b) => b.at - a.at).slice(0, 500);
+      this.items = [...byId.values()].sort((a, b) => b.at - a.at).slice(0, KEPT);
     } catch {
       // No incidents yet.
     }
@@ -163,7 +179,7 @@ export class IncidentLog {
   save(incident: Incident): void {
     const at = this.items.findIndex((i) => i.id === incident.id);
     if (at >= 0) this.items[at] = incident;
-    else this.items.unshift(incident);
+    else this.items = [incident, ...this.items].slice(0, KEPT);
     try {
       appendFileSync(this.file, `${JSON.stringify(incident)}\n`);
     } catch {

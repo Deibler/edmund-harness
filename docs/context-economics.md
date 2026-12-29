@@ -56,6 +56,41 @@ cost of never compacting. Compacting early looks absurd and is correct control.
 The lever that does work is shrinking fixed overhead, which is the whole
 content of the section above.
 
+There are two compactions, though, and the argument is about one of them. The
+threshold in `[claude.auto_compact]` is the size a conversation rests at: the
+harness acts on it between turns, when nobody is waiting. The CLI has a limit
+of its own and acts on it in the middle of a reply. That one is a last resort,
+so it is worked out from the threshold (half as much again) and not set beside
+it. When the two were set separately they drifted to within a few percent of
+each other, the CLI got there first nearly every time, and each time a person
+waited about a minute for it. Letting a reply finish costs little, because
+reading a cached prefix is cheap at any length and the harness compacts as soon
+as the turn is over.
+
+What does matter is how much a compaction leaves behind, because that decides
+how soon the next one comes. A summary asked to keep everything carries the
+previous summary forward and adds to it, until a conversation comes out of a
+compaction nearly as large as it went in. So the summary has a set length, and
+the stretch it replaces is written to disk in the conversation's own folder
+first, where the model can search it. Neither half works alone: on 90 questions
+about three real conversations the long summary answered 80, a short one 76, and
+a short one with the record 83 and 85.
+
+Every kind of turn is sized when it ends, not only a person's message: scheduled
+jobs and finished background work grow the same conversation. A conversation that
+starts high after a compaction is given up to 100,000 tokens of room before the
+next, and never so much that the CLI's own limit comes first.
+
+## What keeps the cache alive
+
+The cached prefix is reused only while it is byte for byte the same, and writing
+it costs forty times what reading it does. Two rules follow. Whatever is in the
+system prompt is worked out from the conversation and never from who started the
+turn, so that a message and a scheduled job see the same bytes. And the one hour
+cache is for conversations that wait for a person: sub-agents, background calls
+and jobs in a session of their own use the five minute one, which costs less to
+write.
+
 ## Wrong lever 2: assuming prompt caching makes the prefix free
 
 Prompt caching skips re-tokenizing. It does not skip re-uploading.

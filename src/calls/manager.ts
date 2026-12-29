@@ -13,6 +13,7 @@
  */
 
 import type { InboundMessage } from "../imessage/types.ts";
+import { isBlocked } from "../sessions/blocked.ts";
 import {
   CALL_SERVICE,
   type VoiceBinding,
@@ -461,6 +462,10 @@ export class CallManager {
 
   private async drainQueues(): Promise<void> {
     try {
+      if (this.live && isBlocked(this.live.record.conversation.sessionKey)) {
+        // The reason is kept with the call, where they could be told it.
+        await this.end("call ended", { hangup: true });
+      }
       if (this.live?.phase === "active") {
         this.deps.expediteWakeUps(this.live.record.conversation.sessionKey);
       }

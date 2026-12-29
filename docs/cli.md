@@ -17,7 +17,6 @@ on all of them.
 |---|---|---|
 | `--harness` | the daemon | none |
 | `--dashboard` | operator dashboard and user portal | 4747, 4749 |
-| `--fishing` | fishing data platform (a separate repository) | 8087 |
 
 | Command | What it does |
 |---|---|
@@ -39,7 +38,7 @@ login rather than at boot, and it runs as you.
 
 ```
 edmund logs [--follow] [--all] [--debug|--info|--warn|--error] [--session X] [--scope Y] [--grep RE] [-n 200]
-edmund logs --dashboard | --fishing
+edmund logs --dashboard
 edmund logs channels
 edmund logs <channel> [--since 2h] [-f] [--session X] [--grep RE] [--warn|--error] [--json] [-n 200]
 edmund logs errors [--since 2h]
@@ -122,7 +121,8 @@ refused since the daemon started, what is paused and what is open.
 `ok <id>` reverses what was done for an incident and stops that shape being
 raised again; `undo <id>` reverses it once. `resume` lets a paused chat take
 turns again. `lockdown` closes every quick tunnel and share, takes the shell
-from workers, messages nobody but the operator and turns the web tools off;
+from workers, messages nobody but the operator, turns the web tools off, and
+signs everybody out of the website, which stays closed;
 `lockdown off` puts back what it unloaded. Both lockdown commands work with
 the daemon down ([the security watch](watch.md)). `drill` runs four staged
 attacks through the live watch and exits 1 if any was not raised and
@@ -174,7 +174,7 @@ edmund cron list [--session K]
 edmund cron delete <id>
 edmund cron cancel-pokes <session>
 
-edmund agents list [--status pending|running|done|failed|canceled] [--session K]
+edmund agents list [--status waiting|running|done|failed|canceled] [--session K]  # tool jobs too
 edmund agents cancel <id>
 ```
 

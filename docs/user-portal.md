@@ -52,9 +52,9 @@ listener (:4749), so a real portal link works against dev code.
 Paper and ink, from `dashboard/web/media/brand.md`: cream `#F5F1E8` page,
 ink `#14213D` text, copper `#B8651B` for the one action colour (white text
 passes contrast on it), amber `#E8A038` only for the spark in the mark,
-slate `#5B6B7F` for secondary text, emerald for status alone. Charter for
-the wordmark and headings, Avenir Next for UI — both ship with iOS and
-macOS, so no font files are downloaded. Light only; the page is paper.
+slate `#5B6B7F` for secondary text, emerald for status alone. Newsreader for
+headings, Hanken Grotesk for UI, both served from `src/fonts/` (68 KB
+together) so every computer shows the same letters. Light only; the page is paper.
 
 Rules the pages follow: one plain sentence under each title; numbers in the
 serif with small labels; hairline rows instead of nested cards; no emoji;
@@ -86,4 +86,11 @@ Erasing everything requires typing `ERASE` in the dialog, and the server
 checks the word rather than trusting the button. The wipe and reset actions
 carry an explicit confirmation flag from the dialog; a bare POST does nothing.
 The React portal needs `bun run portal:build` for the dialog change to ship.
+
+Resetting the memory or erasing also ends the process kept warm for the
+conversation, at its next message, and forgets the thread set aside on the
+other CLI. Erasing reaches the website, tasks, topics, reminders and shared
+folders (`dashboard/server/services/erase.ts`). What stays is said in the
+dialog: Messages itself, the transcripts of past turns, the SMS log and
+opt-outs, and what was paid or spent.
 

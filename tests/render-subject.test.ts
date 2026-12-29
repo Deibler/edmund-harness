@@ -233,31 +233,30 @@ describe("what is settled, and the standing rules", () => {
 });
 
 describe("the deployment's own files, where they exist", () => {
-  const roots = [
+  // Listed once: another test may make the folder, or a file in it, meanwhile.
+  const files = [
     { dir: join(import.meta.dir, "..", "persona", "people"), budget: 12 * 1024 },
     { dir: join(import.meta.dir, "..", "persona", "groups"), budget: 8 * 1024 },
-  ].filter((r) => existsSync(r.dir));
+  ].flatMap(({ dir, budget }) =>
+    (existsSync(dir) ? readdirSync(dir) : [])
+      .filter((n) => n.endsWith(".md") && n !== "README.md")
+      .map((n) => ({ body: readFileSync(join(dir, n), "utf8"), budget })),
+  );
 
-  test.skipIf(roots.length === 0)("each is within its budget, or is its principles alone", () => {
+  test.skipIf(files.length === 0)("each is within its budget, or is its principles alone", () => {
     const wrong: string[] = [];
-    let checked = 0;
-    for (const { dir, budget } of roots) {
-      for (const f of readdirSync(dir).filter((n) => n.endsWith(".md") && n !== "README.md")) {
-        const body = readFileSync(join(dir, f), "utf8");
-        const out = renderSubject(body, budget, HINT);
-        checked += 1;
-        const principles =
-          body.match(/^## Operating Principles\n[\s\S]*?(?=^## |(?![\s\S]))/m)?.[0] ?? "";
-        const fits = bytes(out) <= subjectCeilingBytes(budget) || bytes(principles) + 2048 > budget;
-        const whole = principles
-          .split("\n")
-          .filter((l) => l.trim())
-          .every((l) => out.includes(l));
-        if (!fits || !whole)
-          wrong.push(`${bytes(body)} B file -> ${bytes(out)} B (budget ${budget})`);
-      }
+    for (const { body, budget } of files) {
+      const out = renderSubject(body, budget, HINT);
+      const principles =
+        body.match(/^## Operating Principles\n[\s\S]*?(?=^## |(?![\s\S]))/m)?.[0] ?? "";
+      const fits = bytes(out) <= subjectCeilingBytes(budget) || bytes(principles) + 2048 > budget;
+      const whole = principles
+        .split("\n")
+        .filter((l) => l.trim())
+        .every((l) => out.includes(l));
+      if (!fits || !whole)
+        wrong.push(`${bytes(body)} B file -> ${bytes(out)} B (budget ${budget})`);
     }
-    expect(checked).toBeGreaterThan(0);
     expect(wrong).toEqual([]);
   });
 });

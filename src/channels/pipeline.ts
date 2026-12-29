@@ -1,9 +1,11 @@
 import { isGrokAnyInbound } from "../grok/session.ts";
 import type { InboundMessage } from "../imessage/types.ts";
+import { isBlocked } from "../sessions/blocked.ts";
 import { isCallUtterance } from "../sessions/call-binding.ts";
 import { isMirrorSession } from "../sessions/key.ts";
 import type { SessionKey } from "../sessions/key.ts";
 import type { SessionLocks } from "../sessions/locks.ts";
+import { log } from "../util/log.ts";
 import { abortActiveCompact } from "./compact-gate.ts";
 
 export type BatchHandler = (sessionKey: SessionKey, batch: InboundMessage[]) => Promise<void>;
@@ -33,6 +35,9 @@ export type PipelineOptions = {
    */
   bareAttachmentMs?: number;
   handler: BatchHandler;
+  /** Everything now held for a session, each time a message joins it: a
+   *  chance to start on what its turn will need. */
+  onHeld?: (key: SessionKey, held: readonly InboundMessage[]) => void;
   locks: SessionLocks;
   onError?: (err: unknown) => void;
 };
@@ -77,6 +82,7 @@ export class SessionPipeline {
   private captionedAttachmentMs: number;
   private bareAttachmentMs: number;
   private handler: BatchHandler;
+  private onHeld: PipelineOptions["onHeld"];
   private locks: SessionLocks;
   private onError: (err: unknown) => void;
 
@@ -90,11 +96,14 @@ export class SessionPipeline {
     // before its caption arrives.
     this.maxMs = params.maxMs ?? Math.max(params.debounceMs, this.bareAttachmentMs + 4000);
     this.handler = params.handler;
+    this.onHeld = params.onHeld;
     this.locks = params.locks;
     this.onError = params.onError ?? ((e) => console.error("[pipeline]", e));
   }
 
   enqueue(key: SessionKey, msg: InboundMessage): void {
+    // Every channel queues here, so one with no gate of its own is covered.
+    if (leftUnanswered(key, msg)) return;
     // Real work beats maintenance: if a deferred /compact is holding this
     // session's lock, tear it down now so this message isn't stuck behind
     // minutes of summarization (see channels/compact-gate.ts).
@@ -126,6 +135,11 @@ export class SessionPipeline {
       this.flushLocked(key, b);
     } else {
       b.timer = setTimeout(() => this.flushLocked(key, b!), wait);
+      try {
+        this.onHeld?.(key, b.queue);
+      } catch (err) {
+        this.onError(err);
+      }
     }
   }
 
@@ -201,4 +215,11 @@ export class SessionPipeline {
         }
       });
   }
+}
+
+/** Whether a message is from somebody blocked, and so goes to no turn: neither a new one nor one that is running. */
+export function leftUnanswered(key: SessionKey, msg: InboundMessage): boolean {
+  if (!isBlocked(key) && !isBlocked(msg.fromHandle)) return false;
+  log.info("blocked", "message left unanswered", { session: key, from: msg.fromHandle });
+  return true;
 }

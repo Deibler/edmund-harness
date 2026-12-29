@@ -18,12 +18,14 @@ import { AlertStore } from "../../src/alerts/store.ts";
 import { BgJobStore } from "../../src/background/store.ts";
 import { hardenHarnessPermissions } from "../../src/boot/harden-permissions.ts";
 import { loadConfig } from "../../src/config/config.ts";
+import { ConnectionStore } from "../../src/connections/store.ts";
 import { CreditStore } from "../../src/credits/store.ts";
 import { CronStore } from "../../src/cron/store.ts";
 import { GhostPrefsStore } from "../../src/ghost/prefs.ts";
 import { ChatDb } from "../../src/imessage/db.ts";
 import { initRegistryFromConfig } from "../../src/integrations/registry.ts";
 import { AddressBook } from "../../src/sessions/address-book.ts";
+import { closedToBlocked } from "../../src/sessions/blocked.ts";
 import { ContactBook } from "../../src/sessions/contacts.ts";
 import { LearnedNames } from "../../src/sessions/learned-names.ts";
 import { StateStore } from "../../src/sessions/store.ts";
@@ -33,8 +35,10 @@ import { withAccessLog } from "../../src/util/access-log.ts";
 import { useBlocklist } from "../../src/util/blocklist.ts";
 import { prepareDataFolder, strayDatabasesNote } from "../../src/util/data-migrate.ts";
 import { installLogSink } from "../../src/util/log-sink.ts";
+import { withCrowdLimit } from "../../src/web/crowd.ts";
 import { isArtifactPath, readRouterAddress, relayToRouter } from "../../src/web/public-hosts.ts";
 import { loadOrCreateSecret } from "./auth.ts";
+import { startChatSite } from "./chat/site.ts";
 import { authMiddleware } from "./middleware/auth.ts";
 import { originGuard, securityHeaders } from "./middleware/csrf.ts";
 import { errorHandler } from "./middleware/error.ts";
@@ -68,6 +72,7 @@ import { skillsRoutes } from "./routes/skills.ts";
 import { smsRoutes } from "./routes/sms.ts";
 import { configureLabels, sessionLabel } from "./services/labels.ts";
 import { LogTail } from "./services/logTail.ts";
+import { pageOwner } from "./services/pageOwner.ts";
 import { lazySmsSender } from "./services/smsSender.ts";
 import { textsAppPath } from "./services/textsApp.ts";
 
@@ -170,7 +175,9 @@ async function main() {
   // Where a person signs in to an MCP server of their own (src/connections/).
   // One set of routes for both listeners, so a sign-in started on one can
   // finish on the other.
-  const connect = connectRoutes({ config, crons, contacts, chatDb });
+  const connections = new ConnectionStore(config.paths.data_dir);
+  const connect = connectRoutes({ config, crons, contacts, chatDb, store: connections });
+  const closed = closedToBlocked(pageOwner(connections));
   app.route("/connect", connect);
 
   // Every other /api/* route requires auth.
@@ -227,7 +234,10 @@ async function main() {
       sms: smsStore ? { store: smsStore, sender: smsSender } : null,
     }),
   );
-  api.route("/activity", activityRoutes({ state, crons, agents, contacts, chatDb, tail }));
+  api.route(
+    "/activity",
+    activityRoutes({ state, crons, agents, jobs: bgJobs, contacts, chatDb, tail }),
+  );
   api.route("/alerts", alertsRoutes({ alerts }));
   api.route("/skills", skillsRoutes({ config, repoRoot: REPO_ROOT }));
   api.route("/models", modelsRoutes());
@@ -291,7 +301,7 @@ async function main() {
   const server = Bun.serve({
     hostname: config.dashboard.bind,
     port: config.dashboard.port,
-    fetch: withAccessLog("dashboard", app.fetch),
+    fetch: withAccessLog({ name: "dashboard", closed }, app.fetch),
     idleTimeout: 0,
   });
   console.log(`[dashboard] ready at http://${config.dashboard.bind}:${config.dashboard.port}`);
@@ -343,23 +353,42 @@ async function main() {
     // A shelf link, a built page or a mount asked for at the portal's name
     // belongs to the public router: it is handed over before any of the
     // portal's own middleware, so the answer is the router's, untouched.
-    fetch: withAccessLog("portal", (req: Request, srv: unknown) => {
-      const router = isArtifactPath(resolve(config.paths.data_dir), new URL(req.url).pathname)
-        ? readRouterAddress(resolve(config.paths.data_dir))
-        : null;
-      return router ? relayToRouter(req, router) : pub.fetch(req, srv as never);
-    }),
+    fetch: withCrowdLimit(
+      "portal",
+      withAccessLog({ name: "portal", closed }, (req: Request, srv: unknown) => {
+        const router = isArtifactPath(resolve(config.paths.data_dir), new URL(req.url).pathname)
+          ? readRouterAddress(resolve(config.paths.data_dir))
+          : null;
+        return router ? relayToRouter(req, router) : pub.fetch(req, srv as never);
+      }),
+      // A payment Stripe reports is not refused because strangers are at the door.
+      { evenSo: (req) => new URL(req.url).pathname.startsWith("/pay/") },
+    ),
     idleTimeout: 0,
   });
   console.log(
     `[dashboard] public user listener (portal only) on 127.0.0.1:${config.dashboard.public_port}`,
   );
 
+  // ── The website people talk to Edmund on ([webchat], off by default) ──
+  const chatSite = startChatSite({
+    config,
+    dataDir: config.paths.data_dir,
+    chatDb,
+    contacts,
+    crons,
+    agents,
+    bgJobs,
+    distDir: PORTAL_DIST,
+    mediaDir: BRAND_MEDIA,
+  });
+
   const shutdown = () => {
     console.log("[dashboard] shutting down");
     tail.stop();
     server.stop();
     publicServer.stop();
+    chatSite?.stop();
     crons.close();
     state.close();
     alerts.close();

@@ -38,7 +38,9 @@ export function AgentRow({
           </Td>
         ) : null}
         <Td>
-          <Badge tone={toneByStatus[agent.status]}>{agent.status}</Badge>
+          <Badge tone={toneByStatus[agent.status]}>
+            {agent.waiting ? "waiting" : agent.status}
+          </Badge>
         </Td>
         <Td className="max-w-[30rem]">
           <span className="text-fg">{agent.taskPreview}</span>

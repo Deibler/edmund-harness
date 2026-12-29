@@ -130,10 +130,13 @@ incidents` lists them; `edmund watch ok <id>`, `undo <id>` and
   alive is unloaded, not just killed);
 - workers lose the shell and the filesystem, whatever `[security]` says;
 - nobody but the operator is messaged;
-- the web tools are refused.
+- the web tools are refused;
+- the website is closed to everybody, the operator too: every browser is signed
+  out, every link is void, and nobody gets in until the lockdown is off.
 
 Named tunnels stay up, so the household's pages and the SMS webhook still
-work. `edmund lockdown off` (or `LOCKDOWN OFF`) puts back what it unloaded.
+work. `edmund lockdown off` (or `LOCKDOWN OFF`) puts back what it unloaded;
+the website then needs a new link for each browser.
 It works with the daemon down: the flag is a file every process reads.
 
 ## The publish gate
@@ -179,7 +182,8 @@ the internet gets, guesses at a share's key, and floods that are slow or
 spread across many addresses.
 
 The daemon reads the `net-in` log channel, which every harness server and
-every share's own server writes, and keeps a picture of each outside address:
+every share's own server writes, and keeps a picture of each outside address
+(for IPv6, each /64, which is what one line of internet has):
 
 - **A score that fades.** Probes, refusals, misses, an odd client and a bad
   reputation add to it; half is gone in six hours. At 60 the address is
@@ -209,7 +213,10 @@ The judge is shown what the address did and how the server answered, and
 asked whether it is aimed at this server or is background noise, and whether
 anything got through. Serious is blocked for a day and texted, with
 `UNDO <id>` to lift it. Brute force and a spread-out flood are serious
-without a verdict. Benign is recorded.
+without a verdict. Benign is recorded. Of each kind one is texted in half an
+hour, so that a crowd of strangers cannot fill the operator's phone: the rest
+are in `edmund watch incidents`. After twenty reviews in an hour an address is
+still blocked, and is no incident.
 
 A blocked address gets a 403 from every harness server before the server's
 own code reads the request: the block is one file, `data/watch/blocked.json`,

@@ -1,5 +1,5 @@
 /**
- * `edmund start [--harness] [--dashboard] [--fishing] [--local]`
+ * `edmund start [--harness] [--dashboard] [--local]`
  *
  * Default behavior (no --local): load each launchd job that is not running,
  * all at once, and wait for each to be doing its job (the daemon's ready
@@ -58,17 +58,12 @@ async function startLocal(svc: Svc): Promise<void> {
   await ensureRadarOmegaForService(svc);
   info("foreground start — Ctrl-C to stop. Launchd will NOT auto-restart.");
   hr();
-  // The fishing service is a uv-managed Python server in another repo; run its
-  // launchd wrapper directly. The rest are bun entrypoints in this repo.
   // Inherit stdio so the user sees logs live.
-  const child =
-    svc === "fishing"
-      ? spawn("/bin/bash", [`${REPO}/scripts/launchd/run-fishing.sh`], { stdio: "inherit" })
-      : spawn(
-          "/opt/homebrew/bin/bun",
-          ["run", svc === "harness" ? "src/main.ts" : "dashboard/server/main.ts"],
-          { cwd: REPO, stdio: "inherit" },
-        );
+  const child = spawn(
+    "/opt/homebrew/bin/bun",
+    ["run", svc === "harness" ? "src/main.ts" : "dashboard/server/main.ts"],
+    { cwd: REPO, stdio: "inherit" },
+  );
   await new Promise<void>((resolve) => {
     child.on("exit", (code) => {
       print("");

@@ -40,14 +40,6 @@ integrations:
     enabled: true
 
   # ─────────────────────────────────────────────────────────────────────────
-  # fishing — mid-Atlantic fishing data via a local FastAPI platform.
-  # Eligible sessions get `fishing_query` and `fishing_viz` directly; detailed
-  # endpoint guidance is progressively loaded from skills/fishing.
-  # ─────────────────────────────────────────────────────────────────────────
-  fishing:
-    enabled: true
-
-  # ─────────────────────────────────────────────────────────────────────────
   # cloudflare-browser — headless rendering (screenshot, PDF, markdown,
   # scrape) executed at Cloudflare's edge rather than on this Mac.
   # ─────────────────────────────────────────────────────────────────────────

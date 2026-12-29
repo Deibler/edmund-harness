@@ -7,8 +7,10 @@ import { ChatDb } from "../imessage/db.ts";
 import { type SessionTier, isGuestTier, parseSessionTier } from "../security/policy.ts";
 import { AddressBook } from "../sessions/address-book.ts";
 import { ContactBook } from "../sessions/contacts.ts";
+import { taskOf, threadFromEnv } from "../sessions/key.ts";
 import { LearnedNames } from "../sessions/learned-names.ts";
 import { chatGuidsForSession } from "../sessions/session-scope.ts";
+import { attachWebTranscript } from "../webchat/transcript.ts";
 
 /**
  * Shared resources for MCP tool handlers. Constructed once per MCP server
@@ -20,7 +22,10 @@ export type ToolContext = {
   cron: CronStore;
   chatDb: ChatDb;
   contacts: ContactBook;
+  /** Whose conversation this is. */
   sessionKey: string;
+  /** The task on the website this turn is in; left out in the conversation itself. */
+  task?: string | null;
   /** The chat.guid values that belong to this session (1 for groups, N for DMs). */
   chatGuids: string[];
   /** Per-session sandbox root. All generated media goes under subdirs here. */
@@ -63,6 +68,7 @@ export function loadToolContext(): ToolContext {
   const dataDir = process.env.EDMUND_DATA_DIR ?? config.paths.data_dir;
 
   const chatDb = new ChatDb(config.paths.chat_db);
+  attachWebTranscript(chatDb, config, dataDir);
   const addressBook = new AddressBook();
   const contacts = new ContactBook(config.contacts, addressBook, new LearnedNames(dataDir));
   const chatGuids = chatGuidsForSession(sessionKey, chatDb, contacts);
@@ -76,6 +82,7 @@ export function loadToolContext(): ToolContext {
     chatDb,
     contacts,
     sessionKey,
+    task: taskOf(threadFromEnv()),
     chatGuids,
     sandboxPath,
     dataDir,

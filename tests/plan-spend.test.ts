@@ -372,7 +372,9 @@ describe("every place that books a background call books its tokens", () => {
     expect(files.length).toBeGreaterThan(300);
     const missing: string[] = [];
     let seen = 0;
-    for (const file of files) {
+    // Asked of OpenRouter, which bills each call in dollars: there is no plan.
+    const billed = new Set(["src/topics/start.ts"]);
+    for (const file of files.filter((f) => !billed.has(f))) {
       const text = readFileSync(join(import.meta.dir, "..", file), "utf8");
       for (const m of text.matchAll(/recordSpend\([^;]*?costUsd: (\w+)\.costUsd,/gs)) {
         seen += 1;

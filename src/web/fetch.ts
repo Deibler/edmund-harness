@@ -1,9 +1,7 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { carriesSecret } from "../util/browse-log.ts";
-import { pageReaderBinary, safariReader } from "./safari-reader.ts";
+import { safariReader } from "./safari-reader.ts";
+import type { SiteRoutes } from "./site-routes.ts";
 import { SsrfBlockedError, assertPublicUrl } from "./ssrf.ts";
 
 const DEFAULT_MAX_CHARS = 40_000;
@@ -48,16 +46,21 @@ export async function guardedFetch(
   }
 }
 
-const DEFAULT_USER_AGENT =
-  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36";
+/**
+ * What a plain request says it is: a program that reads pages. It used to
+ * claim to be Chrome 122, and that claim was itself what many walls turned
+ * away, since nothing else about the request is Chrome's. Measured
+ * 2026-12-25 on 130 pages that had refused it in the ten days before: the
+ * old name opened 8, the newest Chrome's name 27, this one 41. On 70 pages
+ * that had always opened: 64, 64 and 63. It also has no version to go stale.
+ */
+const READER_USER_AGENT = "Mozilla/5.0 (compatible; PageReader/1.0)";
 
 export type FetchResult = {
   url: string;
   title: string | null;
   content: string;
   truncated: boolean;
-  /** True when the page came from the local headless browser. */
-  viaBrowser?: boolean;
   /**
    * Who answered: "site" for the site itself, otherwise the name of the
    * reader that got the page after the site turned a plain request away.
@@ -85,23 +88,25 @@ export type ReadPage = {
 };
 
 /**
- * Another way to read a page once the site has turned a plain request away:
- * a rendering service, the local browser, an archive. `webFetch` tries them
- * in order and takes the first that returns the page and not a wall.
+ * A way to read a page other than asking the site plainly: the browser on
+ * this Mac, or text somebody has stored. No reader solves a challenge or
+ * hides what it is beyond a browser's own name: a site that refuses all of
+ * them is reported as unreadable.
  *
- * Measured 2026-12-05 on the 50 pages that had walled `web_fetch` over the
- * ten days before (recipes, shop listings, news, two government pages): a
- * plain request opened 0, a cloud renderer 33, the Wayback Machine 30, the
- * two together 43, and headless Chrome 23 once it stopped announcing itself
- * as headless (it had opened 0 of 54 in production while it did). No reader
- * solves a challenge or hides what it is beyond a browser's own name: a site
- * that refuses all of them is reported as unreadable.
+ * There were two more until 2026-12-25. Cloudflare's renderer opened a page
+ * about half the times it was asked (615 of 1,176); of 26 it had opened, the
+ * site itself now gave 11 to an honest request and the browser 13 of the
+ * rest. Headless Chrome had rescued one page in three weeks.
  */
 export type PageReader = {
-  /** Short name for the result and the log: "safari", "cloudflare", "archive", "browser". */
+  /** Short name for the result and the log: "safari", "archive", "index". */
   name: string;
   /** How long this reader may take before the next one is tried. */
   timeoutMs: number;
+  /** Opens the live page in a browser. A site known to need one is opened here first. */
+  browser?: boolean;
+  /** Asked after all the others, and not at all when one of them has an older copy to give. */
+  lastResort?: boolean;
   /** The page, or null when this reader has nothing. May throw. */
   read(url: string): Promise<ReadPage | null>;
 };
@@ -139,116 +144,6 @@ export function looksBlocked(title: string | null, text: string): boolean {
   return BLOCK_TEXT.test(text) || (title !== null && SIGN_IN_TITLE.test(title));
 }
 
-const CHROME_BIN = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-
-/**
- * The name the installed Chrome gives a site when a person is driving it.
- * Headless, it says "HeadlessChrome" in that place, and that one word is
- * what most walls turn away: the same browser opened 0 of 54 walled pages
- * with it and 23 of 50 without (2026-12-05). The version is asked of the
- * binary, because one written down here goes stale with the next update.
- */
-const chromeNames = new Map<string, Promise<string | null>>();
-function chromeUserAgent(bin: string): Promise<string | null> {
-  let known = chromeNames.get(bin);
-  if (!known) {
-    known = new Promise<string | null>((resolve) => {
-      const proc = spawn(bin, ["--version"], { stdio: ["ignore", "pipe", "ignore"] });
-      let out = "";
-      const timer = setTimeout(() => {
-        proc.kill("SIGKILL");
-        resolve(null);
-      }, 5_000);
-      proc.stdout.on("data", (c) => {
-        out += c.toString();
-      });
-      proc.on("error", () => {
-        clearTimeout(timer);
-        resolve(null);
-      });
-      proc.on("close", () => {
-        clearTimeout(timer);
-        const major = out.match(/(\d+)\.\d+\.\d+\.\d+/)?.[1];
-        resolve(
-          major
-            ? `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`
-            : null,
-        );
-      });
-    });
-    chromeNames.set(bin, known);
-  }
-  return known;
-}
-
-/**
- * Render a page in headless Chrome (a fresh throwaway profile) and return
- * its DOM, or null when Chrome is missing, times out or returns nothing.
- * Many sites that refuse a plain fetch serve a real browser; sites with
- * stronger bot detection still refuse it, and then the page is reported
- * unreadable rather than guessed at. A wall usually holds the browser until
- * the timeout, so this is the reader to try last.
- */
-export async function renderInBrowser(
-  url: string,
-  opts: { timeoutMs?: number; chromeBin?: string } = {},
-): Promise<string | null> {
-  const bin = opts.chromeBin ?? CHROME_BIN;
-  if (!existsSync(bin)) return null;
-  const userAgent = await chromeUserAgent(bin);
-  const profile = mkdtempSync(join(tmpdir(), "edmund-headless-"));
-  try {
-    return await new Promise<string | null>((resolve) => {
-      const proc = spawn(
-        bin,
-        [
-          "--headless=new",
-          "--disable-gpu",
-          "--no-first-run",
-          "--no-default-browser-check",
-          `--user-data-dir=${profile}`,
-          ...(userAgent ? [`--user-agent=${userAgent}`] : []),
-          "--virtual-time-budget=12000",
-          "--dump-dom",
-          url,
-        ],
-        { stdio: ["ignore", "pipe", "ignore"] },
-      );
-      let out = "";
-      const timer = setTimeout(() => {
-        proc.kill("SIGKILL");
-        resolve(null);
-      }, opts.timeoutMs ?? 30_000);
-      proc.stdout.on("data", (c) => {
-        if (out.length < DEFAULT_MAX_BYTES * 2) out += c.toString();
-      });
-      proc.on("error", () => {
-        clearTimeout(timer);
-        resolve(null);
-      });
-      proc.on("close", () => {
-        clearTimeout(timer);
-        resolve(out.trim() ? out : null);
-      });
-    });
-  } finally {
-    rmSync(profile, { recursive: true, force: true });
-  }
-}
-
-/** The local browser as a reader. */
-function browserReader(opts: { chromeBin?: string } = {}): PageReader {
-  const timeoutMs = 20_000;
-  return {
-    name: "browser",
-    timeoutMs,
-    read: async (url) => {
-      const html = await renderInBrowser(url, { timeoutMs, chromeBin: opts.chromeBin });
-      return html ? { html } : null;
-    },
-  };
-}
-
 /**
  * The Wayback Machine as a reader: the newest stored copy of the page, as
  * the site served it. It is the one reader whose answer can be old, so the
@@ -278,7 +173,7 @@ export function archiveReader(): PageReader {
       if (!snap?.available || snap.status !== "200" || !stamp || !/^\d{8}/.test(stamp)) return null;
       // `id_` asks for the bytes the site sent, without the archive's own page furniture.
       const copy = await guardedFetch(`https://web.archive.org/web/${stamp}id_/${url}`, {
-        headers: { "User-Agent": DEFAULT_USER_AGENT },
+        headers: { "User-Agent": READER_USER_AGENT },
       });
       if (!copy.ok) throw new Error(`HTTP ${copy.status} for the stored copy`);
       const capturedAt = `${stamp.slice(0, 4)}-${stamp.slice(4, 6)}-${stamp.slice(6, 8)}`;
@@ -380,7 +275,7 @@ async function fromSite(
     response = await guardedFetch(url, {
       signal: controller.signal,
       headers: {
-        "User-Agent": DEFAULT_USER_AGENT,
+        "User-Agent": READER_USER_AGENT,
         Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "en-US,en;q=0.9",
       },
@@ -469,11 +364,10 @@ export async function webFetch(
      * Off for anything on the reply path: a reader can take 20 s.
      */
     browserFallback?: boolean;
-    /**
-     * Readers the caller can reach and this module cannot (a rendering
-     * service that needs the deployment's credentials). Tried first.
-     */
+    /** Readers that need the deployment's credentials, asked after the usual ones. */
     readers?: PageReader[];
+    /** Which sites need the browser, so a read can start with it. */
+    routes?: SiteRoutes;
     /** The whole list of readers, in place of the usual one. For tests. */
     ladder?: PageReader[];
   } = {},
@@ -501,7 +395,6 @@ export async function webFetch(
       via: rest.via,
       tried: rest.tried,
       ...(rest.capturedAt ? { capturedAt: rest.capturedAt } : {}),
-      ...(rest.via === "browser" ? { viaBrowser: true } : {}),
     };
   };
 
@@ -509,6 +402,54 @@ export async function webFetch(
   // What the site gave when it gave too little to be the page: kept, and
   // returned if no reader does better.
   let thin: FetchResult | null = null;
+
+  /** The page from one reader, or null with what it met added to `tried`. */
+  const from = async (reader: PageReader): Promise<FetchResult | null> => {
+    let page: Page;
+    let capturedAt: string | undefined;
+    try {
+      const read = await within(reader.read(urlStr), reader.timeoutMs);
+      if (!read) {
+        tried.push(`${reader.name}: nothing`);
+        return null;
+      }
+      page = await pageFrom(read, mode);
+      capturedAt = read.capturedAt;
+    } catch (err) {
+      const why = err instanceof Error ? err.message : String(err);
+      tried.push(`${reader.name}: ${why.replace(/\s+/g, " ").slice(0, 80)}`);
+      return null;
+    }
+    const length = page.content.trim().length;
+    if (looksBlocked(page.title, page.content)) {
+      tried.push(`${reader.name}: refused too ("${page.title ?? "untitled"}")`);
+      return null;
+    }
+    const floor = thin
+      ? Math.max(THIN_PAGE_CHARS, thin.content.trim().length * 2)
+      : THIN_PAGE_CHARS;
+    if (length < floor) {
+      tried.push(`${reader.name}: only ${length} characters`);
+      return null;
+    }
+    if (reader.browser) opts.routes?.learn(url, "browser");
+    return done(page, { url: urlStr, via: reader.name, tried: [...tried], capturedAt });
+  };
+
+  const readers =
+    opts.browserFallback === false
+      ? []
+      : (opts.ladder ?? [safariReader(), archiveReader(), ...(opts.readers ?? [])]);
+  // A site that turned plain requests away the last time is opened in the
+  // browser at once. If that fails, everything else is still tried.
+  const first = opts.routes?.needsBrowser(url) ? readers.find((r) => r.browser) : undefined;
+  if (first) {
+    // The site step below checks the address; this goes ahead of it.
+    await assertPublicUrl(url);
+    const page = await from(first);
+    if (page) return page;
+  }
+
   try {
     const page = await fromSite(
       url,
@@ -518,7 +459,10 @@ export async function webFetch(
     );
     const whole = done(page, { url: page.url, via: "site", tried, cut: page.cut });
     const isThin = page.html && page.content.trim().length < THIN_PAGE_CHARS;
-    if (!isThin || opts.browserFallback === false) return whole;
+    if (!isThin || opts.browserFallback === false) {
+      if (!isThin) opts.routes?.learn(url, "site");
+      return whole;
+    }
     thin = whole;
     tried.push(`the site gave only ${page.content.trim().length} characters`);
   } catch (err) {
@@ -527,74 +471,24 @@ export async function webFetch(
     tried.push(`the site: ${err.message}`);
   }
 
-  const ladder = opts.ladder ?? (await usualReaders(opts.readers ?? []));
-
   // A stored copy too old to prefer over a live answer that may still come.
   let old: FetchResult | null = null;
-  for (const [i, reader] of ladder.entries()) {
-    let page: Page;
-    let capturedAt: string | undefined;
-    try {
-      const read = await within(reader.read(urlStr), reader.timeoutMs);
-      if (!read) {
-        tried.push(`${reader.name}: nothing`);
-        continue;
-      }
-      page = await pageFrom(read, mode);
-      capturedAt = read.capturedAt;
-    } catch (err) {
-      const why = err instanceof Error ? err.message : String(err);
-      tried.push(`${reader.name}: ${why.replace(/\s+/g, " ").slice(0, 80)}`);
+  const rest = readers.filter((reader) => reader !== first);
+  for (const [i, reader] of rest.entries()) {
+    if (reader.lastResort && old) continue;
+    const page = await from(reader);
+    if (!page) continue;
+    const more = i < rest.length - 1;
+    if (page.capturedAt && more && ageInDays(page.capturedAt) > FRESH_COPY_DAYS) {
+      old ??= page;
+      tried.push(`${reader.name}: only a copy from ${page.capturedAt}`);
       continue;
     }
-    const length = page.content.trim().length;
-    if (looksBlocked(page.title, page.content)) {
-      tried.push(`${reader.name}: refused too ("${page.title ?? "untitled"}")`);
-      continue;
-    }
-    const floor = thin
-      ? Math.max(THIN_PAGE_CHARS, thin.content.trim().length * 2)
-      : THIN_PAGE_CHARS;
-    if (length < floor) {
-      tried.push(`${reader.name}: only ${length} characters`);
-      continue;
-    }
-    const result = done(page, { url: urlStr, via: reader.name, tried: [...tried], capturedAt });
-    const more = i < ladder.length - 1;
-    if (capturedAt && more && ageInDays(capturedAt) > FRESH_COPY_DAYS) {
-      old ??= result;
-      tried.push(`${reader.name}: only a copy from ${capturedAt}`);
-      continue;
-    }
-    return result;
+    return page;
   }
   if (old) return old;
   if (thin) return { ...thin, tried };
   throw new UnreadablePageError(tried.join("; "));
-}
-
-/**
- * The readers in the order they are asked: live readers before a stored
- * copy, and the quick one before the thorough one.
- *
- * Measured 2026-12-05 on the 50 pages that had walled a plain request. Alone,
- * Safari's engine opened 45, the cloud renderer 33, the archive 30 and
- * headless Chrome 23. Together, with the engine asked first, 49 were read;
- * but the renderer answers in about 2 s and the engine in about 4, and the
- * same 43 pages took 312 s that way against 155 s with the renderer first.
- * So the renderer goes first where there is one, and the engine takes what
- * it could not open.
- *
- * The engine also read all 5 pages that only headless Chrome had read, so
- * where it can be built Chrome is not asked at all: it adds nothing, holds
- * for its whole timeout behind a wall, and follows a redirect to a private
- * address, which the engine's helper refuses.
- */
-async function usualReaders(given: PageReader[]): Promise<PageReader[]> {
-  if (await pageReaderBinary()) return [...given, safariReader(), archiveReader()];
-  return given.length
-    ? [...given, archiveReader(), browserReader()]
-    : [browserReader(), archiveReader()];
 }
 
 /**
@@ -608,7 +502,11 @@ export function pageHeader(result: FetchResult): string {
   const stored = result.capturedAt
     ? `\n[A stored copy from ${result.capturedAt} (Wayback Machine): the site would not answer today. Right for an article or a recipe. Prices, stock, hours, schedules and standings may have changed since: give the date with anything you take from it.]`
     : "";
-  return `${top}${stored}\n\n`;
+  const indexed =
+    result.via === "index"
+      ? "\n[The site would not answer, so this is the text a search engine's index holds for this page. It can be missing parts and be older than today, with no date to say how old. Do not take a missing detail as absent from the page, and say so with any price, stock, hours or schedule you take from it.]"
+      : "";
+  return `${top}${stored}${indexed}\n\n`;
 }
 
 function concatUint8Arrays(arrays: Uint8Array[]): Uint8Array {

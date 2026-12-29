@@ -56,6 +56,13 @@ export function setGrokDeliverer(fn: GrokDeliverer | null): void {
   grokDeliverer = fn;
 }
 
+/** Puts a reply on the website, for a turn whose messages were written there. */
+type WebsiteDeliverer = (sessionKey: SessionKey, markdown: string) => void;
+let websiteDeliverer: WebsiteDeliverer | null = null;
+export function setWebsiteDeliverer(fn: WebsiteDeliverer | null): void {
+  websiteDeliverer = fn;
+}
+
 export type DeliverArgs = {
   to: string;
   isGroup: boolean;
@@ -85,6 +92,11 @@ export type DeliverArgs = {
    *  timed out is owed one as well: with nobody left on the line the reply is
    *  an ordinary text, which is how a late answer arrives. */
   grok?: { msgGuids: readonly string[]; alsoText: boolean };
+  /** The turn answers the website and nothing else (src/webchat/session.ts):
+   *  the reply is put there, with its Markdown, and is not texted. It is the
+   *  thread it goes in, and not a yes: a person's conversation and their tasks
+   *  have one handle between them, so nothing else here says which. */
+  website?: SessionKey;
 };
 
 export type DeliveryResult = {
@@ -93,8 +105,8 @@ export type DeliveryResult = {
   errors: string[];
   silenced: boolean;
   /** "voice" when the reply was spoken (on a call, or back to a waiting Grok
-   *  request) rather than texted. */
-  medium?: "voice";
+   *  request) rather than texted; "website" when it was put there. */
+  medium?: "voice" | "website";
 };
 
 /**
@@ -153,7 +165,8 @@ export async function deliverReply(
   config: Config,
   echoes: EchoCache,
 ): Promise<DeliveryResult> {
-  const cleaned = markdownToPlaintext(sanitizeOutbound(args.text));
+  const markdown = sanitizeOutbound(args.text);
+  const cleaned = markdownToPlaintext(markdown);
   if (!cleaned) {
     // A veto with narration beside the sentinel was one exact-match away from
     // shipping as a bubble. Dropping it is right; dropping it silently would
@@ -176,7 +189,7 @@ export async function deliverReply(
   // that nothing queues it to try again.
   const watched = watchPipeline.outgoing(
     args.sessionKey ?? (args.isGroup ? `imessage:group:${args.to}` : dmKeyFor(args.to)),
-    cleaned,
+    args.website ? markdown : cleaned,
   );
   if (!watched.allow) {
     log.warn("deliver", "reply held by the security watch", { to: args.to, why: watched.reason });
@@ -193,6 +206,20 @@ export async function deliverReply(
     log.info("deliver", "address sent as text — send_location would render a tappable card", {
       to: args.to,
     });
+  }
+
+  // Written on the website, answered on the website. If it cannot be put there
+  // the reply is an ordinary text: late or elsewhere beats lost.
+  if (args.website && websiteDeliverer) {
+    try {
+      websiteDeliverer(args.website, markdown);
+      return { sent: 1, sentChunks: [cleaned], errors: [], silenced: false, medium: "website" };
+    } catch (err) {
+      log.error("deliver", "the website did not take the reply; texting it", {
+        to: args.to,
+        err: (err as Error).message,
+      });
+    }
   }
 
   // A Grok connector request waiting on the line takes the reply: it is read

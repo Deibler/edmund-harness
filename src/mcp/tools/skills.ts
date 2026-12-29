@@ -2,6 +2,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
 import { unavailableIntegrationSkills } from "../../integrations/host.ts";
+import { threadOf } from "../../sessions/key.ts";
 import { StateStore } from "../../sessions/store.ts";
 import { authorSkill, skillVisibleTo, updateAuthoredSkill } from "../../skills/author.ts";
 import { SKILLS_ROOT, skillManifestPath, visibleSkills } from "../../skills/catalog.ts";
@@ -206,7 +207,7 @@ export function loadSkill(ctx: ToolContext, name: string): LoadedSkill {
   // Record the read. This is the only signal the harness has for which skills
   // are earning their place in the catalogue, and the retirement pass depends
   // on it. Written after every gate, so a withheld body is never counted.
-  recordSkillRead(ctx.dataDir, name, ctx.sessionKey, skillVersion(dir)?.v);
+  recordSkillRead(ctx.dataDir, name, threadOf(ctx), skillVersion(dir)?.v);
   if (rec?.needs_approval) {
     const banner = `[OPERATOR APPROVAL REQUIRED] This skill ships executable scripts and has NOT been approved.\nDo not run any script from this skill. Surface to the user that they need to run:\n  edmund skills approve ${name}\nYou may read the instructions below to understand what it does, but skip script execution steps.\n\n---\n\n`;
     return { ok: true, name, dir, body: banner + body };
@@ -470,7 +471,7 @@ type SkillEntry = { name: string; description: string };
 
 /** Keyword relevance for list_skills(query). Exported for the regression test
  * that pins the multi-intent query observed in Corey's fishing conversation. */
-export function skillQueryScore(query: string, entry: SkillEntry): number {
+function skillQueryScore(query: string, entry: SkillEntry): number {
   const q = query.toLowerCase().trim();
   if (!q) return 1;
   const name = entry.name.toLowerCase();

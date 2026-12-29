@@ -2,7 +2,15 @@ import type { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { openDb } from "../db/open.ts";
-import { type SessionKey, isRetiredSession, normalizeHandle } from "./key.ts";
+import { isBlocked } from "./blocked.ts";
+import {
+  type SessionKey,
+  inThreads,
+  isRetiredSession,
+  normalizeHandle,
+  taskOf,
+  threadsOf,
+} from "./key.ts";
 
 export type SessionRecord = {
   sessionKey: SessionKey;
@@ -214,6 +222,8 @@ export class StateStore {
       "ALTER TABLE sessions ADD COLUMN last_turn_ms INTEGER NOT NULL DEFAULT 0",
       // A thread per CLI: see SessionRow.modelThreads.
       "ALTER TABLE sessions ADD COLUMN model_threads TEXT",
+      // See getContextFloor.
+      "ALTER TABLE compaction_state ADD COLUMN context_floor INTEGER",
     ]) {
       try {
         this.db.exec(sql);
@@ -543,6 +553,14 @@ export class StateStore {
     );
   }
 
+  /** Its memory of what was said, on either CLI: the thread it is on and the one set aside. */
+  forgetThreads(sessionKey: SessionKey): void {
+    this.q(
+      `UPDATE sessions SET claude_session_id = NULL, session_backend = NULL,
+         system_prompt_hash = NULL, model_threads = NULL WHERE session_key = ?`,
+    ).run(sessionKey);
+  }
+
   /** Atomically persist the provider and its opaque thread id. */
   setModelSession(
     sessionKey: SessionKey,
@@ -614,12 +632,34 @@ export class StateStore {
    */
   markCompacted(sessionKey: SessionKey, atMs = Date.now()): void {
     this.q(
-      `INSERT INTO compaction_state(session_key, last_compact_at_ms, total_compacts)
-         VALUES (?, ?, 1)
+      `INSERT INTO compaction_state(session_key, last_compact_at_ms, total_compacts, context_floor)
+         VALUES (?, ?, 1, 0)
          ON CONFLICT(session_key) DO UPDATE SET
            last_compact_at_ms = MAX(compaction_state.last_compact_at_ms, excluded.last_compact_at_ms),
-           total_compacts = compaction_state.total_compacts + 1`,
+           total_compacts = compaction_state.total_compacts + 1,
+           context_floor = 0`,
     ).run(sessionKey, atMs);
+  }
+
+  /**
+   * What this conversation's context held right after its last compaction (or
+   * at its start): the size its next one is measured from (`compactTrigger`).
+   * Null until a model call since then has been measured.
+   */
+  getContextFloor(sessionKey: SessionKey): number | null {
+    const row = this.q("SELECT context_floor FROM compaction_state WHERE session_key = ?").get(
+      sessionKey,
+    ) as { context_floor: number | null } | undefined;
+    return row?.context_floor || null;
+  }
+
+  /** The first measurement after a compaction, and only that one: what the
+   *  conversation holds later has grown. False when it was not wanted. */
+  measureContextFloor(sessionKey: SessionKey, tokens: number): boolean {
+    const res = this.q(
+      "UPDATE compaction_state SET context_floor = ? WHERE session_key = ? AND context_floor = 0",
+    ).run(tokens, sessionKey);
+    return Number(res.changes ?? 0) > 0;
   }
 
   /**
@@ -686,7 +726,7 @@ export class StateStore {
 
   listSessions(): SessionRecord[] {
     const rows = this.q(`${SESSION_SELECT_COLS} ORDER BY last_inbound_ms DESC`).all();
-    return (rows as SessionRecord[]).filter((s) => !isRetiredSession(s.sessionKey));
+    return (rows as SessionRecord[]).filter(isConversation);
   }
 
   /**
@@ -694,7 +734,8 @@ export class StateStore {
    * outbound (we owe a reply) and that inbound landed before `before`.
    * This is the recovery sweeper's candidate set — querying it directly
    * (instead of scanning every session every sweep) keeps the sweep O(stuck)
-   * not O(all sessions). Backed by `idx_sessions_unanswered`.
+   * not O(all sessions). Backed by `idx_sessions_unanswered`. Nobody blocked
+   * is owed a reply while they are.
    */
   listSessionsNeedingRecovery(before: number): SessionRecord[] {
     const rows = this.q(
@@ -702,7 +743,7 @@ export class StateStore {
          WHERE last_inbound_ms > last_outbound_ms AND last_inbound_ms < ?
          ORDER BY last_inbound_ms DESC`,
     ).all(before);
-    return (rows as SessionRecord[]).filter((s) => !isRetiredSession(s.sessionKey));
+    return (rows as SessionRecord[]).filter((s) => isConversation(s) && !isBlocked(s.sessionKey));
   }
 
   /**
@@ -711,9 +752,32 @@ export class StateStore {
    * callers (e.g. `edmund sessions wipe`) handle that separately.
    */
   deleteSession(sessionKey: SessionKey): void {
-    this.q("DELETE FROM replayed_inbound WHERE session_key = ?").run(sessionKey);
-    this.q("DELETE FROM pending_outbox WHERE session_key = ?").run(sessionKey);
-    this.q("DELETE FROM sessions WHERE session_key = ?").run(sessionKey);
+    // Its tasks go with it.
+    for (const table of ["replayed_inbound", "pending_outbox", "sessions"]) {
+      this.q(`DELETE FROM ${table} WHERE ${inThreads("session_key")}`).run(
+        ...threadsOf(sessionKey),
+      );
+    }
+  }
+
+  /**
+   * What an erase takes from here: a conversation's tasks, its model's
+   * threads, and every table with words in it. Its own row stays, and so does
+   * which messages were answered: without them old messages would be answered
+   * again. Returns every thread there was, the conversation first.
+   */
+  eraseThreads(sessionKey: SessionKey): SessionKey[] {
+    const [key, from, to] = threadsOf(sessionKey);
+    return this.db.transaction(() => {
+      for (const table of ["pending_outbox", "inbound_ack", "compaction_state"]) {
+        this.q(`DELETE FROM ${table} WHERE ${inThreads("session_key")}`).run(key, from, to);
+      }
+      const tasks = this.q(
+        "DELETE FROM sessions WHERE session_key >= ? AND session_key < ? RETURNING session_key",
+      ).all(from, to) as Array<{ session_key: SessionKey }>;
+      this.forgetThreads(key);
+      return [key, ...tasks.map((t) => t.session_key)];
+    })();
   }
 
   /**
@@ -805,7 +869,8 @@ export class StateStore {
   }
 
   /**
-   * Every queued reply, oldest first — the drainer's work list.
+   * Every queued reply that may go out, oldest first — the drainer's work
+   * list. One for somebody blocked stays queued and is not listed.
    *
    * A queued reply used to leave only when a turn ran for its session, so it
    * waited on the user writing again (or the 60s recovery sweep) and then
@@ -822,7 +887,7 @@ export class StateStore {
     firstFailedMs: number;
     attemptCount: number;
   }> {
-    return this.q(
+    const queued = this.q(
       `SELECT session_key      AS sessionKey,
               reply_text       AS replyText,
               chat_guid        AS chatGuid,
@@ -841,6 +906,7 @@ export class StateStore {
       firstFailedMs: number;
       attemptCount: number;
     }>;
+    return queued.filter((entry) => !isBlocked(entry.sessionKey));
   }
 
   /**
@@ -894,6 +960,10 @@ export class StateStore {
  * aliasing identical between `getSession` and `listSessions` so a future
  * column add only has to happen here.
  */
+/** A conversation with a person or a group: not a removed feature's row, and not one of their tasks. */
+const isConversation = (s: SessionRecord): boolean =>
+  !isRetiredSession(s.sessionKey) && taskOf(s.sessionKey) === null;
+
 const SESSION_SELECT_COLS = `
   SELECT
     session_key              AS sessionKey,

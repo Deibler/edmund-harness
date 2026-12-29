@@ -1,13 +1,15 @@
 import type { ChatDb } from "../../../src/imessage/db.ts";
 import { decodeMessageText } from "../../../src/imessage/decode.ts";
+import type { HistoryLine } from "../../../src/imessage/history.ts";
+import { isBlocked } from "../../../src/sessions/blocked.ts";
 import { normalizeHandle } from "../../../src/sessions/key.ts";
 import type { SmsStore } from "../../../src/sms/store.ts";
 import type { ApprovalAction } from "./store.ts";
 
 /**
  * Whether the approver said yes, read from the record of the conversation
- * the ask went to and nowhere else: chat.db for Messages, the SMS store for
- * a group text.
+ * the ask went to and nowhere else: chat.db for Messages, with what was said
+ * in the same conversation on the website, and the SMS store for a group text.
  *
  * The model never reports an approval; it cannot, because the only thing
  * that counts is a message in that record, from an approver's handle, in
@@ -177,7 +179,8 @@ type Ask = {
 };
 
 /**
- * The first decision an approver made on this ask, or null. Tapbacks count
+ * The first decision an approver made on this ask, or null. This reads the
+ * record itself, past the gate, so it leaves out who is blocked. Tapbacks count
  * only on the ask itself (or, when its guid was never found, on a message
  * Edmund sent at or after the ask).
  *
@@ -188,18 +191,57 @@ type Ask = {
 export function findDecision(
   chatDb: ChatDb,
   ask: Ask,
-  approvers: string[],
+  named: string[],
   opts: { sms?: SmsRecord | null; names?: string[] } = {},
 ): Decision | null {
+  const approvers = named.filter((handle) => !isBlocked(handle));
   if (isSmsChat(ask.chatGuid)) return findSmsDecision(opts.sms ?? null, ask, approvers, opts.names);
-  const allowed = new Set(approvers.map(normalizeHandle));
-  const askedElse = questionsSince(
-    ask,
-    chatDb
+  // The same conversation goes on on the website, and the ask is shown there too.
+  const website = (chatDb.side?.before(ask.chatGuid, Number.MAX_SAFE_INTEGER, 200) ?? []).filter(
+    (l) => l.timestampMs > ask.askedMs,
+  );
+  const askedElse = questionsSince(ask, [
+    ...chatDb
       .query<{ guid: string; text: string | null; body: Uint8Array | null; date: number }>(SAID_SQL)
       .all(ask.chatGuid, toAppleNs(ask.askedMs))
       .map((r) => ({ id: r.guid, text: decodeMessageText(r.text, r.body), ms: fromApple(r.date) })),
-  );
+    ...website
+      .filter((l) => l.fromMe)
+      .map((l) => ({ id: l.msgGuid ?? "", text: l.text, ms: l.timestampMs })),
+  ]);
+  const allowed = new Set(approvers.map(normalizeHandle));
+  const texted = findTextedDecision(chatDb, ask, allowed, askedElse, opts.names);
+  const typed = findTypedDecision(website, ask, allowed, askedElse, opts.names);
+  return typed && (!texted || typed.ms < texted.ms) ? typed : texted;
+}
+
+/** The first decision written on the website, or null. */
+function findTypedDecision(
+  lines: readonly HistoryLine[],
+  ask: Ask,
+  allowed: ReadonlySet<string>,
+  askedElse: (byMs: number) => boolean,
+  names?: string[],
+): Decision | null {
+  // Letting someone approve their own prints is answered in Messages only.
+  if (ask.action === "grant") return null;
+  for (const { fromMe, fromHandle, text, timestampMs: ms, msgGuid: guid } of lines) {
+    const by = normalizeHandle(fromHandle);
+    if (fromMe || !allowed.has(by)) continue;
+    const verdict = classifyReply(text, ask.action, { bareOnly: askedElse(ms), names });
+    if (verdict) return { verdict, by, text, ms, guid: guid ?? "" };
+  }
+  return null;
+}
+
+/** The first decision texted, or given as a tapback, or null. */
+function findTextedDecision(
+  chatDb: ChatDb,
+  ask: Ask,
+  allowed: ReadonlySet<string>,
+  askedElse: (byMs: number) => boolean,
+  names?: string[],
+): Decision | null {
   const rows = chatDb
     .query<{
       guid: string;
@@ -234,7 +276,7 @@ export function findDecision(
     }
     if (atype !== 0) continue;
     const text = decodeMessageText(r.text, r.body);
-    const verdict = classifyReply(text, ask.action, { bareOnly: askedElse(ms), names: opts.names });
+    const verdict = classifyReply(text, ask.action, { bareOnly: askedElse(ms), names });
     if (verdict) return { verdict, by, text, ms, guid: r.guid };
   }
   return null;

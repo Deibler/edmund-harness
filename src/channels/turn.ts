@@ -1,15 +1,9 @@
 import { isOperatorActionable, isRetryable } from "../alerts/operator-alert.ts";
 import { watchPlanAllowance } from "../alerts/plan-allowance.ts";
+import { watchSearchAllowance } from "../alerts/search-allowance.ts";
 import { type Offer, confirmDelivery, pickOffer } from "../announce/offer.ts";
-import {
-  COMPACT_QUIET_MS,
-  QuietCompactions,
-  compactNowOrQuiet,
-  contextTokens,
-  shouldCompact,
-} from "../claude/auto-compact.ts";
 import { takeSeenMidTurn } from "../claude/mid-turn.ts";
-import { compactWarmSession, injectIntoRunningTurn } from "../claude/runner.ts";
+import { injectIntoRunningTurn } from "../claude/runner.ts";
 import { readCodexMeter } from "../codex/meter.ts";
 import type { Config } from "../config/config.ts";
 import { freshFireBlock } from "../cron/fresh-notes.ts";
@@ -38,15 +32,14 @@ import { isTranscribableMedia, isVideoPath } from "../media/media-kind.ts";
 import { AUTO_TRANSCRIBE_MAX_DURATION_S, sttBackend } from "../media/transcribe.ts";
 import { describeVideo } from "../media/video-probe.ts";
 import { type AutoRecallResult, recallLogSegment } from "../memory/auto-recall.ts";
-import type { ModelBackend } from "../model/backend.ts";
 import { envelopeNeedsBrowser } from "../model/mcp-config.ts";
 import { planModelName } from "../model/roles.ts";
 import {
   type ModelRunResult,
   compactConfigFor,
-  dropRefusedThread,
   enterModelThread,
   runModel,
+  shouldReanchorCodex,
 } from "../model/runner.ts";
 import { copyReceivedAttachments } from "../persona/copy-received.ts";
 import { ensurePersonFile } from "../persona/ensure.ts";
@@ -55,20 +48,29 @@ import { listRecentReceived } from "../persona/recent-received.ts";
 import { ensureSandbox } from "../persona/sandbox.ts";
 import { tierForSessionKey } from "../security/policy.ts";
 import { pipeline as watchPipeline } from "../security/watch/bus.ts";
-import { isVoiceLive, spokenSessionFor, voiceBindingFor } from "../sessions/call-binding.ts";
+import { spokenSessionFor, voiceBindingFor } from "../sessions/call-binding.ts";
 import type { ContactBook } from "../sessions/contacts.ts";
 import type { EchoCache } from "../sessions/echo-cache.ts";
-import { type SessionKey, chatIdFromKey, profileIdFromKey } from "../sessions/key.ts";
+import {
+  type SessionKey,
+  chatIdFromKey,
+  conversationKey,
+  profileIdFromKey,
+  taskOf,
+} from "../sessions/key.ts";
 import { isMirrorSession, isSmsSession } from "../sessions/key.ts";
+import { chatGuidsForSession } from "../sessions/session-scope.ts";
 import { isSessionStale } from "../sessions/staleness.ts";
 import { skillIndexFor } from "../skills/index-text.ts";
 import { lateSuggestion, takeSuggestion } from "../skills/suggest.ts";
 import { localDay, recordCompaction, recordSpend, resumedRunSpend } from "../spend/ledger.ts";
 import { genId } from "../util/ids.ts";
 import { beginTurn, endTurn, withLogContext } from "../util/log-context.ts";
-import { humanCount, log, shortSession, snippet } from "../util/log.ts";
+import { log, shortSession, snippet } from "../util/log.ts";
 import { prefetchLinks } from "../web/link-prefetch.ts";
-import { clearCompact, registerCompact } from "./compact-gate.ts";
+import type { OfferTurn } from "../webchat/offer.ts";
+import { joinWebTurn, repliesOnWebsite, webTurnOf } from "../webchat/session.ts";
+import { type CompactionWanted, compactionWanted, startIfWanted, turnBegan } from "./compaction.ts";
 import { deliverReply } from "./deliver.ts";
 import type { Deps } from "./deps.ts";
 import { buildEnvelope, lateSkillSuggestionNote } from "./envelope.ts";
@@ -248,20 +250,10 @@ export async function handleBatch(
   // always above `max`, so their inbound_ack records survive until that turn.
   // A throw leaves max at 0 — acks stay, and boot replay recovers the burst.
   const ackCover = { max: 0 };
-  // The inner turn flips `wanted` when its usage trips the auto-compact
-  // threshold; the compact itself runs AFTER this locked section releases
-  // (see scheduleDeferredCompact) so it never extends a turn's lock hold.
-  // `backend` records which CLI's plan applies: claude injects /compact
-  // into its warm worker, codex re-anchors (drops the thread id so the
-  // next turn cold-starts with recent history).
-  const compactPlan: CompactPlan = { wanted: false, backend: "claude", context: 0, threshold: 0 };
-  // A turn is not a quiet moment: a compaction waiting for one waits again
-  // from this turn's end, if its threshold still trips there.
-  if (quietCompactions.cancel(key)) {
-    log.info("auto-compact", "wait cancelled — the conversation went on", {
-      session: shortSession(key),
-    });
-  }
+  // What the turn's size asks for, acted on after this locked section ends so
+  // that a compaction never extends a turn's hold on it (channels/compaction.ts).
+  const compactPlan: CompactPlan = { wanted: null, reanchor: false };
+  turnBegan(key);
   // Every record written while this turn runs carries the conversation and
   // the turn, whichever channel it lands in: `edmund logs trace` reads a turn
   // back across all of them.
@@ -322,33 +314,21 @@ export async function handleBatch(
       deps.turnControllers.delete(key);
       inFlight.delete(key);
     }
-    // AFTER the leftover re-enqueue above, so the compact section can see
-    // that work is already waiting (queuedCount) and yield to it.
-    // Never mid-call: compacting recycles the worker, and the caller would
-    // hear a cold start. The first turn after the call re-trips the threshold.
-    if (compactPlan.wanted && isVoiceLive(key)) {
-      log.info("auto-compact", "deferred — the conversation is on a call", {
-        session: shortSession(key),
-      });
-    } else if (compactPlan.wanted) {
-      if (compactPlan.backend === "codex") reanchorCodexThread(key, deps);
-      else if (compactNowOrQuiet(compactPlan.context, compactPlan.threshold) === "now") {
-        scheduleDeferredCompact(key, deps);
-      } else {
-        log.info("auto-compact", "waiting for a quiet moment", {
-          session: shortSession(key),
-          context: humanCount(compactPlan.context),
-          quiet_s: COMPACT_QUIET_MS / 1000,
-        });
-        quietCompactions.wait(key, () => scheduleDeferredCompact(key, deps));
-      }
-    }
+    // AFTER the leftover re-enqueue above, so a compaction can see that work
+    // is already waiting (queuedCount) and give way to it.
+    if (compactPlan.reanchor) reanchorCodexThread(key, deps);
+    startIfWanted(key, compactPlan.wanted, {
+      config: deps.config,
+      state: deps.state,
+      locks: deps.locks,
+      queuedCount: (k) => deps.pipeline?.queuedCount(k) ?? 0,
+    });
   }
 }
 
 /**
- * Codex's version of the deferred compact: forget the thread id so the next
- * turn cold-starts, seeded by history-on-cold with the recent conversation.
+ * Codex's version of a compaction: forget the thread id so the next turn
+ * cold-starts, seeded by history-on-cold with the recent conversation.
  *
  * A plain DB write, deliberately not a locked section: if a follow-up turn is
  * already running on the old thread, it persists a fresh id afterwards and the
@@ -357,110 +337,13 @@ export async function handleBatch(
  */
 function reanchorCodexThread(key: SessionKey, deps: Deps): void {
   deps.state.setModelSession(key, null, "codex");
-  log.info("auto-compact", "codex thread re-anchored — next turn cold-starts with history", {
+  log.info("compaction", "codex thread re-anchored — next turn cold-starts with history", {
     session: shortSession(key),
   });
 }
 
 /** What a finished turn asks of compaction (see handleBatch). */
-type CompactPlan = {
-  wanted: boolean;
-  backend: ModelBackend;
-  /** The context size that tripped it, and the threshold it crossed. */
-  context: number;
-  threshold: number;
-};
-
-/** Compactions waiting for their conversation to go quiet. */
-const quietCompactions = new QuietCompactions();
-
-/**
- * Run a tripped /compact in its OWN session-lock section, chained behind
- * the turn that tripped it.
- *
- * Why not inside the turn's locked section (the old shape): the lock is
- * what serializes user turns, and a compact takes minutes (168s observed).
- * Holding the lock across it meant a follow-up message could sit queued
- * behind pure maintenance. Now the turn's section is one Claude call long
- * (sessionLockTimeoutMs budgets exactly that), and the compact yields to
- * real work twice over:
- *   - before starting: skip if anything is queued (pipeline bucket or
- *     pending queue) — the next quiet turn-end re-trips the threshold;
- *   - mid-flight: pipeline.enqueue aborts us via compact-gate; the worker
- *     is recycled (standard turn-interrupt teardown) and the user turn
- *     cold-resumes on the uncompacted session instead of waiting.
- * The pool's `busy` flag stays the second defense against any run/compact
- * overlap slipping past the lock.
- */
-function scheduleDeferredCompact(key: SessionKey, deps: Deps): void {
-  const { locks, pipeline, config, state } = deps;
-  if (!locks) return; // test fixtures without a lock table — compact is moot
-  void locks
-    .withLock(key, async () => {
-      if (
-        (pipeline?.queuedCount(key) ?? 0) > 0 ||
-        peekPending(key, config.paths.data_dir).length > 0
-      ) {
-        log.info("auto-compact", "skipped — work already waiting", {
-          session: shortSession(key),
-        });
-        return;
-      }
-      const controller = registerCompact(key);
-      try {
-        const compactResult = await compactWarmSession(key, controller.signal);
-        if (compactResult?.ok) {
-          state.markCompacted(key);
-          recordCompaction(config.paths.data_dir, key, "applied");
-          log.info("auto-compact", "applied in-place; session continues", {
-            session: shortSession(key),
-            dur_ms: compactResult.durationMs,
-          });
-        } else if (compactResult) {
-          recordCompaction(
-            config.paths.data_dir,
-            key,
-            controller.signal.aborted ? "aborted" : "failed",
-          );
-          if (controller.signal.aborted) {
-            // A message arrived mid-compact; the abort recycled the worker
-            // so the incoming turn isn't stuck behind us. Expected path.
-            log.info("auto-compact", "aborted for incoming message; worker recycled", {
-              session: shortSession(key),
-              dur_ms: compactResult.durationMs,
-            });
-          } else {
-            // /compact failed (timeout, model error, etc.). Don't escalate;
-            // the next turn will trip shouldCompact again and we retry. The
-            // session stays usable on its current (heavy) prefix meanwhile.
-            log.warn("auto-compact", "/compact failed", {
-              session: shortSession(key),
-              dur_ms: compactResult.durationMs,
-              error: compactResult.error,
-            });
-            // Except a refusal: summarising re-sends the history that was
-            // judged, so every retry fails the same way while the thread
-            // grows. Re-anchor instead, as Codex does at the threshold.
-            await dropRefusedThread(compactResult, null, state, key, "claude");
-          }
-        } else {
-          // No warm worker (rare — usually the just-finished turn left one
-          // resident). Skip; the next turn that finds one re-trips.
-          log.info("auto-compact", "no warm worker — deferring to next trip", {
-            session: shortSession(key),
-          });
-        }
-      } finally {
-        clearCompact(key, controller);
-      }
-    })
-    .catch((err) => {
-      log.error("auto-compact", "/compact threw", {
-        session: shortSession(key),
-        err: (err as Error).message,
-      });
-    });
-}
+type CompactPlan = { wanted: CompactionWanted | null; reanchor: boolean };
 
 /** How many times one turn can be re-run to fold in messages that arrived
  * while it was running before we stop coalescing and deliver. */
@@ -549,6 +432,9 @@ async function handleBatchInner(
   // Only a spoken request is read on the line, so only it hides the typing bubble:
   // a tell_edmund / report_to_edmund reply is a text, and the owner may watch for it.
   const grokOnly = grokTurn?.spoken === true && !grokTurn.alsoText;
+  // Website messages ride here too, and where the reply goes is decided the
+  // same way: from what this turn answers, which a parked text can change.
+  let webTurn = webTurnOf(batch);
 
   const sessionBefore = state.getSession(key);
   const stale = isSessionStale(sessionBefore, config.behavior.session_idle_hours);
@@ -755,7 +641,12 @@ async function handleBatchInner(
   const typing =
     // SMS has no typing-indicator concept and the TypingSession target would
     // be a synthetic `sms:` guid the iMessage bridge cannot resolve.
-    config.behavior.auto_typing && !mirrorTurn && !callVoice && !isSmsSession(key) && !grokOnly
+    config.behavior.auto_typing &&
+    !mirrorTurn &&
+    !callVoice &&
+    !isSmsSession(key) &&
+    !grokOnly &&
+    !repliesOnWebsite(webTurn)
       ? new TypingSession({
           isGroup,
           // The GUID the message arrived on, for DMs as much as groups: a bare
@@ -847,6 +738,7 @@ async function handleBatchInner(
             text,
             chatGuid: first.chatGuid,
             grok: grokTurn,
+            website: repliesOnWebsite(webTurn) ? key : undefined,
           },
           config,
           echoes,
@@ -895,6 +787,7 @@ async function handleBatchInner(
         // Spoken only if this turn began on the call (sessions/call-binding.ts).
         sessionKey: spokenSessionFor(key, callVoice),
         grok: grokTurn,
+        website: repliesOnWebsite(webTurn) ? key : undefined,
       },
       config,
       echoes,
@@ -992,16 +885,18 @@ async function handleBatchInner(
       // The text transcript does not contain a spoken reply.
       // A call reaches them through its own end-of-call path.
       const texted = delivery.medium !== "voice";
-      if (!guest && texted) deps.ghostObserver?.onMainReplied(key);
+      const inTask = taskOf(key) !== null;
+      if (!guest && texted && !inTask) deps.ghostObserver?.onMainReplied(key);
       // Persona-file maintainer: same trigger shape (60-120s deferred,
       // dedup'd per session). Updates persona/people/<handle>.md (DMs)
       // or persona/groups/<slug>.md (groups). Runs regardless of
       // brown-nose state — memory hygiene is decoupled from proactive
       // outreach. Skipped for guest tiers: conversation-scoped memory only.
-      if (!guest && texted) deps.personMaintainer?.onMainReplied(key);
+      // What someone says in a task is about them as much as what they text.
+      if (!guest && texted) deps.personMaintainer?.onMainReplied(conversationKey(key));
       // Ideations: same trigger and the same exclusions. The observer itself
       // admits only configured people in one-to-one iMessage chats.
-      if (!guest && texted) deps.ideationObserver?.onMainReplied(key);
+      if (!guest && texted && !inTask) deps.ideationObserver?.onMainReplied(key);
     }
   };
 
@@ -1026,6 +921,7 @@ async function handleBatchInner(
   // re-enqueues those, so the draft only covers up to prevFoldedMax.
   let foldedMax = Math.max(...batch.map((m) => m.rowId));
   let prevFoldedMax = foldedMax;
+  let prevWebTurn = webTurn;
 
   // Parked messages a run of this turn was shown mid-turn and saw
   // (mid-turn.ts). The model answered them then, or folded them into this
@@ -1036,6 +932,7 @@ async function handleBatchInner(
   const drainUnanswered = (): PendingEntry[] => {
     const { seen, rest } = splitSeenMidTurn(drainPending(key, config.paths.data_dir), seenMidTurn);
     for (const e of seen) state.deleteInboundAck(e.rowId);
+    deps.website?.seen(seen.map((e) => e.msgGuid));
     if (seen.length > 0) {
       console.log(`[mid-turn] ${shortSession(key)} ${seen.length} message(s) seen within the turn`);
     }
@@ -1051,10 +948,7 @@ async function handleBatchInner(
 
     // Names to strip / re-gate against.
     const sessionNames = config.identity.names;
-    const cleaned: InboundMessage[] = messages.map((m) => ({
-      ...m,
-      text: sanitizeInbound(isGroup ? stripMention(m.text, sessionNames) : m.text),
-    }));
+    const cleaned = cleanInbound(messages, isGroup, sessionNames);
 
     // Per-turn enrichment fan-out: copy attachments, transcribe audio, and
     // prefetch URLs are all independent and all I/O-bound. Run them
@@ -1274,7 +1168,19 @@ async function handleBatchInner(
     if (recallResult.deepLines.length > 0) autoRecallDeepLines = recallResult.deepLines;
     // By name, where recall is by likeness. Only on a message that just came
     // in (the same condition as recall), and never for a guest.
-    const settledNote = eligible ? settledNamedIn(deps, key, mediaEnrichment.queryText) : undefined;
+    const said = mediaEnrichment.queryText;
+    const settledNote = eligible ? settledNamedIn(deps, key, said) : undefined;
+    const topicsNote =
+      eligible && iter === 0 ? topicsForIn(deps, key, said, !claudeSessionId) : undefined;
+    // Not after an outage: "at work now" is no longer true of what waited.
+    const websiteOffer =
+      iter === 0 && !isGroup && !guest && !callVoice && !mirrorTurn && !opts?.catchUp
+        ? websiteOfferIn(deps, key, () => ({
+            messages: cleaned,
+            hasPicture: inboundImagePaths.length > 0,
+            chatGuids: chatGuidsForSession(key, chatDb, contacts),
+          }))
+        : undefined;
     if (!guest && !callVoice && transcripts.size) {
       for (const m of cleaned) {
         const voice = inboundQueryText([{ ...m, text: "" }], transcripts);
@@ -1338,9 +1244,10 @@ async function handleBatchInner(
       catchUpNudge: opts?.catchUp
         ? buildDowntimeNudge(opts.catchUp.count, opts.catchUp.downtimeMs)
         : historyBundle.catchUpNudge,
-      reactionLines: iter === 0 ? buildReactionLines(key, deps) : [],
+      reactionLines: iter === 0 && taskOf(key) === null ? buildReactionLines(key, deps) : [],
       transcripts,
       attachmentNotes,
+      attachmentCopies: inboundAttachmentMap,
       replies,
       // Recent sandbox media: only inject when the inbound actually plausibly
       // needs it. Fires when (a) the turn carries a fresh attachment, (b) the
@@ -1359,6 +1266,8 @@ async function handleBatchInner(
       autoRecallTimeLines,
       autoRecallTimeLabel: recallResult.timeScopeLabel ?? undefined,
       settledNote,
+      topicsNote,
+      websiteOffer,
       skillSuggestions,
     });
     // Offer at most one capability per turn, and only on the first model
@@ -1366,7 +1275,7 @@ async function handleBatchInner(
     // re-picking would spend several chances on one conversation.
     if (iter === 0 && !guest) {
       heldPage = deps.ideationObserver?.heldPageBlock(key) ?? null;
-      pendingOffer = heldPage ? null : pickOffer(key, announceDeps);
+      pendingOffer = heldPage || websiteOffer ? null : pickOffer(key, announceDeps);
     }
     const offerBlock = heldPage?.block ?? pendingOffer?.block;
     const withAnnouncement = offerBlock ? `${baseEnvelope}\n${offerBlock}` : baseEnvelope;
@@ -1393,7 +1302,9 @@ async function handleBatchInner(
     // What this conversation's fresh scheduled jobs sent since its last
     // turn (cron/fresh-notes.ts). Taken once, on the first pass.
     const freshFires = iter === 0 ? freshFireBlock(deps.crons, key) : null;
-    const withFreshFires = freshFires ? `${freshFires}\n\n${withGuestBuffer}` : withGuestBuffer;
+    // And what happened in the tasks this person has open beside it.
+    const taskNews = iter === 0 ? newsOfTasks(deps, key, coldStart) : null;
+    const withFreshFires = [freshFires, taskNews, withGuestBuffer].filter(Boolean).join("\n\n");
     const envelope =
       isCoalesce && prevDraft
         ? `${coalesceNote(prevDraft, sent)}\n\n---\n\n${withFreshFires}`
@@ -1530,10 +1441,12 @@ async function handleBatchInner(
           if (activity === "working") acknowledgment?.working();
           lateSkills?.poke();
           if (mirrorTurn) void deps.mirrorLifecycle?.onActivity(modelTurn.id, activity, detail);
+          deps.website?.activity(key, activity, detail);
         },
         onTextDelta: (text) => {
           if (mirrorTurn) void deps.mirrorLifecycle?.onTextDelta(modelTurn.id, text);
           callVoice?.onTextDelta(modelTurn.id, text);
+          deps.website?.text(key, text);
         },
         // On a call every message is already spoken as it arrives
         // (onTextDelta), so a note sent too would be said twice.
@@ -1578,10 +1491,14 @@ async function handleBatchInner(
     // Spend ledger: one row per model invocation (coalesce iterations each
     // count — each is a real API-spending run). Best-effort, never throws.
     recordSpend(config.paths.data_dir, {
-      sessionKey: key,
+      sessionKey: conversationKey(key),
       // Guest turns are tagged per campaign (`guest:<key>`, plain `guest`
       // for vouched) so the lifetime max_spend_usd cap can sum them.
-      subsystem: guest ? guestSpendSubsystem(guest.campaign?.key ?? null) : "turn",
+      subsystem: guest
+        ? guestSpendSubsystem(guest.campaign?.key ?? null)
+        : taskOf(key) === null
+          ? "turn"
+          : "task",
       ...resumedRunSpend(result),
       durMs: Date.now() - turnStartedAt,
       contextTokens: result.ok ? (result.contextTokens ?? null) : null,
@@ -1594,6 +1511,7 @@ async function handleBatchInner(
       alert: deps.alert,
       readMeter: readCodexMeter,
     });
+    void watchSearchAllowance(config.paths.data_dir, deps.alert);
     if (result.ok) {
       for (const c of result.compactions ?? []) {
         if (c.trigger === "auto") recordCompaction(config.paths.data_dir, key, "auto");
@@ -1648,6 +1566,7 @@ async function handleBatchInner(
       }
       if (mirrorTurn) await deps.mirrorLifecycle?.onSettled(modelTurn.id, "error");
       callVoice?.onTurnSettled(modelTurn.id, "error");
+      deps.website?.failed(key);
       return;
     }
     claudeSessionId = result.claudeSessionId;
@@ -1659,46 +1578,14 @@ async function handleBatchInner(
       console.warn(`[recall] failed to record shown items: ${String(err)}`);
     }
 
-    // Auto-compact: if the resumed session's prefix is past threshold,
-    // inject Claude Code's built-in `/compact` slash command into the
-    // warm worker. Claude Code compacts the persistent JSONL in place
-    // and the session continues — no cold-spawn, no homemade summarizer
-    // subprocess, no amnesia for in-flight tool calls / agents / state.
-    //
-    // DECISION ONLY: this closure just records that the threshold tripped.
-    // The compact itself runs in its own locked section after this turn's
-    // lock releases (scheduleDeferredCompact in handleBatch) — it used to
-    // run here inside the turn's lock, where a 168s compact could hold a
-    // follow-up message hostage; before that, it ran before delivery and
-    // sat between the model's finished answer and the user seeing it.
+    // Decision only. The compaction runs in its own locked section after this
+    // turn's (handleBatch): inside the turn's lock a 168 s compaction held a
+    // follow-up message hostage, and before delivery it sat between the
+    // finished answer and the person. Codex threads only grow, so past the
+    // threshold the thread id is dropped after the lock is released.
     const maybeAutoCompact = (): void => {
-      const compactCfg = compactConfigFor(result.backend, config);
-      const compacted = result.ok && (result.compactions?.length ?? 0) > 0;
-      if (!shouldCompact(result.usage, compactCfg, result.contextTokens, compacted)) return;
-      compactPlan.wanted = true;
-      compactPlan.backend = result.backend;
-      compactPlan.context = result.contextTokens ?? contextTokens(result.usage);
-      compactPlan.threshold = compactCfg.threshold_tokens;
-      // Claude compacts in place (/compact into the warm worker). Codex has
-      // no equivalent — its exec threads just grow, and the first live day
-      // proved it: nothing bounded the thread, context ballooned past 260k
-      // per request, replies degraded and the stream started resetting. The
-      // codex plan instead drops the thread id after the lock releases, so
-      // the next turn cold-starts carrying recent history — bounded context
-      // at the cost of a summary-grade memory of the older thread, the same
-      // trade /compact makes.
-      log.info(
-        "auto-compact",
-        result.backend === "claude"
-          ? "tripped — /compact scheduled after lock release"
-          : "tripped — codex thread re-anchor scheduled after lock release",
-        {
-          session: shortSession(key),
-          context: humanCount(result.contextTokens ?? contextTokens(result.usage)),
-          turn_reads_total: humanCount(result.usage?.cache_read_input_tokens ?? 0),
-          threshold: humanCount(compactCfg.threshold_tokens),
-        },
-      );
+      compactPlan.wanted = compactionWanted(key, result, { config, state });
+      compactPlan.reanchor = shouldReanchorCodex(result, compactConfigFor("codex", config));
     };
 
     // Tool-only turn: the model sent its reply entirely through tool calls
@@ -1757,6 +1644,8 @@ async function handleBatchInner(
     if (isCoalesce && prevDraft && sentinelAt(replyText, "KEEP_DRAFT")) {
       const leftovers = drainUnanswered().map((e) => pendingToInbound(e, first));
       reEnqueue([...messages, ...leftovers]);
+      webTurn = prevWebTurn;
+      deps.website?.joined(key, webTurn);
       await sendDeliver(prevDraft, draftThroughMs);
       // No compact trip here on purpose: this path ALWAYS re-enqueues at
       // least `messages`, so a turn is already queued behind us — the
@@ -1781,6 +1670,10 @@ async function handleBatchInner(
         foldedMax = Math.max(foldedMax, ...messages.map((m) => m.rowId));
         // A parked text is a real iMessage: the reply now answers it too.
         if (grokTurn && messages.some((m) => !isGrokAnyInbound(m))) grokTurn.alsoText = true;
+        prevWebTurn = webTurn;
+        webTurn = joinWebTurn(webTurn, messages, true);
+        deps.website?.joined(key, webTurn);
+        deps.website?.clear(key);
         continue;
       }
     }
@@ -1891,6 +1784,29 @@ function scheduleInboundRetry(
   }
 }
 
+/** What a turn reads of its messages: no mention of the assistant's own name in
+ *  a group, nothing that could pass for the harness's own markup. */
+function cleanInbound(
+  messages: readonly InboundMessage[],
+  isGroup: boolean,
+  names: readonly string[],
+): InboundMessage[] {
+  return messages.map((m) => ({
+    ...m,
+    text: sanitizeInbound(isGroup ? stripMention(m.text, [...names]) : m.text),
+  }));
+}
+
+/** The text a turn on these messages will look up, as far as it is known
+ *  before the turn: a recording nobody has transcribed yet is not in it. */
+export function queryTextAhead(
+  messages: readonly InboundMessage[],
+  names: readonly string[],
+): string {
+  const isGroup = messages[0]?.isGroup ?? false;
+  return inboundQueryText(cleanInbound(messages, isGroup, names), new Map());
+}
+
 /** Use the same caption and one transcript per attachment across all lookups. */
 export function inboundQueryText(
   messages: Pick<InboundMessage, "text" | "attachments" | "attachmentTranscripts">[],
@@ -1904,6 +1820,54 @@ export function inboundQueryText(
     .filter(Boolean)
     .join(" ")
     .trim();
+}
+
+/** `deps.topicsFor`, which must never cost a turn. */
+export function topicsForIn(
+  deps: Pick<Deps, "topicsFor">,
+  key: SessionKey,
+  text: string,
+  newThread: boolean,
+): string | undefined {
+  if (!deps.topicsFor || !text.trim()) return undefined;
+  try {
+    return deps.topicsFor(key, text, newThread) ?? undefined;
+  } catch (err) {
+    log.warn("topics", "looking up earlier topics failed", {
+      err: (err as Error).message.slice(0, 200),
+    });
+    return undefined;
+  }
+}
+
+/** `deps.website.newsOfTasks`, which must never cost a turn. */
+export function newsOfTasks(
+  deps: Pick<Deps, "website">,
+  key: SessionKey,
+  newThread: boolean,
+): string | null {
+  try {
+    return deps.website?.newsOfTasks(key, newThread) ?? null;
+  } catch (err) {
+    log.warn("webchat", "the news of tasks was left out", { err: (err as Error).message });
+    return null;
+  }
+}
+
+/** `deps.websiteOffer`, which must never cost a turn. */
+export function websiteOfferIn(
+  deps: Pick<Deps, "websiteOffer">,
+  key: SessionKey,
+  turn: () => OfferTurn,
+): string | undefined {
+  try {
+    return deps.websiteOffer?.(key, turn()) ?? undefined;
+  } catch (err) {
+    log.warn("webchat", "deciding whether to bring up the website failed", {
+      err: (err as Error).message.slice(0, 200),
+    });
+    return undefined;
+  }
 }
 
 /** `deps.settledNamed`, which must never cost a turn. */

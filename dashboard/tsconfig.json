@@ -16,11 +16,7 @@
     "resolveJsonModule": true,
     "isolatedModules": true,
     "noEmit": true,
-    "types": ["bun-types"],
-    "baseUrl": ".",
-    "paths": {
-      "@harness/*": ["../src/*"]
-    }
+    "types": ["bun"]
   },
   "include": ["server/**/*.ts"],
   "exclude": ["web", "node_modules"]

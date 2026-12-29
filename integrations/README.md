@@ -40,7 +40,7 @@ They change for different reasons — capabilities vs. deployment — which is w
 they are separate.
 
 **Config sections belong to their package.** `[mirror]`, `[printer]`,
-`[radaromega]`, `[fishing]`, and `[cloudflare]` still live in `config.toml`
+`[radaromega]`, and `[cloudflare]` still live in `config.toml`
 (one file the operator edits), but core keeps them **opaque**: it never
 validates or types them. The schema lives in `integrations/<name>/config.ts`,
 and the integration reads its own settings through a memoized accessor:
@@ -148,7 +148,6 @@ structurally unable to reach into the pipeline.
 |---|---|---|---|
 | `mirror` | `mirror:` | bridge + voice orchestrator | Channel; needs `ctx.channel`. |
 | `radaromega` | — | freshness watchdog | Tools come from the vendored stdio MCP server. |
-| `fishing` | — | — | Direct query/viz tools; endpoint guidance in `skills/fishing`. |
 | `cloudflare-browser` | — | — | Rendering runs at Cloudflare's edge. |
 | `kitchen` | — | schedules + Notes sync | Per-household inventory, meals and deals; 21 tools. Available in every session; isolation is per account. |
 | `pixelbar` | — | — | The LED bar on the desk: status light, text, progress, a picture, a countdown, mode and scene. The bar enforces its own limits. |

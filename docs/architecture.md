@@ -229,7 +229,7 @@ compaction threshold, a compaction is deferred until after delivery.
 | `src/channels/` | Pipeline, turn, envelope, history, deliver, coalesce, barge-in, the queue of messages parked behind a turn |
 | `src/model/`, `src/claude/`, `src/codex/` | One module in three folders. `model/` holds the contract, the dispatcher and what both backends share: system prompt, persona loader, MCP config, the worker ledger, failure classes. `claude/` and `codex/` are the backends, each with its runner and its own healers |
 | `src/mcp/` | The MCP server and every tool the model can call |
-| `src/memory/` | Vector store, indexer, auto-recall, embedding providers |
+| `src/memory/` | Vector store, indexer, auto-recall, embedding providers, and both ends of the talk with the recall process (`src/boot/recall-process.ts`) |
 | `src/persona/` | Person files, maintainer, consolidator, archiver, self memory |
 | `src/ghost/` | Proactive outreach: observer, budgets, the queue and the firing path |
 | `src/cron/`, `src/scheduler/` | `cron/` is the job store every subsystem writes to. `scheduler/` runs a job when it fires |
@@ -240,13 +240,14 @@ compaction threshold, a compaction is deferred until after delivery.
 | `src/spend/`, `src/credits/` | Spend ledger, per-person generation credits |
 | `src/sms/` | Twilio channel on the shared pipeline |
 | `src/guests/` | Campaign keys, vouching, caps |
-| `src/agents/`, `src/research/` | Sub-agents, teams, deep research |
+| `src/agents/`, `src/research/` | Sub-agents, teams, how many run at once, deep research |
+| `src/background/` | Everything running in the background, in one place: tool jobs, the sweep that settles and starts work, the one list of it |
 | `src/media/` | Transcription, video understanding, generation, resize and transcode |
 | `src/skills/` | Skill discovery, consent, curation, announcements |
 | `src/integrations/` | Registry, manifests, access control, optional exports |
 | `src/alerts/`, `src/announce/`, `src/web/`, `src/util/` | Operator alerts, capability announcements, SSRF-guarded fetch, shared helpers |
 | `cli/` | The `edmund` command |
-| `dashboard/` | Operator dashboard and per-person portal |
+| `dashboard/` | Operator dashboard, per-person portal and [the website](website.md) |
 | `integrations/`, `skills/`, `persona.example/` | Optional packages, the skill catalog, the persona template |
 
 ## Layers
@@ -262,6 +263,7 @@ nobody placed, and on a new import cycle between files.
 | Features that use other features | `background`, `ideation` |
 | Features on the pipeline | `calls`, `credits`, `evals`, `ghost`, `recovery`, `watch` |
 | The turn pipeline | `agents`, `channels`, `relay` |
+| The website | `webchat` |
 | What a turn recalls | `memory` |
 | What a turn reads and schedules | `cron`, `persona`, `research`, `skills` |
 | The model runtime | `model` (with `claude`, `codex`), `alerts`, `gating` |

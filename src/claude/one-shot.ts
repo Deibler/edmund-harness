@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { ISOLATED_SETTINGS_ARGS, directClaudeEnv } from "../model/direct-env.ts";
+import { ISOLATED_SETTINGS_ARGS, SHORT_CACHE_ENV, directClaudeEnv } from "../model/direct-env.ts";
 import type { PlanTokens } from "../spend/ledger.ts";
 import { log } from "../util/log.ts";
 
@@ -149,7 +149,7 @@ export function runClaudeOneShot(opts: {
     const startedAt = Date.now();
     const child = spawn("claude", oneShotArgv(opts.args), {
       stdio: ["pipe", "pipe", "pipe"],
-      env: { ...directClaudeEnv(), ...(opts.env ?? {}) },
+      env: { ...directClaudeEnv(), ...SHORT_CACHE_ENV, ...(opts.env ?? {}) },
       cwd: opts.cwd,
     });
     let stdout = "";
@@ -212,6 +212,9 @@ export function runClaudeOneShot(opts: {
     child.stderr.on("data", onErr);
     child.on("error", onSpawnError);
     child.on("close", onClose);
+    // A CLI that exits before it has read this breaks the pipe; how it exited
+    // is what is reported.
+    child.stdin.on("error", () => {});
     child.stdin.write(opts.input);
     child.stdin.end();
   });

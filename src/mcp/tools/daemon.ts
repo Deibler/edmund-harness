@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { type SessionKey, chatIdFromKey, isDmSession } from "../../sessions/key.ts";
+import { type SessionKey, chatIdFromKey, isDmSession, threadOf } from "../../sessions/key.ts";
 import { REPO_ROOT, preflightBoot, requestRestart } from "../../util/daemon-restart.ts";
 import type { ToolContext } from "../context.ts";
 import type { ToolDef, ToolResult } from "./types.ts";
@@ -69,7 +69,7 @@ export function daemonTools(
         }
         const { request, alreadyWaiting } = requestRestart(ctx.dataDir, {
           reason: args.reason,
-          sessionKey: ctx.sessionKey,
+          sessionKey: threadOf(ctx),
           maxWaitMs: (args.max_wait_minutes ?? 60) * 60_000,
         });
         if (alreadyWaiting) {

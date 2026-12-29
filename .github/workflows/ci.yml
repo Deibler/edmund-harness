@@ -25,6 +25,11 @@ concurrency:
 # install with --ignore-scripts: the one install script that matters is
 # imcore-bridge's, which compiles the dylib nothing on Linux loads.
 
+# The token the jobs get can read the code and nothing else: whatever a
+# dependency runs in here cannot push, release or comment.
+permissions:
+  contents: read
+
 env:
   BUN_VERSION: "1.4.5"
 
@@ -58,6 +63,10 @@ jobs:
           restore-keys: bun-${{ runner.os }}-
       - name: Install
         run: bun install --frozen-lockfile
+      # Some tests load the website's own modules, and those need its packages.
+      - name: Install the website's packages
+        working-directory: edmund-harness/dashboard/user-web
+        run: bun install --frozen-lockfile --ignore-scripts
       # config.toml is gitignored (it holds keys), and several tests load it.
       # The example is the documented starting point and the right CI baseline:
       # placeholder keys, every optional subsystem off.
@@ -143,13 +152,13 @@ jobs:
         run: bun install --frozen-lockfile --ignore-scripts
       - name: Operator dashboard
         working-directory: edmund-harness/dashboard/web
-        run: bun install --frozen-lockfile && bunx tsc --noEmit && bun run build
+        run: bun install --frozen-lockfile --ignore-scripts && bunx tsc --noEmit && bun run build
       - name: User portal
         working-directory: edmund-harness/dashboard/user-web
-        run: bun install --frozen-lockfile && bunx tsc --noEmit && bun run build
+        run: bun install --frozen-lockfile --ignore-scripts && bunx tsc --noEmit && bun run build
       - name: Ideation page template
         working-directory: edmund-harness/dashboard/ideation-template
-        run: bun install --frozen-lockfile && bunx tsc --noEmit && bun run build
+        run: bun install --frozen-lockfile --ignore-scripts && bunx tsc --noEmit && bun run build
 
   checks:
     name: typecheck, lint, tests
@@ -191,3 +200,16 @@ jobs:
         run: bun install --frozen-lockfile --ignore-scripts
       - name: Audit (high and critical advisories fail the build)
         run: bun run audit
+      # Each front end has its own lockfile, which the audit above does not read.
+      - name: Audit the operator dashboard
+        if: ${{ !cancelled() }}
+        working-directory: edmund-harness/dashboard/web
+        run: bun ../../scripts/audit.ts --level=high
+      - name: Audit the user portal
+        if: ${{ !cancelled() }}
+        working-directory: edmund-harness/dashboard/user-web
+        run: bun ../../scripts/audit.ts --level=high
+      - name: Audit the ideation page template
+        if: ${{ !cancelled() }}
+        working-directory: edmund-harness/dashboard/ideation-template
+        run: bun ../../scripts/audit.ts --level=high

@@ -1,8 +1,8 @@
 /**
- * `edmund restart [--harness] [--dashboard] [--fishing]`
+ * `edmund restart [--harness] [--dashboard]`
  *
  * Restarts every target at once and waits for each to be doing its job
- * again: the daemon's ready file, the dashboard's and the fishing API's
+ * again: the daemon's ready file and the dashboard's
  * ports. A service that is not loaded is started.
  *
  * The daemon is not restarted into a start that would be refused

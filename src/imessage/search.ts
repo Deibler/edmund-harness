@@ -1,3 +1,4 @@
+import { withoutSignIn } from "../util/sign-in-text.ts";
 import type { ChatDb } from "./db.ts";
 import { decodeMessageText } from "./decode.ts";
 
@@ -63,7 +64,43 @@ const SCAN_CAP = 12_000;
  */
 export function searchMessages(chatDb: ChatDb, f: SearchFilters): SearchOutcome {
   if (f.chatGuids.length === 0) return { hits: [], scannedToMs: null, exhausted: true };
+  const outcome = searchTexts(chatDb, f);
+  const side = searchSide(chatDb, f);
+  if (side.length === 0) return outcome;
+  const hits = [...outcome.hits, ...side]
+    .sort((a, b) => b.timestampMs - a.timestampMs)
+    .slice(0, f.limit);
+  return { ...outcome, hits };
+}
 
+/** The same search over what was said outside Messages. */
+function searchSide(chatDb: ChatDb, f: SearchFilters): SearchHit[] {
+  const found = chatDb.side?.search(f.chatGuids, {
+    needle: f.query,
+    sinceMs: f.sinceMs,
+    untilMs: f.untilMs,
+    limit: f.limit,
+  });
+  const needle = f.query?.toLowerCase() ?? "";
+  return (
+    (found ?? [])
+      .filter((l) => !f.senderHandle || (!l.fromMe && l.fromHandle === f.senderHandle))
+      // It was matched as it is stored, and is told with a sign-in code hidden:
+      // a line that matched only by its code must not be a hit.
+      .filter((l) => l.text.toLowerCase().includes(needle))
+      .map((l) => ({
+        msgGuid: l.msgGuid ?? "",
+        rowId: l.rowId,
+        timestampMs: l.timestampMs,
+        fromHandle: l.fromHandle,
+        fromMe: l.fromMe,
+        text: l.text,
+        hasAttachments: false,
+      }))
+  );
+}
+
+function searchTexts(chatDb: ChatDb, f: SearchFilters): SearchOutcome {
   if (!f.query) {
     const { sql, params } = buildSearchSql(f, f.limit);
     const rows = chatDb.query<MessageRow>(sql).all(...params);
@@ -174,6 +211,16 @@ export function listAttachments(
 
 /** One message with its attachment paths. */
 export function getMessage(chatDb: ChatDb, msgGuid: string): MessageDetail | null {
+  const side = chatDb.side?.find(msgGuid);
+  if (side) {
+    const { line, files } = side;
+    return {
+      ...line,
+      msgGuid,
+      hasAttachments: files.length > 0,
+      attachments: files.map((path) => ({ path, mime: "" })),
+    };
+  }
   const row = chatDb
     .query<MessageRow>(
       `SELECT m.ROWID AS row_id, m.guid AS msg_guid, m.text AS text,
@@ -260,7 +307,11 @@ function rowToHit(r: MessageRow): SearchHit {
     timestampMs: unixMsFromAppleNs(r.date_ns),
     fromHandle: r.from_handle ?? "",
     fromMe: r.from_me === 1,
-    text: decodeMessageText(r.text ?? null, r.attributed_body ?? null),
+    // Before any match: a search that can find a sign-in code letter by letter gives it away.
+    text: withoutSignIn(
+      decodeMessageText(r.text ?? null, r.attributed_body ?? null),
+      r.from_me === 1,
+    ),
     hasAttachments: (r.has_attachments ?? 0) > 0,
   };
 }

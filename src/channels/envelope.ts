@@ -1,10 +1,13 @@
 import { callerShort, describeCaller } from "../grok/caller.ts";
 import { isGrokAsyncInbound, isGrokInbound, isGrokReportInbound } from "../grok/session.ts";
 import type { InboundMessage, ReplyContext, UnnamedWake } from "../imessage/types.ts";
+import { describeFile } from "../persona/media-paths.ts";
 import type { RecentItem } from "../persona/recent-received.ts";
 import type { ContactBook } from "../sessions/contacts.ts";
 import { envelopeStamp } from "../util/clock.ts";
 import type { PrefetchEntry } from "../web/link-prefetch.ts";
+import { websiteNote } from "../webchat/note.ts";
+import { isWebInbound } from "../webchat/session.ts";
 
 /**
  * What kind of moment is this invocation? Computed in main.ts from the
@@ -59,6 +62,8 @@ export type EnvelopeContext = {
    *  in turn.ts). Takes precedence over the bare transcript render for the
    *  same path so a video isn't double-annotated. */
   attachmentNotes?: Map<string, string>;
+  /** The sandbox copy of each attachment, by the path it came from. */
+  attachmentCopies?: Map<string, string>;
   /** Parent-of-reply context per msgGuid: resolved text + attachment paths. */
   replies?: Map<string, { context: ReplyContext; senderLabel: string; attachmentPaths: string[] }>;
   /** Top-N most-recent files in the sandbox's received-* buckets. */
@@ -107,6 +112,10 @@ export type EnvelopeContext = {
   autoRecallTimeLabel?: string;
   /** What this conversation has settled that the message names, ready to show. */
   settledNote?: string;
+  /** Earlier topics the message may be about, ready to show (src/topics/notes.ts). */
+  topicsNote?: string;
+  /** The website, when this is the moment to bring it up (src/webchat/offer.ts). */
+  websiteOffer?: string;
   /** At most one skill name whose description matched this message. */
   skillSuggestions?: string[];
   /** `[grok].caller_note`: who else may be calling through the Grok connector
@@ -122,7 +131,7 @@ export type EnvelopeContext = {
  *   Chat: Weekend Squad
  *   Participants: Jordan, Riley, You
  *   From: Jordan
- *   Attachments: /path/a.jpg
+ *   Attachments: /sandbox/received-files/2026-04-19_150400_Dinner_menu.pdf (sent as "Dinner menu.pdf")
  *
  *   Recent thread:
  *     Sat 14:58 Jordan: hey edmund
@@ -172,6 +181,7 @@ export function buildEnvelope(ctx: EnvelopeContext): string {
   const spokenCount = ctx.messages.filter(isGrokInbound).length;
   const grokCount = spokenCount + ctx.messages.filter(isGrokAsyncInbound).length;
   const allGrok = grokCount === ctx.messages.length;
+  const allWeb = ctx.messages.every(isWebInbound);
   const header: string[] = [];
   header.push(
     first.service === "mirror"
@@ -180,9 +190,11 @@ export function buildEnvelope(ctx: EnvelopeContext): string {
         ? `[Grok connector · ${spokenCount > 0 ? "voice" : isGrokReportInbound(first) ? "Grok Bot callback · reply by text" : "nobody waiting · reply by text"} · ${formatTime(now)}${formatElapsed(ctx.lastInboundMs, first.timestampMs)}]`
         : first.service === "SMS"
           ? `[SMS · ${ctx.isGroup ? "Group text" : "DM"} · ${formatTime(now)}${formatElapsed(ctx.lastInboundMs, first.timestampMs)}]`
-          : `[iMessage · ${ctx.isGroup ? "Group" : "DM"} · ${formatTime(now)}${formatElapsed(ctx.lastInboundMs, first.timestampMs)}]`,
+          : `[${allWeb ? "Website" : "iMessage"} · ${ctx.isGroup ? "Group" : "DM"} · ${formatTime(now)}${formatElapsed(ctx.lastInboundMs, first.timestampMs)}]`,
   );
   if (grokCount > 0) header.push(grokChannelNote(ctx, spokenCount, grokCount));
+  const website = websiteNote(ctx.messages);
+  if (website) header.push(website);
   // SMS venue realities, stated where the model decides how to answer: the
   // channel is plain text with a per-segment cost, and the iMessage verbs it
   // reaches for by habit (tapbacks, effects, replies-to) do not exist here.
@@ -234,11 +246,17 @@ export function buildEnvelope(ctx: EnvelopeContext): string {
   }
   const attachments = ctx.messages.flatMap((m) => m.attachments);
   if (attachments.length > 0) {
+    const shown = new Map<string, string>();
     const rendered = attachments.map((p) => {
+      const copy = ctx.attachmentCopies?.get(p);
+      // Two files of one name in one second share a copy: the second is not in it.
+      const own = copy && (shown.get(copy) ?? p) === p ? copy : undefined;
+      if (own) shown.set(own, p);
+      const file = describeFile(p, own);
       const note = ctx.attachmentNotes?.get(p);
-      if (note) return `${p} ${note}`;
+      if (note) return `${file} ${note}`;
       const t = ctx.transcripts?.get(p);
-      return t ? `${p} [voice transcript: "${t}"]` : p;
+      return t ? `${file} [voice transcript: "${t}"]` : file;
     });
     header.push(`Attachments: ${rendered.join(", ")}`);
   }
@@ -253,7 +271,7 @@ export function buildEnvelope(ctx: EnvelopeContext): string {
     // under the channel line that says so is a contradiction the model has
     // to resolve on every turn.
     const label =
-      first.service === "SMS"
+      first.service === "SMS" || allWeb
         ? "Recent thread:"
         : "Recent thread (you can react to — or thread an inline reply to — any message here, not only the latest):";
     sections.push(`${scopeLine}${label}\n${ctx.historyLines.join("\n")}`);
@@ -262,6 +280,8 @@ export function buildEnvelope(ctx: EnvelopeContext): string {
   // What the conversation's notes say is settled about something this
   // message names. Ahead of recall: it is the record, found by name.
   if (ctx.settledNote) sections.push(ctx.settledNote);
+  if (ctx.topicsNote) sections.push(ctx.topicsNote);
+  if (ctx.websiteOffer) sections.push(ctx.websiteOffer);
 
   // Auto-recall, group chats: sender-scoped block FIRST so the model
   // sees "what this specific person has said in this room before"
@@ -346,7 +366,7 @@ export function buildEnvelope(ctx: EnvelopeContext): string {
     const snippet = reply.context.text.trim() || "(no text)";
     const attach =
       reply.attachmentPaths.length > 0
-        ? `\n    Attachments: ${reply.attachmentPaths.join(", ")}`
+        ? `\n    Attachments: ${reply.attachmentPaths.map((p) => describeFile(p)).join(", ")}`
         : "";
     replyLines.push(`  ${when} ${who}: ${snippet}${attach}`);
   }
@@ -493,7 +513,9 @@ function renderBody(ctx: EnvelopeContext): string {
         ? "Grok Bot callback"
         : isGrokAsyncInbound(m)
           ? "Grok connector, fire-and-forget"
-          : "iMessage";
+          : isWebInbound(m)
+            ? "Website"
+            : "iMessage";
     // Different callers are different voices: name the one that spoke.
     return m.grokCaller ? `${base} (${callerShort(m.grokCaller)})` : base;
   };

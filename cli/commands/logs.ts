@@ -48,7 +48,7 @@ import {
   threadColors,
   workingLine,
 } from "../log-story.ts";
-import { DAEMON_LOG, DASHBOARD_LOG, FISHING_LOG } from "../services/paths.ts";
+import { DAEMON_LOG, DASHBOARD_LOG } from "../services/paths.ts";
 import { color, color256, fail, print } from "../ui.ts";
 import { isLogSubcommand, logChannelCommand } from "./log-channels.ts";
 import { trafficCommand } from "./log-traffic.ts";
@@ -74,11 +74,7 @@ export async function logsCommand(p: Parsed): Promise<void> {
     await logChannelCommand(p, sub as string, p.positional.slice(1));
     return;
   }
-  const path = hasFlag(p, "fishing")
-    ? FISHING_LOG
-    : hasFlag(p, "dashboard")
-      ? DASHBOARD_LOG
-      : DAEMON_LOG;
+  const path = hasFlag(p, "dashboard") ? DASHBOARD_LOG : DAEMON_LOG;
   const follow = hasFlag(p, "follow", "f");
   // The story view reads the daemon's own lines; other logs keep the raw view.
   const names = nameLookup();
@@ -483,7 +479,7 @@ function splitEventFromFields(text: string): { event: string; fields: string } {
  */
 const SCOPE_FAMILIES: Array<[RegExp, (s: string) => string]> = [
   [
-    /^(claude|claude-worker|claude-pool|session-lock|auto-compact|loadout|spend|session)$/,
+    /^(claude|claude-worker|claude-pool|session-lock|compaction|loadout|spend|session)$/,
     color.cyan,
   ],
   [

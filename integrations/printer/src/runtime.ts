@@ -13,12 +13,14 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Config } from "../../../src/config/config.ts";
 import { ChatDb } from "../../../src/imessage/db.ts";
+import { closedToBlocked, isBlocked } from "../../../src/sessions/blocked.ts";
 import { isDmSession } from "../../../src/sessions/key.ts";
 import { SmsStore } from "../../../src/sms/store.ts";
 import { withAccessLog } from "../../../src/util/access-log.ts";
 import { atomicWriteFileSync } from "../../../src/util/atomic-write.ts";
 import { log } from "../../../src/util/log.ts";
 import { registerMount, unregisterMount } from "../../../src/web/mounts.ts";
+import { attachWebTranscript } from "../../../src/webchat/transcript.ts";
 import { type PrinterConfig, isConfigured } from "../config.ts";
 import { type Decision, type SmsRecord, findDecision, isSmsChat, smsRecord } from "./approval.ts";
 import { CameraHostProcess, writeLiveTokens } from "./camera-server.ts";
@@ -155,6 +157,7 @@ export class PrinterRuntime {
   ) {
     this.store = new PrinterStore(dataDir);
     this.chatDb = new ChatDb(config.paths.chat_db);
+    attachWebTranscript(this.chatDb, config, dataDir);
     this.errorDb = loadErrorDb(dataDir);
     this.link = new PrinterLink({
       host: cfg.host,
@@ -195,7 +198,17 @@ export class PrinterRuntime {
       // A page request can wait on a still from a cold camera; Bun's default
       // of 10 s would drop it.
       idleTimeout: 30,
-      fetch: withAccessLog("printer", (req: Request) => this.handle(req)),
+      fetch: withAccessLog(
+        {
+          name: "printer",
+          closed: closedToBlocked(
+            ({ pathname }) =>
+              pathname.startsWith("/print/") &&
+              this.store.jobByToken(pathname.split("/")[2] ?? "")?.originSession,
+          ),
+        },
+        (req: Request) => this.handle(req),
+      ),
     });
     const port = this.server.port ?? 0;
     mkdirSync(printerDir(this.dataDir), { recursive: true });
@@ -561,7 +574,8 @@ export class PrinterRuntime {
   publishLiveTokens(): void {
     const live = this.store
       .jobs({ limit: 20 })
-      .filter((j) => !["draft", "declined"].includes(j.status) && this.pageStatus(j).live);
+      .filter((j) => !["draft", "declined"].includes(j.status) && this.pageStatus(j).live)
+      .filter((j) => !isBlocked(j.originSession));
     // Have the 3D view ready before anyone opens it.
     for (const j of live) this.ensureViewer(j);
     const tokens = live.map((j) => j.token);

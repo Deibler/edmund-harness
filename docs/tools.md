@@ -25,6 +25,8 @@ There are 91 core tools. This page groups them; the source files under
 | `check_incoming` | Peek at messages that arrived while this turn was running |
 | `shelve` | Put a finished file on the person's shelf: a permanent link plus their shelf page, newest first |
 | `activate_typing` | Show the typing indicator |
+| `send_chat_link` | Text the person a sign-in link to [the website](website.md). The model never sees it |
+| `website_sign_ins` | List the browsers signed in there, or sign them out |
 
 ## iMessage actions
 
@@ -52,6 +54,7 @@ imagent drops still returns cleanly, so "accepted" is not the outcome.
 | `catch_me_up` | Summarise what happened in a thread; the recap is stored for recall |
 | `list_attachments` | Attachments in this conversation |
 | `semantic_search`, `memory_search` | Query the recall index |
+| `topics` | What this conversation has been about, and one topic read back in full. If `[topics].enabled` |
 
 ## Memory
 
@@ -76,33 +79,48 @@ link to top up. See [generation-credits.md](generation-credits.md).
 
 ## Web
 
+`web_search` searches the web, the news, images or videos (`kind`), over all
+time or the last day, week, month or year (`since`). `kind: "pages"` brings
+back the text of the best pages instead of links, out of Brave's index: no
+site is visited, so none can refuse. Searches from one conversation are
+spaced at the rate Brave states with each answer, and one refused for the
+second is waited out. A spent allowance is different and is said as such: the
+model is sent to its built-in search and the operator is texted
+(`src/alerts/search-allowance.ts`). Page text is paid by the call from the
+account's credit, apart from that allowance; when the credit is spent, a
+`pages` search gives links.
+
 One tool searches and one reads: `web_search` (Brave) and `web_fetch` (with an
-SSRF guard that refuses private addresses on every hop). `check_bg_job` and
-`list_bg_jobs` are for long running fetches.
+SSRF guard that refuses private addresses on every hop). `check_bg_job`
+looks at one long running fetch, and `list_agents` lists them.
 
-`web_fetch` reads HTML, plain text, JSON and PDFs (through `pdftotext`). When
-a site turns a plain request away (a bot wall, a status that refuses clients,
-a timeout, a page with almost no text on it) it asks other readers in order
-and takes the first that returns the page and not a wall:
+`web_fetch` reads HTML, plain text, JSON and PDFs (through `pdftotext`).
+There are three ways to a page (`src/web/read-page.ts`), each a different
+thing:
 
-1. the rendering service, when `[cloudflare]` has credentials: about 2 s a
-   page;
-2. Safari's engine on this Mac (`src/web/native/page-reader.swift`, compiled
-   on first use): WebKit with nothing on screen, an in-memory data store so
-   no login of Safari's is sent and nothing is kept, no sound, and every
-   load to this machine or the local network refused. It asks plainly, and
-   under Safari's name if that meets a wall;
-3. the newest stored copy in the Wayback Machine, whose date is said at the
-   top of the result, because a price or a schedule may have changed since.
+1. **Ask the site.** The request says it is a page reader. Until 2026-12-25 it
+   claimed to be Chrome 122, and that was what many walls turned away: of 130
+   pages that had refused it, the old name opened 8 and the honest one 41.
+2. **Open it in a browser on this Mac**, for a page that needs one:
+   WebKit with nothing on screen (`src/web/native/page-reader.swift`, compiled
+   on first use), an in-memory data store so no login of Safari's is sent and
+   nothing is kept, no sound, and every load to this machine or the local
+   network refused.
+3. **A stored copy**: the newest in the Wayback Machine, with its date at the
+   top because a price or a schedule may have changed since; or, where there
+   is none, the text Brave's index holds for that exact address, marked as
+   possibly partial and undated. The second is one paid call. Of 18 pages that
+   nothing else had opened, it held 10 (2026-12-25).
 
-Where the engine cannot be built (not a Mac, no Swift compiler) headless
-Chrome stands in for it: last when there is a rendering service, first when
-there is not. A stored copy older
-than 30 days is held back while a live reader after it is tried. An address
-that carries what looks like a credential is never handed to the archive. No
-reader solves a challenge: when every one is refused, the result says
-plainly that the page was not read, and what each attempt met. A page that
-is gone (404, 410) is reported gone and no reader is asked.
+What each site needs is remembered for two weeks (`src/web/site-routes.ts`),
+so a read starts with the way that works instead of being refused first. Over
+2026-12-06 to 25, 63% of reads were of a site read before, and 92% of those
+went the way the last one had.
+
+An address that carries what looks like a credential is never handed to
+either store. No way in solves a challenge: when none gives the page, the
+result says plainly that it was not read, and what each attempt met. A page
+that is gone (404, 410) is reported gone.
 
 Safari itself is not driven, on purpose: it carries whatever it is signed in
 to, and the on-screen tools need the screen, which belongs to whoever is at
@@ -110,12 +128,7 @@ the Mac.
 
 Each page read another way leaves a `web_fetch read another way` line in the
 `tool` log with the reader's name; count those against `✗ web_fetch` to see
-what the readers are worth. Measured on the 50 pages that had walled a plain
-fetch in the ten days to 2026-12-05: alone, Safari's engine opened 45, the
-renderer 33, the archive 30 and headless Chrome 23; in the order above, 47 to
-49 were read from run to run, in a median of about 3 s. A few sites (a big
-shop's search, one local news site) let the engine in at one hour and not at
-the next.
+what each way is worth.
 
 ## The 3D printer (integrations/printer)
 

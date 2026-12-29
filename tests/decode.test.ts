@@ -202,4 +202,16 @@ describe("decodeMessageText", () => {
     // attribute run that follows it.
     expect(decodeMessageText(null, realAttributedBody("? "))).toBe("?");
   });
+
+  test("a text that says NSString itself is read whole, and quickly", () => {
+    const words = 'NSString *s = @"+hello"; NSString 01 94 84 01 + and more';
+    expect(decodeMessageText(null, realAttributedBody(words))).toBe(words);
+    // Each marker followed by what reads as "16,000 bytes follow". 45 ms a
+    // reading before 2026-12-23, and an open page read fifty at every change.
+    const slow = `NSString${"\u00c1>>".repeat(4)}`.repeat(1_100);
+    const body = realAttributedBody(slow);
+    const started = performance.now();
+    for (let i = 0; i < 20; i++) expect(decodeMessageText(null, body)).toBe(slow);
+    expect(performance.now() - started).toBeLessThan(100);
+  });
 });

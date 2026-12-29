@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { Hono } from "hono";
+import { isWaiting } from "../../../src/agents/capacity.ts";
 import { cancelAgent } from "../../../src/agents/spawn.ts";
 import type { AgentStore } from "../../../src/agents/store.ts";
 import type { Agent } from "../../../src/agents/types.ts";
@@ -65,6 +66,7 @@ function toDto(agent: Agent, deps: { contacts: ContactBook; chatDb: ChatDb }): A
     task: agent.task,
     taskPreview: agent.task.replace(/\s+/g, " ").trim().slice(0, 160),
     status: agent.status,
+    waiting: isWaiting(agent),
     pid: agent.pid,
     spawnedAt: agent.spawnedAt,
     finishedAt: agent.finishedAt,

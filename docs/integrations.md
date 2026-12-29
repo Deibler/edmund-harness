@@ -60,10 +60,9 @@ global `[integrations]` switch.
 | `kitchen` | Per household inventory, meal plans that refuse missing ingredients, grocery deals, a site per household, a shared Apple Note per household that Edmund keeps up to date on screen. | Ledger files, OpenRouter for presentation media only, `[computer_use]` with Notes for the shared note | Food judgement runs in the household's main session, never a kitchen sub-agent |
 | `mirror` | A voice and display channel on a Raspberry Pi smart mirror: wake word, speech to text, spoken replies, typed on-glass components. | The Pi bridge, a local speech sidecar | The only channel integration; its own session namespace |
 | `radaromega` | Drives a radar application over the Chrome DevTools Protocol. Contributes a freshness watchdog and two skills; the tools come from a vendored MCP server. | The application, a vendored server that is not in this repository | Tied to a paid desktop app |
-| `fishing` | Query and chart tools over a local fishing data platform. | A separate data platform repository | Regional dataset |
 | `cloudflare-browser` | Screenshot, PDF, markdown, scrape and JSON extraction rendered at Cloudflare's edge. | A Cloudflare account with Browser Rendering | Generic |
 
-The kitchen, mirror, radar and fishing packages exist because the
+The kitchen, mirror and radar packages exist because the
 author needed them. They are here as working examples of what an integration
 can be, not because your kitchen or your mirror will match. Delete what you
 do not need; the build will not notice.

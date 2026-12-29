@@ -6,20 +6,15 @@
  * resolves paths/rows strictly inside that chat's sandbox + DB rows.
  */
 
-import { Database } from "bun:sqlite";
-import { existsSync, readdirSync, realpathSync, rmSync, statSync, unlinkSync } from "node:fs";
-import { extname, join, relative, resolve } from "node:path";
-import type { Config } from "../../../src/config/config.ts";
-import { ConnectionStore } from "../../../src/connections/store.ts";
+import { existsSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
+import { readdir, stat } from "node:fs/promises";
+import { extname, join, resolve } from "node:path";
 import type { CronStore } from "../../../src/cron/store.ts";
 import type { GhostPrefsStore } from "../../../src/ghost/prefs.ts";
-import { eraseIdeations } from "../../../src/ideation/portal.ts";
 import { ChatDb } from "../../../src/imessage/db.ts";
-import { loadPersona } from "../../../src/model/persona.ts";
-import { DEPENDENCY_DIRS, sandboxDir } from "../../../src/persona/sandbox.ts";
+import { DEPENDENCY_DIRS, OWNER_FILE, sandboxDir } from "../../../src/persona/sandbox.ts";
 import type { ContactBook } from "../../../src/sessions/contacts.ts";
 import type { SessionKey } from "../../../src/sessions/key.ts";
-import { chatIdFromKey, isGroupSession } from "../../../src/sessions/key.ts";
 import { chatGuidsForSession } from "../../../src/sessions/session-scope.ts";
 import type { StateStore } from "../../../src/sessions/store.ts";
 
@@ -65,50 +60,59 @@ export type PortalFile = {
   isArtifact: boolean;
 };
 
-export function listSessionFiles(sessionKey: SessionKey): PortalFile[] {
+/** Looked at before stopping, and handed to the page: a folder can hold 400,000 files. */
+const LOOK_AT = 20_000;
+const LISTED = 2_000;
+const MAX_DEPTH = 6;
+
+/**
+ * The newest files of a conversation's folder. Read without holding the
+ * process (the website is served from it too) and only so far: the folders
+ * nearest the top come first, so what a limit leaves out is deep in some
+ * job's working data.
+ */
+export async function listSessionFiles(sessionKey: SessionKey): Promise<PortalFile[]> {
   const root = sandboxDir(sessionKey);
   const out: PortalFile[] = [];
-  const walk = (dir: string, depth: number) => {
-    if (depth > 6) return;
-    let entries: string[];
-    try {
-      entries = readdirSync(dir);
-    } catch {
-      return;
-    }
-    for (const entry of entries) {
-      if (entry.startsWith(".")) continue;
-      const full = join(dir, entry);
-      let st: ReturnType<typeof statSync>;
-      try {
-        st = statSync(full);
-      } catch {
-        continue;
+  let looked = 0;
+  let folders = [""];
+  for (let depth = 0; depth <= MAX_DEPTH && folders.length > 0; depth++) {
+    const below: string[] = [];
+    for (const dir of folders) {
+      if (looked >= LOOK_AT) break;
+      const entries = await readdir(join(root, dir), { withFileTypes: true }).catch(() => []);
+      looked += entries.length;
+      const files: string[] = [];
+      for (const entry of entries) {
+        const { name } = entry;
+        if (name.startsWith(".")) continue;
+        const rel = dir ? `${dir}/${name}` : name;
+        if (!entry.isDirectory()) {
+          if (!SKIP_FILES.has(name)) files.push(rel);
+        } else if (!SKIP_DIRS.has(name) && (depth > 0 || !MEDIA_DIRS.has(name))) below.push(rel);
       }
-      if (st.isDirectory()) {
-        const rel = relative(root, full);
-        const top = rel.split("/")[0] ?? rel;
-        if (SKIP_DIRS.has(entry) || MEDIA_DIRS.has(top)) continue;
-        walk(full, depth + 1);
-      } else if (st.isFile()) {
-        if (SKIP_FILES.has(entry)) continue;
-        const rel = relative(root, full);
-        const ext = extname(entry).toLowerCase();
-        out.push({
-          relPath: rel,
-          name: entry,
-          dir: rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "",
-          ext,
-          sizeBytes: st.size,
-          mtimeMs: st.mtimeMs,
-          isArtifact: ARTIFACT_EXTS.has(ext),
-        });
-      }
+      const found = await Promise.all(files.slice(0, LOOK_AT).map((rel) => fileAt(root, rel)));
+      for (const file of found) if (file) out.push(file);
     }
+    folders = below;
+  }
+  return out.sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, LISTED);
+}
+
+async function fileAt(root: string, rel: string): Promise<PortalFile | null> {
+  const s = await stat(join(root, rel)).catch(() => null);
+  if (!s?.isFile()) return null;
+  const cut = rel.lastIndexOf("/");
+  const ext = extname(rel).toLowerCase();
+  return {
+    relPath: rel,
+    name: rel.slice(cut + 1),
+    dir: cut < 0 ? "" : rel.slice(0, cut),
+    ext,
+    sizeBytes: s.size,
+    mtimeMs: s.mtimeMs,
+    isArtifact: ARTIFACT_EXTS.has(ext),
   };
-  walk(root, 0);
-  out.sort((a, b) => b.mtimeMs - a.mtimeMs);
-  return out;
 }
 
 /**
@@ -285,7 +289,8 @@ export function wipeFiles(sessionKey: SessionKey): WipeResult {
     return { removed: 0, detail: [] };
   }
   for (const entry of entries) {
-    if (MEDIA_DIRS.has(entry)) continue;
+    // Whose folder it is stays with what is left in it.
+    if (MEDIA_DIRS.has(entry) || entry === OWNER_FILE) continue;
     const full = join(root, entry);
     try {
       const st = statSync(full);
@@ -300,130 +305,12 @@ export function wipeFiles(sessionKey: SessionKey): WipeResult {
   return { removed, detail };
 }
 
-/**
- * "Erase everything" — the full per-session wipe:
- *  - whole sandbox tree (files, artifacts, media, ghost workspace)
- *  - person file (DMs only — group files are operator-managed)
- *  - proactive fire history + prefs snooze (settings themselves survive)
- *  - this chat's rows in the semantic search index (messages + artifacts)
- *  - user-visible scheduled jobs (canceled)
- *  - pages built for them, with the interest threads behind them
- *  - conversation thread reset (next message starts a fresh Claude session)
- */
-export function eraseAll(args: {
-  sessionKey: SessionKey;
-  config: Config;
-  prefs: GhostPrefsStore;
-  crons: CronStore;
-  state: StateStore;
-  chatDb: ChatDb;
-  contacts: ContactBook;
-}): WipeResult {
-  const { sessionKey } = args;
-  const detail: string[] = [];
-
-  // 1. Sandbox tree.
-  const root = sandboxDir(sessionKey);
-  if (existsSync(root)) {
-    const n = countFiles(root);
-    try {
-      rmSync(root, { recursive: true, force: true });
-      detail.push(`workspace: ${n} file${n === 1 ? "" : "s"}`);
-    } catch {
-      detail.push("workspace: failed");
-    }
-  }
-
-  // 2. Person file (DM only).
-  if (!isGroupSession(sessionKey)) {
-    try {
-      const person = loadPersona(null, chatIdFromKey(sessionKey)).person;
-      if (person?.path && existsSync(person.path)) {
-        unlinkSync(person.path);
-        detail.push("personal notes file");
-      }
-    } catch {
-      detail.push("personal notes: failed");
-    }
-  }
-
-  // 3. Proactive history.
-  const fires = args.prefs.deleteFires(sessionKey);
-  if (fires > 0) detail.push(`${fires} proactive-message records`);
-  args.prefs.setSnooze(sessionKey, null);
-
-  // 4. Search index rows for this chat (+ any artifact rows under the sandbox).
-  try {
-    const vecPath = join(args.config.paths.data_dir, "db", "vector.db");
-    if (existsSync(vecPath)) {
-      const db = new Database(vecPath);
-      try {
-        let guids: string[] = [];
-        try {
-          guids = chatGuidsForSession(sessionKey, args.chatDb, args.contacts);
-        } catch {}
-        let n = 0;
-        if (guids.length > 0) {
-          const ph = guids.map(() => "?").join(",");
-          n += Number(
-            db.query(`DELETE FROM rows WHERE chat_guid IN (${ph})`).run(...guids).changes,
-          );
-        }
-        n += Number(db.query("DELETE FROM rows WHERE ref LIKE ?").run(`artifact:${root}%`).changes);
-        if (n > 0) detail.push(`${n} search-index entries`);
-      } finally {
-        db.close();
-      }
-    }
-  } catch {
-    detail.push("search index: failed");
-  }
-
-  // 5. Cancel user-visible schedules.
-  let canceled = 0;
-  for (const job of args.crons.listForPortal(sessionKey)) {
-    if (job.status === "paused") args.crons.resume(job.id); // cancel() only touches active rows
-    if (args.crons.cancel(job.id)) canceled++;
-  }
-  if (canceled > 0) detail.push(`${canceled} scheduled task${canceled === 1 ? "" : "s"}`);
-
-  // 6. Pages Edmund built for them, and the interests he noted to build them.
-  try {
-    const n = eraseIdeations(args.config.paths.data_dir, sessionKey);
-    if (n > 0) detail.push(`${n} page${n === 1 ? "" : "s"} made for you`);
-  } catch {
-    detail.push("pages made for you: failed");
-  }
-
-  // 7. Accounts they connected, with the logins saved for them. Only where a
-  //    connection was ever made: opening the store creates its database.
-  try {
-    if (existsSync(join(args.config.paths.data_dir, "db", "connections.db"))) {
-      const store = new ConnectionStore(args.config.paths.data_dir);
-      try {
-        const n = store.deleteForSession(sessionKey);
-        if (n > 0) detail.push(`${n} connected account${n === 1 ? "" : "s"}`);
-      } finally {
-        store.close();
-      }
-    }
-  } catch {
-    detail.push("connected accounts: failed");
-  }
-
-  // 8. Fresh conversation thread.
-  args.state.setClaudeSessionId(sessionKey, null);
-  detail.push("conversation memory reset");
-
-  return { removed: detail.length, detail };
-}
-
 /** Reset just the running conversation thread — Edmund cold-starts next turn. */
 export function resetConversation(state: StateStore, sessionKey: SessionKey): void {
-  state.setClaudeSessionId(sessionKey, null);
+  state.forgetThreads(sessionKey);
 }
 
-function countFiles(dir: string): number {
+export function countFiles(dir: string): number {
   let n = 0;
   let entries: string[] = [];
   try {

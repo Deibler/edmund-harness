@@ -1,5 +1,6 @@
 import type { ImcoreBridge } from "imcore-bridge";
 
+import { BlockedRecipientError, isBlocked } from "../../sessions/blocked.ts";
 import { healMessagingRegistry } from "./host.ts";
 import type { BridgeOp, OpArgs, OpResult } from "./protocol.ts";
 
@@ -51,11 +52,28 @@ export function isBridgeOp(name: unknown): name is BridgeOp {
   return typeof name === "string" && Object.hasOwn(handlers, name);
 }
 
-/** Runs an operation against a bridge this process owns. */
+/** Operations that name a chat and do nothing anybody in it could see. */
+const UNSEEN: ReadonlySet<BridgeOp> = new Set(["resolveChat", "deleteChat"]);
+
+/** Who would see an operation: the person whose chat it is in, and whoever it brings into one. */
+function reachedBy(op: BridgeOp, args: unknown): string[] {
+  if (UNSEEN.has(op)) return [];
+  const named = (args ?? {}) as { chat?: string; handles?: string[]; members?: string[] };
+  // Taking somebody out of a group is no way of reaching them.
+  const joining = op === "groupRemoveMembers" ? [] : (named.members ?? []);
+  return [...(named.chat ? [named.chat] : []), ...(named.handles ?? []), ...joining];
+}
+
+/**
+ * Runs an operation against a bridge this process owns. Both ways to Messages
+ * end here, the daemon's own and the control socket's, so this is where
+ * nothing reaches somebody who is blocked: no text, typing bubble or tapback.
+ */
 export function runOp<K extends BridgeOp>(
   bridge: ImcoreBridge,
   op: K,
   args: OpArgs<K>,
 ): Promise<OpResult<K>> {
+  if (reachedBy(op, args).some(isBlocked)) return Promise.reject(new BlockedRecipientError());
   return handlers[op](bridge, args);
 }

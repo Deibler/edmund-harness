@@ -36,6 +36,8 @@ export type Agent = {
   exitCode: number | null;
   teamId: string | null;
   role: string | null;
+  /** What it is for in a few words, for the person: shown on the website. */
+  title: string | null;
   deliveredAt: number | null;
   /** Last time the runner saw its CLI produce output. */
   heartbeatAt: number | null;
@@ -51,6 +53,10 @@ export type Agent = {
    *  shutdown, a stop. The next daemon resumes it. */
   interruptedAt: number | null;
   engine: AgentEngine;
+  /** Set while it waits for a place to run (agents/capacity.ts). Its status is
+   *  `pending` meanwhile, so everything that asks whether work is still coming
+   *  is right about it. */
+  queuedAt: number | null;
 };
 
 /** When the daemon's reaper stops an agent. */
@@ -68,6 +74,7 @@ export type AgentInput = {
   task: string;
   teamId?: string;
   role?: string;
+  title?: string;
   /** Default MODEL_ENGINE. */
   engine?: AgentEngine;
   /** Standing instructions beyond the task, kept in the agent's folder as
@@ -78,4 +85,6 @@ export type AgentInput = {
    *  than start a new one: an earlier agent being given its next direction.
    *  Recorded as the row's cli_session_id. */
   continueSession?: string;
+  /** On record, but not started: too many are running. */
+  waiting?: boolean;
 };

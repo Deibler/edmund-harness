@@ -91,7 +91,7 @@ export type ResourceGovernorDeps = {
   /** Evict the least recently used idle worker; its session key, or null
    *  when none qualifies. Never a busy one. */
   evictIdleWorker: () => Promise<string | null>;
-  trimEmbeddings: () => number;
+  trimEmbeddings: () => void;
   collectMemory: () => {
     rss: number;
     heapUsed: number;
@@ -282,20 +282,14 @@ export class ResourceGovernor {
         // each of them paid a cold spawn: 67 of 156 cold spawns in the
         // operator's DM from 10-20. Busy workers are never chosen, so one
         // active turn no longer blocks relief for the rest of the pool.
-        let embeddings = 0;
         if (now - this.lastReliefMs >= cooldown) {
-          embeddings = this.deps.trimEmbeddings();
+          this.deps.trimEmbeddings();
           this.deps.gc();
           this.lastReliefMs = now;
         }
         const evicted = await this.deps.evictIdleWorker();
-        if (embeddings > 0 || evicted) {
-          action = [
-            embeddings > 0 ? `trimmed ${embeddings} embedding worker(s)` : null,
-            evicted ? `evicted idle worker ${evicted} (least recently used)` : null,
-          ]
-            .filter(Boolean)
-            .join("; ");
+        if (evicted) {
+          action = `evicted idle worker ${evicted} (least recently used)`;
           this.deps.log("warn", `[resources] soft memory limit: ${action}`);
           // Give successful cleanup a full sustained window to show up in ps
           // before deciding that the daemon itself needs a graceful restart.

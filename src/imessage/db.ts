@@ -1,4 +1,5 @@
 import { Database } from "bun:sqlite";
+import type { SideTranscript } from "./side-transcript.ts";
 
 /**
  * Single read-only connection to Messages.app's chat.db. Every module that
@@ -8,6 +9,9 @@ import { Database } from "bun:sqlite";
  */
 export class ChatDb {
   readonly db: Database;
+  /** What was said in these conversations outside Messages; null when there
+   *  is no such place. `history.ts` and `search.ts` merge it in. */
+  side: SideTranscript | null = null;
   // Memoize prepared statements by SQL string. bun:sqlite has an LRU under
   // the hood, but ChatDb.query() goes through a wrapper layer per call and
   // the parse-and-prepare overhead is real on hot loops (history, reactions,

@@ -1,0 +1,405 @@
+/*
+ * Liquid glass (components/Liquid.tsx) and the page people sign in on, which
+ * is built from it. Its colours are the theme's `--glass-*` and `--silk-*`.
+ */
+@layer components {
+  /* The cloth, over a still picture of it for browsers that cannot draw it */
+  .silk {
+    position: absolute;
+    inset: 0 0 auto;
+    height: 100lvh;
+    z-index: -1;
+    background: radial-gradient(
+      120% 90% at 20% 10%,
+      var(--silk-warm),
+      var(--silk-base) 45%,
+      var(--silk-deep)
+    );
+  }
+  .sign-in .wordmark {
+    --amber: var(--silk-star);
+  }
+  .silk canvas {
+    width: 100%;
+    height: 100%;
+    opacity: 0;
+  }
+  .silk canvas[data-on] {
+    opacity: 1;
+    transition: opacity 900ms var(--ease);
+  }
+
+  .liquid {
+    position: relative;
+    isolation: isolate;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.625rem;
+  }
+  .liquid-room {
+    position: absolute;
+    z-index: -1;
+    pointer-events: none;
+  }
+  .liquid-room canvas {
+    width: 100%;
+    height: 100%;
+  }
+  .liquid > [data-drop] {
+    border-radius: 999px;
+  }
+  /* Without the glass: the same shapes, frosted */
+  .liquid:not([data-on]) > [data-drop] {
+    background: color-mix(in srgb, var(--glass-tint) 80%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--foreground) 16%, transparent);
+    backdrop-filter: blur(18px);
+  }
+  .liquid:not([data-on]) > .glass-button[data-ready] {
+    background: var(--glass-metal);
+  }
+
+  .glass-button {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    gap: 0.75rem;
+    min-width: 3.5rem;
+    height: 3.5rem;
+    color: color-mix(in srgb, var(--foreground) 55%, transparent);
+    font-size: 1.0625rem;
+    font-weight: 600;
+    letter-spacing: -0.005em;
+    cursor: pointer;
+    outline: 2px solid transparent;
+    outline-offset: 5px;
+    transition:
+      color var(--calm),
+      transform 420ms var(--ease),
+      outline-color var(--quick);
+  }
+  .glass-button:not([aria-label]) {
+    padding-inline: 1.75rem 1.5rem;
+  }
+  .glass-button[data-ready] {
+    color: var(--primary-foreground);
+  }
+  @media (hover: hover) {
+    .glass-button:hover {
+      transform: scale(1.06);
+    }
+  }
+  .glass-button:active {
+    transform: scale(0.94);
+  }
+  .glass-button:focus-visible {
+    outline-color: color-mix(in srgb, var(--foreground) 60%, transparent);
+  }
+  .glass-button svg {
+    width: 1.375rem;
+    height: 1.375rem;
+    stroke-width: 1.9;
+    transition: transform var(--calm) var(--ease);
+  }
+  @media (hover: hover) {
+    .glass-button:hover svg {
+      transform: translateX(2px);
+    }
+  }
+  .glass-button .spinner {
+    width: 1.25rem;
+    height: 1.25rem;
+    border-color: color-mix(in srgb, currentColor 30%, transparent);
+    border-top-color: currentColor;
+  }
+
+  /* Writing a message: a field that grows, and a drop to send it with */
+  .composer {
+    align-items: flex-end;
+    --glass-veil: 0.76;
+  }
+  .composer-field {
+    flex: 1;
+    min-width: 0;
+    padding: 0.4375rem 1.25rem 0.4375rem 0.4375rem;
+  }
+  .liquid.composer > .composer-field {
+    border-radius: 1.75rem;
+  }
+  .composer-field textarea {
+    display: block;
+    flex: 1;
+    min-width: 0;
+    min-height: 2.625rem;
+    max-height: 38dvh;
+    resize: none;
+    field-sizing: content;
+    background: none;
+    padding: 0.5625rem 0 0.5625rem 0.5rem;
+    line-height: 1.5rem;
+    outline: none;
+  }
+  .composer-field textarea::placeholder {
+    color: color-mix(in srgb, var(--foreground) 62%, transparent);
+  }
+  .composer-add {
+    display: grid;
+    flex: none;
+    width: 2.625rem;
+    height: 2.625rem;
+    place-items: center;
+    border-radius: 50%;
+    outline: none;
+    transition: background-color var(--quick);
+  }
+  @media (hover: hover) {
+    .composer-add:hover {
+      background: color-mix(in srgb, var(--foreground) 8%, transparent);
+    }
+  }
+  .composer-add:focus-visible {
+    box-shadow: 0 0 0 2px var(--ring);
+  }
+  .composer-add svg {
+    width: 1.25rem;
+    height: 1.25rem;
+  }
+  @media (hover: hover) {
+    .composer .glass-button:hover svg {
+      transform: translateY(-2px);
+    }
+  }
+  /* What the message goes on with, over the words */
+  .about-chip {
+    display: flex;
+    width: fit-content;
+    max-width: 100%;
+    align-items: center;
+    gap: 0.4375rem;
+    margin: 0.25rem 0 0.125rem 0.375rem;
+    border-radius: 999px;
+    padding: 0.25rem 0.25rem 0.25rem 0.8125rem;
+    background: var(--accent);
+    color: var(--accent-foreground);
+    font-size: 0.8125rem;
+  }
+  .about-chip button {
+    display: grid;
+    flex: none;
+    width: 1.375rem;
+    height: 1.375rem;
+    place-items: center;
+    border-radius: 50%;
+  }
+  @media (hover: hover) {
+    .about-chip button:hover {
+      background: color-mix(in srgb, currentColor 14%, transparent);
+    }
+  }
+  .about-chip svg {
+    width: 0.8125rem;
+    height: 0.8125rem;
+  }
+  @media (pointer: coarse) {
+    .about-chip button {
+      width: 2rem;
+      height: 2rem;
+    }
+  }
+
+  .sign-in {
+    position: absolute;
+    inset: 0 0 auto;
+    height: 100dvh;
+    overflow: hidden auto;
+  }
+  .sign-in form {
+    display: flex;
+    min-height: 100%;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 6.5rem 1.25rem 4rem;
+    text-align: center;
+  }
+  .sign-in h1 {
+    max-width: 11ch;
+    font-size: clamp(3.25rem, 1.6rem + 6.4vw, 5.75rem);
+    font-weight: 330;
+    line-height: 1.02;
+    letter-spacing: -0.035em;
+    text-wrap: balance;
+  }
+  .sign-in-line {
+    padding-block: 1.5rem 2.25rem;
+    color: color-mix(in srgb, var(--foreground) 86%, transparent);
+    font-size: 1.1875rem;
+    line-height: 1.4;
+    letter-spacing: -0.008em;
+    text-wrap: balance;
+  }
+  .sign-in-glass {
+    width: 100%;
+    max-width: 29rem;
+  }
+  .sign-in-note {
+    min-height: 4.5rem;
+    max-width: 24rem;
+    padding-top: 1.5rem;
+    font-size: 0.9375rem;
+    line-height: 1.5;
+    text-wrap: balance;
+  }
+  .sign-in-note span {
+    display: block;
+    color: color-mix(in srgb, var(--foreground) 74%, transparent);
+  }
+  .sign-in-note [data-error] {
+    color: var(--foreground);
+    font-weight: 500;
+  }
+
+  /* The code: one field, drawn as nine places (chat/signin/CodeField.tsx) */
+  .code-field {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+    height: 4.5rem;
+  }
+  .code-field[data-invalid] {
+    animation: refuse 460ms var(--ease);
+  }
+  @keyframes refuse {
+    20% {
+      transform: translateX(-9px);
+    }
+    45% {
+      transform: translateX(7px);
+    }
+    70% {
+      transform: translateX(-3px);
+    }
+  }
+  .code-field input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    border-radius: inherit;
+    background: none;
+    outline: none;
+    /* The places show what is typed; the field itself is only there to be typed in. */
+    color: transparent;
+    caret-color: transparent;
+    font-size: 16px;
+    text-align: center;
+  }
+  .code-field input::selection {
+    background: transparent;
+  }
+  .code-places {
+    position: relative;
+    display: flex;
+    height: 100%;
+    align-items: center;
+    padding-inline: 1.5rem;
+    cursor: text;
+  }
+  /* What is pressed and held to paste is the field */
+  .code-field input:focus + .code-places {
+    pointer-events: none;
+  }
+  .code-places span {
+    display: grid;
+    flex: 1;
+    place-items: center;
+    height: 2.25rem;
+  }
+  .code-places b {
+    font-size: 1.5625rem;
+    font-weight: 500;
+    line-height: 1;
+    animation: land 380ms var(--ease);
+  }
+  @keyframes land {
+    from {
+      opacity: 0;
+      transform: translateY(0.5rem) scale(0.7);
+    }
+  }
+  .code-places i {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: color-mix(in srgb, var(--foreground) 30%, transparent);
+  }
+  .code-field:focus-within [data-next] i {
+    width: 2px;
+    height: 1.625rem;
+    border-radius: 1px;
+    background: var(--primary);
+    animation: blink 1.1s steps(1) infinite;
+  }
+  @keyframes blink {
+    50% {
+      opacity: 0;
+    }
+  }
+
+  /* On a phone it stands in the middle, and glides up as the code is typed. The
+     field itself is up there from the start (CodeField.tsx): a phone slides the
+     whole page to a field its keyboard would cover, and this one never is. */
+  @media (max-width: 47.99rem), (max-height: 30rem) {
+    .sign-in form {
+      --top: clamp(5rem, 100dvh - 33rem, 6.5rem);
+      --middle: max(0rem, (100svh - 16.5rem) / 2 - var(--top));
+      min-height: 0;
+      padding: var(--top) 1rem 0;
+      translate: 0 var(--middle);
+    }
+    @media (pointer: coarse) {
+      .code-field input {
+        translate: 0 calc(-1 * var(--middle));
+      }
+      .sign-in form,
+      .code-field input {
+        transition: translate 460ms var(--ease);
+      }
+      .sign-in form:has(input:focus),
+      .code-field input:focus {
+        translate: 0 0;
+      }
+    }
+    .sign-in h1 {
+      max-width: none;
+      font-size: clamp(2rem, min(11.4vw, 7dvh), 3rem);
+    }
+    .sign-in-line {
+      padding-block: 0.75rem 1.25rem;
+      font-size: 1.0625rem;
+    }
+    .sign-in-note {
+      padding-top: 1rem;
+    }
+  }
+  @media (max-width: 26rem) {
+    .liquid {
+      gap: 0.5rem;
+    }
+    .code-field {
+      height: 4.125rem;
+    }
+    .code-places {
+      padding-inline: 1.125rem;
+    }
+    .code-places b {
+      font-size: 1.375rem;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .code-field[data-invalid],
+    .code-places b {
+      animation: none;
+    }
+  }
+}

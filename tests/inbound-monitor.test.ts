@@ -56,6 +56,24 @@ describe("which known probes a request matches", () => {
     expect(threatSignals("GET", "/", "masscan/1.3")).toEqual(["scanner"]);
   });
 
+  test("a query is recognised however its spaces are written", () => {
+    for (const space of [" ", "+", "%20", "%09"]) {
+      const query = ["select", "name", "from", "users"].join(space);
+      expect(threatSignals("GET", `/search?q=${query}`, CHROME)).toEqual(["injection"]);
+    }
+    // The digits of "%20" are not a space on their own.
+    expect(threatSignals("GET", "/files/select2.min.js?v=20from", CHROME)).toEqual([]);
+  });
+
+  test("a long address made to be slow to read is not", () => {
+    const started = performance.now();
+    for (const word of ["select%20", "select+", "union%20all%20", "/.well-known/"]) {
+      for (let i = 0; i < 10; i++) threatSignals("GET", `/?q=${word.repeat(1_700)}`, CHROME);
+    }
+    // 1.3 s before 2026-12-23, on the thread that answers everybody.
+    expect(performance.now() - started).toBeLessThan(100);
+  });
+
   test("ordinary requests match nothing", () => {
     for (const address of [
       "/",
@@ -111,7 +129,7 @@ describe("a client's last ten minutes", () => {
 
   test("a request is recorded with where it was sent, from where, and by what", async () => {
     const server = name();
-    const handler = withAccessLog(server, () => new Response("ok"));
+    const handler = withAccessLog({ name: server, closed: () => false }, () => new Response("ok"));
     await handler(from("198.51.100.7", "/kitchen/recipes?week=2"), loopback);
     const [record] = readChannel(dir, "net-in", 0).filter((r) => r.fields!.server === server);
     expect(record!.fields).toMatchObject({
@@ -130,7 +148,7 @@ describe("a client's last ten minutes", () => {
 
   test("a visitor browsing, with a few missing pages, raises nothing", async () => {
     const server = name();
-    const handler = withAccessLog(server, (r: Request) =>
+    const handler = withAccessLog({ name: server, closed: () => false }, (r: Request) =>
       new URL(r.url).pathname.startsWith("/missing")
         ? new Response("no", { status: 404 })
         : new Response("ok"),
@@ -145,7 +163,10 @@ describe("a client's last ten minutes", () => {
 
   test("a scanner is one line, however much it asks for", async () => {
     const server = name();
-    const handler = withAccessLog(server, () => new Response("no", { status: 404 }));
+    const handler = withAccessLog(
+      { name: server, closed: () => false },
+      () => new Response("no", { status: 404 }),
+    );
     const asks = [
       "/.env",
       "/.git/config",
@@ -172,7 +193,10 @@ describe("a client's last ten minutes", () => {
 
   test("many addresses that are not there, with no known probe among them, is a scan too", async () => {
     const server = name();
-    const handler = withAccessLog(server, () => new Response("no", { status: 404 }));
+    const handler = withAccessLog(
+      { name: server, closed: () => false },
+      () => new Response("no", { status: 404 }),
+    );
     for (let i = 0; i < 25; i++)
       await handler(from("203.0.113.51", `/guess-${i}/index.html`), loopback);
     expect(events(server, "scan")).toHaveLength(1);
@@ -181,7 +205,7 @@ describe("a client's last ten minutes", () => {
 
   test("refusal after refusal is a brute force; hundreds a minute is a flood", async () => {
     const server = name();
-    const handler = withAccessLog(server, (r: Request) =>
+    const handler = withAccessLog({ name: server, closed: () => false }, (r: Request) =>
       new URL(r.url).pathname === "/login"
         ? new Response("no", { status: 401 })
         : new Response("ok"),
@@ -197,7 +221,10 @@ describe("a client's last ten minutes", () => {
 
   test("ten minutes on, a client that is still at it is reported again", async () => {
     const server = name();
-    const handler = withAccessLog(server, () => new Response("no", { status: 404 }));
+    const handler = withAccessLog(
+      { name: server, closed: () => false },
+      () => new Response("no", { status: 404 }),
+    );
     for (let i = 0; i < 6; i++) await handler(from("203.0.113.54", "/.env"), loopback);
     now += 11 * 60_000;
     for (let i = 0; i < 6; i++) await handler(from("203.0.113.54", "/.env"), loopback);

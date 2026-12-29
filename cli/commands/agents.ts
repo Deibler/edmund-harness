@@ -1,18 +1,20 @@
 /**
- * `edmund agents list [--status <status>] [--session <key>]`
+ * `edmund agents list [--status <state>] [--session <key>]`: everything running
+ * in the background, sub-agents and tool jobs.
  * `edmund agents cancel <id>`
  */
 
 import { cancelAgent } from "../../src/agents/spawn.ts";
 import { AgentStore } from "../../src/agents/store.ts";
-import type { AgentStatus } from "../../src/agents/types.ts";
+import { BgJobStore } from "../../src/background/store.ts";
+import { type WorkState, listWork, workTotals } from "../../src/background/work.ts";
 import { loadConfig } from "../../src/config/config.ts";
 import type { Parsed } from "../args.ts";
 import { getString } from "../args.ts";
 import { color, fail, info, ok, print, section, table } from "../ui.ts";
 
-const STATUS_COLOR: Record<AgentStatus, (s: string) => string> = {
-  pending: color.dim,
+const STATE_COLOR: Record<WorkState, (s: string) => string> = {
+  waiting: color.dim,
   running: color.cyan,
   done: color.green,
   failed: color.red,
@@ -33,27 +35,29 @@ export async function agentsCommand(p: Parsed): Promise<void> {
   const store = new AgentStore(cfg.paths.data_dir);
 
   if (sub === "list" || sub === "ls") {
-    const status = getString(p, "status") as AgentStatus | undefined;
+    const state = getString(p, "status") as WorkState | undefined;
     const sessionKey = getString(p, "session");
-    const rows = store.list({ status, parentSessionKey: sessionKey });
-    section(`agents${status ? ` · ${status}` : ""}${sessionKey ? ` · ${sessionKey}` : ""}`);
-    if (rows.length === 0) {
+    const stores = { agents: store, jobs: new BgJobStore(cfg.paths.data_dir) };
+    const items = listWork(stores, { state, within: sessionKey, limit: 50 });
+    section(`background work${state ? ` · ${state}` : ""}${sessionKey ? ` · ${sessionKey}` : ""}`);
+    if (items.length === 0) {
       info("none.");
       return;
     }
-    const data = rows
-      .slice(0, 50)
-      .map((a) => [
-        color.dim(a.id.slice(0, 22)),
-        STATUS_COLOR[a.status](a.status),
-        a.role ? color.dim(a.role) : "",
-        `${rel(a.spawnedAt)} ago`,
-        a.finishedAt ? `${rel(a.finishedAt)} ago` : color.dim("—"),
-        truncate(a.task.replace(/\s+/g, " "), 60),
-      ]);
-    table(["id", "status", "role", "spawned", "finished", "task"], data);
+    const data = items.map((w) => [
+      color.dim(w.id.slice(0, 22)),
+      STATE_COLOR[w.state](w.state),
+      color.dim(w.kind === "tool" ? "tool job" : (w.role ?? "agent")),
+      `${rel(w.startedAt)} ago`,
+      w.finishedAt ? `${rel(w.finishedAt)} ago` : color.dim("—"),
+      truncate(w.what, 60),
+    ]);
+    table(["id", "state", "kind", "started", "finished", "what"], data);
     print("");
-    info(`${rows.length} agent(s)${rows.length > 50 ? " (showing 50)" : ""}`);
+    const now = workTotals(listWork(stores, { active: true, limit: 500 }));
+    info(
+      `${now.running} running, ${now.waiting} waiting (at most ${cfg.claude.agent_max_running} agents run at once)`,
+    );
     return;
   }
 

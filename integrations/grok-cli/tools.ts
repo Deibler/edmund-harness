@@ -24,10 +24,12 @@ import { engineRefusal } from "../../src/agents/handoff.ts";
 import { postToAgent } from "../../src/agents/inbox.ts";
 import { agentBriefPath, spawnAgent } from "../../src/agents/spawn.ts";
 import { AgentStore } from "../../src/agents/store.ts";
+import { TaskTitle } from "../../src/agents/title.ts";
 import type { Agent } from "../../src/agents/types.ts";
 import type { ToolContext } from "../../src/mcp/context.ts";
 import { loadSkill } from "../../src/mcp/tools/skills.ts";
 import type { ToolDef, ToolResult } from "../../src/mcp/tools/types.ts";
+import { isWithin, threadOf } from "../../src/sessions/key.ts";
 import { grokCliConfig } from "./config.ts";
 import { askRules, runAsk } from "./src/ask.ts";
 import { grokBrief, grokEnv, grokExecutable } from "./src/cli.ts";
@@ -53,6 +55,7 @@ const AgentInput = z
       .describe(
         "The whole job, as you would brief a capable colleague who has not seen this conversation: what to make or find, for whom, the constraints, what done looks like. Grok cannot see the chat.",
       ),
+    title: TaskTitle,
     skills: z
       .array(z.string().min(1))
       .max(MAX_SKILLS)
@@ -143,7 +146,7 @@ export function grokCliTools(ctx: ToolContext): ToolDef[] {
   /** A Grok agent of this conversation, or why not. */
   const ownAgent = (id: string): { ok: true; agent: Agent } | { ok: false; why: string } => {
     const agent = agents().get(id);
-    if (!agent || agent.parentSessionKey !== ctx.sessionKey) {
+    if (!agent || !isWithin(agent.parentSessionKey, threadOf(ctx))) {
       return { ok: false, why: `no agent ${id} in this conversation` };
     }
     if (agent.engine !== ENGINE) {
@@ -185,8 +188,9 @@ export function grokCliTools(ctx: ToolContext): ToolDef[] {
         if (!refs.ok) return text(`reference_images: ${refs.why}`, true);
 
         const agent = spawnAgent(agents(), ctx.dataDir, ctx.sandboxPath, {
-          parentSessionKey: ctx.sessionKey,
+          parentSessionKey: threadOf(ctx),
           task: args.task,
+          title: args.title,
           role: "grok",
           engine: ENGINE,
           brief: grokBrief({ workspace: ctx.sandboxPath, skills, referenceImages: refs.files }),
@@ -259,8 +263,9 @@ export function grokCliTools(ctx: ToolContext): ToolDef[] {
           brief = grokBrief({ workspace: ctx.sandboxPath, skills: [], referenceImages: [] });
         }
         const next = spawnAgent(agents(), ctx.dataDir, ctx.sandboxPath, {
-          parentSessionKey: ctx.sessionKey,
+          parentSessionKey: threadOf(ctx),
           task: `${args.message}\n\n(This carries on your earlier work in this conversation, agent ${agent.id}. Your final message is again your report to Edmund.)`,
+          title: agent.title ?? undefined,
           role: "grok",
           engine: ENGINE,
           brief,

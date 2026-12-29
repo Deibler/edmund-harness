@@ -10,12 +10,14 @@ import {
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { cliCompactWindow } from "../claude/auto-compact.ts";
 import type { Config } from "../config/config.ts";
 import { allowsPrivateHosts, appNameOf, mayConnect } from "../connections/policy.ts";
 import { SERVER_PREFIX } from "../connections/remote.ts";
 import { sessionServers, sharedStore } from "../connections/servers.ts";
 import * as intSettings from "../integrations/settings.ts";
 import { type SessionTier, hostAccess, tierForSessionKey } from "../security/policy.ts";
+import { conversationKey, taskOf } from "../sessions/key.ts";
 import { log } from "../util/log.ts";
 import { directClaudeEnv } from "./direct-env.ts";
 
@@ -162,8 +164,10 @@ export function pickMcpConfig(
 export function sessionMcpConfig(
   config: Config,
   paths: McpConfigPaths,
-  opts: { tier: SessionTier; browser: boolean; sessionKey: string },
+  given: { tier: SessionTier; browser: boolean; sessionKey: string },
 ): { path: string; connections: string } {
+  // A login is the person's, in every thread of theirs.
+  const opts = { ...given, sessionKey: conversationKey(given.sessionKey) };
   const base = pickMcpConfig(paths, opts);
   if (!mayConnect(config, opts.tier, opts.sessionKey)) return { path: base, connections: "" };
   try {
@@ -368,9 +372,12 @@ export function toolEnv(
     // auto-compact stopped firing until sessions were already past 400k.
     // Pinning them in absolute terms keeps the 1M window available for the
     // rare turn that needs it while restoring the deferral this file's
-    // header assumes and capping the routine turn's re-read.
+    // header assumes and capping the routine turn's re-read. The second is
+    // worked out from the harness's own threshold, which has to come first.
     ENABLE_TOOL_SEARCH: "auto:1",
-    CLAUDE_CODE_AUTO_COMPACT_WINDOW: "250000",
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(
+      cliCompactWindow(config.claude.auto_compact?.threshold_tokens),
+    ),
     // After each compaction the CLI drops the transcript's history from before
     // it (the file only, never the conversation: a resume restores the same
     // context). The operator's DM transcript had reached 1.3 GB, of which 4 MB
@@ -380,7 +387,9 @@ export function toolEnv(
     // launch environment only, so it lives here, not in --settings.
     CLAUDE_CODE_TRANSCRIPT_LOCAL_GC: "1",
     EDMUND_CONFIG_PATH: resolve("./config.toml"),
-    EDMUND_SESSION_KEY: sessionKey,
+    EDMUND_SESSION_KEY: conversationKey(sessionKey),
+    // Always set, so that nothing inherits a task from the process around it.
+    EDMUND_TASK: taskOf(sessionKey) ?? "",
     // Always set, so a tool process never has to guess. Guests keep their
     // tier names; everyone else is "operator" or "contact" per [security].
     EDMUND_SESSION_TIER: tier,
@@ -388,6 +397,8 @@ export function toolEnv(
     // Detached agents (spawned from the MCP server, which inherits this
     // env) read their model from here — see scripts/agent-runner.ts.
     EDMUND_AGENT_MODEL: config.claude.agent_model,
+    // How many run at once (agents/capacity.ts).
+    EDMUND_AGENT_MAX_RUNNING: String(config.claude.agent_max_running),
     // Sub-agents load the same Claude Code plugins as the worker that
     // spawned them (scripts/agent-runner.ts applies the host-access gate).
     EDMUND_PLUGIN_DIRS: JSON.stringify(config.claude.plugin_dirs ?? []),

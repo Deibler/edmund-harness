@@ -503,6 +503,27 @@ def harness_blocked(handler):
     return False
 
 
+def owner_blocked(root):
+    """True while the person whose folder this share serves is blocked.
+
+    The harness keeps the list of folders (src/boot/blocked-watch.ts). The
+    share goes on running and answers again when they are unblocked. Never
+    raises: without a list nobody is blocked.
+    """
+    if os.environ.get("INSTANT_SHARE_OWNER_CHECKED"):
+        return False
+    try:
+        data = os.environ.get("EDMUND_DATA_DIR") or os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "data"
+        )
+        with open(os.path.join(data, "run", "blocked-sandboxes.json")) as f:
+            closed = json.load(f)
+        served = Path(root).resolve()
+        return any(served.is_relative_to(folder) for folder in closed)
+    except Exception:
+        return False
+
+
 class SecureArtifactHandler(http.server.BaseHTTPRequestHandler):
     AUTH_TOKEN = None
     ARTIFACT_ROOT = None
@@ -807,6 +828,11 @@ class SecureArtifactHandler(http.server.BaseHTTPRequestHandler):
             self.send_html(403, "Forbidden")
             return
 
+        if owner_blocked(self.ARTIFACT_ROOT):
+            self.log_request_entry(parsed.path, 404)
+            self.send_html(404, "Not Found")
+            return
+
         if not self.validate_token(query):
             self.log_request_entry(parsed.path, 403)
             self.send_html(403, "<html><body><h1>403 Forbidden</h1><p>Invalid or missing access token</p></body></html>")
@@ -890,6 +916,11 @@ class SecureArtifactHandler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
         query = urllib.parse.parse_qs(parsed.query)
+
+        if owner_blocked(self.ARTIFACT_ROOT):
+            self.log_request_entry(parsed.path, 404)
+            self.send_html(404, "Not Found")
+            return
 
         if harness_blocked(self) or not self.validate_token(query):
             # Recorded: a key guessed by POST was refused here and left no trace.

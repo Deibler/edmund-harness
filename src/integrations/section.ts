@@ -10,8 +10,8 @@
  *
  * ```ts
  * export const Schema = z.object({ enabled: z.boolean().default(false) }).default({});
- * export type FishingConfig = z.infer<typeof Schema>;
- * export const fishingConfig = defineSection("fishing", Schema);
+ * export type PrinterConfig = z.infer<typeof Schema>;
+ * export const printerConfig = defineSection("printer", Schema);
  * ```
  */
 

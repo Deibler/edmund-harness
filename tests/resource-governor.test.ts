@@ -36,7 +36,6 @@ function harness(args?: {
   isBusy?: () => boolean;
   rssMiB?: number;
   footprintMiB?: number;
-  trim?: number;
   /** Sessions the pool would evict, least recently used first. */
   idle?: string[];
 }) {
@@ -67,7 +66,6 @@ function harness(args?: {
     },
     trimEmbeddings: () => {
       trims++;
-      return args?.trim ?? 0;
     },
     collectMemory: () => ({ rss, heapUsed: MIB, external: MIB, footprint }),
     gc: () => {},
@@ -103,7 +101,7 @@ function harness(args?: {
 
 describe("resource governor actions", () => {
   test("soft pressure trims embeddings and evicts one idle worker, not all of them", async () => {
-    const h = harness({ trim: 1, idle: ["dm:a", "dm:b"] });
+    const h = harness({ idle: ["dm:a", "dm:b"] });
     const status = await h.governor.tick();
     expect(status?.pressure).toBe("soft");
     expect(h.counts()).toEqual({ evictions: 1, trims: 1, restarts: 0 });

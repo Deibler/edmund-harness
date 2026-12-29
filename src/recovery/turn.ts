@@ -1,3 +1,4 @@
+import { compactionWanted, startIfWanted, turnBegan } from "../channels/compaction.ts";
 import { deliverReply } from "../channels/deliver.ts";
 import type { Config } from "../config/config.ts";
 import { deliverySettles } from "../cron/retry-marker.ts";
@@ -10,6 +11,7 @@ import type { FailureClass } from "../model/failure-class.ts";
 import { describeErrorClass } from "../model/failure-class.ts";
 import { compactConfigFor, reanchorCodexIfNeeded, runModel } from "../model/runner.ts";
 import { ensureSandbox } from "../persona/sandbox.ts";
+import { wasBlockedWhen } from "../sessions/blocked-before.ts";
 import type { EchoCache } from "../sessions/echo-cache.ts";
 import { type SessionKey, chatIdFromKey, isGroupSession } from "../sessions/key.ts";
 import type { SessionLocks } from "../sessions/locks.ts";
@@ -175,6 +177,7 @@ export async function runRecoveryTurn(
 
   const result = await deps.locks.withLock(sessionKey, async () => {
     const started = Date.now();
+    turnBegan(sessionKey);
     const run = await (deps.run ?? runModel)(
       {
         sessionKey,
@@ -212,6 +215,7 @@ export async function runRecoveryTurn(
       sessionKey,
     );
     const persistedSessionId = reanchored ? null : run.claudeSessionId;
+    startIfWanted(sessionKey, compactionWanted(sessionKey, run, deps), deps);
 
     if (!run.reply?.trim()) {
       // Silenced: the model received the recovery context and chose not to
@@ -460,13 +464,14 @@ type UnansweredRow = {
  * the CLI deliberately wants the unfiltered list so an operator can
  * force a re-invoke even on already-replayed rowIds.
  */
+/** What a chat is owed an answer to. Nothing somebody wrote while they were blocked. */
 export function loadUnansweredInbound(
   chatDb: ChatDb,
   chatGuid: string,
   sinceMs: number,
 ): InboundMessage[] {
   const rows = chatDb.query<UnansweredRow>(UNANSWERED_SQL).all(chatGuid, sinceMs);
-  return rows.map((r) => ({
+  const messages = rows.map((r) => ({
     rowId: r.row_id,
     msgGuid: r.msg_guid,
     chatIdentifier: r.chat_identifier,
@@ -481,4 +486,5 @@ export function loadUnansweredInbound(
     service: r.service ?? "iMessage",
     replyToGuid: null,
   }));
+  return messages.filter((m) => !wasBlockedWhen(m.fromHandle, m.timestampMs));
 }

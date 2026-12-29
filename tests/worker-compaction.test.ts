@@ -95,8 +95,8 @@ describe("the harness's own /compact", () => {
     try {
       const r = await w.compact();
       expect(r.ok && r.reply).toBe(`/compact ${COMPACT_INSTRUCTIONS}`);
-      expect(COMPACT_INSTRUCTIONS).toContain("own words");
-      expect(COMPACT_INSTRUCTIONS).toContain("exact final text of anything sent");
+      expect(COMPACT_INSTRUCTIONS).toContain("in the person's own words");
+      expect(COMPACT_INSTRUCTIONS).toContain("The exact text of anything drafted or approved");
     } finally {
       await w.shutdown("test done");
     }

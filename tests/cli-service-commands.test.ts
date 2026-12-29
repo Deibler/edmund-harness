@@ -26,7 +26,7 @@ describe("a service command", () => {
       for (const flag of ["--help", "-h"]) {
         const r = typed(cmd, flag);
         expect(r?.help).toBe(true);
-        expect(r?.text).toContain(`usage: edmund ${cmd} [--harness] [--dashboard] [--fishing]`);
+        expect(r?.text).toContain(`usage: edmund ${cmd} [--harness] [--dashboard]`);
       }
     }
     expect(typed("start", "--help")?.text).toContain("[--local]");
@@ -47,13 +47,13 @@ describe("a service command", () => {
     expect(r?.text).toContain("so nothing was done");
     // The parser reads the word after a flag as its value.
     expect(typed("restart", "--harness", "dashboard")?.text).toContain('no use for "dashboard"');
-    expect(resolveTargets(parse(["harness"]))).toEqual(["harness", "dashboard", "fishing"]);
+    expect(resolveTargets(parse(["harness"]))).toEqual(["harness", "dashboard"]);
   });
 
   test("runs as typed when every flag is one it takes", () => {
     expect(typed("restart")).toBeNull();
     expect(typed("restart", "--harness")).toBeNull();
-    expect(typed("stop", "--dashboard", "--fishing")).toBeNull();
+    expect(typed("stop", "--harness", "--dashboard")).toBeNull();
     expect(typed("start", "--harness", "--local")).toBeNull();
     expect(typed("status")).toBeNull();
   });

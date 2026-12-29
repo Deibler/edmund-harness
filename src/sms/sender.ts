@@ -1,4 +1,5 @@
 import type { Config } from "../config/config.ts";
+import { BlockedRecipientError, isBlocked } from "../sessions/blocked.ts";
 import { normalizeHandle } from "../sessions/key.ts";
 import { log } from "../util/log.ts";
 import { TWILIO_STOP_ERROR, type TwilioCreds, sendConversationMessage, sendSms } from "./client.ts";
@@ -106,6 +107,11 @@ export function createSmsSender(opts: SmsSenderOpts): SmsSender {
   /** One DM body over the Messages API, with consent enforced HERE — the last
    *  gate before money and reach. */
   const sendDm = async (to: string, body: string, system = false): Promise<SmsChannelDelivery> => {
+    // The answers to STOP and HELP are the carrier's rule, and go to anybody.
+    if (!system && isBlocked(to)) {
+      const errors = [String(new BlockedRecipientError())];
+      return { sent: 0, sentChunks: [], errors, silenced: false };
+    }
     const consent = store.checkConsent(to);
     if (!consent.allowed) {
       return {
@@ -247,6 +253,7 @@ export function createSmsSender(opts: SmsSenderOpts): SmsSender {
     if (isGroup) {
       conversationSid = target;
     } else {
+      if (isBlocked(target)) return { ok: false, error: String(new BlockedRecipientError()) };
       const consent = store.checkConsent(target);
       if (!consent.allowed) {
         return {

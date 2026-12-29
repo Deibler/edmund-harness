@@ -4,7 +4,7 @@
  * The safety check weighs an action against the request. The model's own
  * explanation is one account of that request, and a manipulated model would
  * give a false one, so the classifier also gets the person's latest messages
- * from the system of record.
+ * from the system of record, and from the website when they wrote there.
  */
 
 import type { Config } from "../../config/config.ts";
@@ -16,6 +16,7 @@ import { AddressBook } from "../../sessions/address-book.ts";
 import { ContactBook } from "../../sessions/contacts.ts";
 import { chatGuidsForSession } from "../../sessions/session-scope.ts";
 import { readTurn } from "../../sessions/turn-origin.ts";
+import { attachWebTranscript } from "../../webchat/transcript.ts";
 
 const MESSAGES = 3;
 const SCAN = 30;
@@ -38,7 +39,10 @@ export function requestReader(config: Config, sessionKey: string): () => string[
   let guids: string[] | null = null;
   let contacts: ContactBook | null = null;
   return () => {
-    db ??= new ChatDb(config.paths.chat_db);
+    if (!db) {
+      db = new ChatDb(config.paths.chat_db);
+      attachWebTranscript(db, config, config.paths.data_dir);
+    }
     contacts ??= new ContactBook(config.contacts, new AddressBook());
     guids ??= chatGuidsForSession(sessionKey, db, contacts);
     const lines = guids.flatMap((guid) =>

@@ -1,6 +1,8 @@
 import { Hono } from "hono";
 import { AGENT_LIMITS } from "../../../src/agents/reaper.ts";
 import type { AgentStore } from "../../../src/agents/store.ts";
+import type { BgJobStore } from "../../../src/background/store.ts";
+import { listWork, workTotals } from "../../../src/background/work.ts";
 import type { CronStore } from "../../../src/cron/store.ts";
 import type { ChatDb } from "../../../src/imessage/db.ts";
 import type { ContactBook } from "../../../src/sessions/contacts.ts";
@@ -14,6 +16,7 @@ type Deps = {
   state: StateStore;
   crons: CronStore;
   agents: AgentStore;
+  jobs: BgJobStore;
   contacts: ContactBook;
   chatDb: ChatDb;
   tail: LogTail;
@@ -25,9 +28,7 @@ export function activityRoutes(deps: Deps): Hono {
   app.get("/overview", async (c) => {
     const labelDeps = { contacts: deps.contacts, chatDb: deps.chatDb };
     const sessions = deps.state.listSessions();
-    const activeAgents = deps.agents
-      .list()
-      .filter((a) => a.status === "running" || a.status === "pending");
+    const now = workTotals(listWork(deps, { active: true, limit: 500 }));
     // The reaper's own limits, so "stuck" here means what it will stop.
     const stuckAgents = deps.agents.listStuck(AGENT_LIMITS);
     const since24h = Date.now() - 24 * 3600 * 1000;
@@ -90,7 +91,12 @@ export function activityRoutes(deps: Deps): Hono {
         dms: sessions.filter((s) => !s.isGroup).length,
         groups: sessions.filter((s) => s.isGroup).length,
       },
-      agents: { active: activeAgents.length, stuck: stuckAgents.length, last24h: agents24h.length },
+      agents: {
+        active: now.running,
+        waiting: now.waiting,
+        stuck: stuckAgents.length,
+        last24h: agents24h.length,
+      },
       crons: { active: activeCrons.length, nextDueMs: nextDue?.nextFireMs ?? null },
       errorsLastHour,
       recent: events.slice(0, 40),

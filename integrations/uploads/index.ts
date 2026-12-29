@@ -1,11 +1,12 @@
 import { join, relative, resolve } from "node:path";
 import type { IntegrationRuntime, IntegrationRuntimeContext } from "../../src/integrations/host.ts";
 import { sandboxDir } from "../../src/persona/sandbox.ts";
+import { closedToBlocked } from "../../src/sessions/blocked.ts";
 import { withAccessLog } from "../../src/util/access-log.ts";
 import { log } from "../../src/util/log.ts";
 import { registerMount, unregisterMount } from "../../src/web/mounts.ts";
 import { uploadHandler } from "./src/server.ts";
-import { type Arrived, CHUNK_BYTES, Uploads, knownSessions } from "./src/store.ts";
+import { type Arrived, CHUNK_BYTES, Uploads, knownSessions, sessionForToken } from "./src/store.ts";
 
 /** Files that finish within this long of each other wake the chat once. */
 const QUIET_MS = 20_000;
@@ -43,13 +44,16 @@ export function startUploads(ctx: IntegrationRuntimeContext): IntegrationRuntime
     });
   };
 
+  const closed = closedToBlocked((url) =>
+    sessionForToken(dataDir, url.pathname.split("/")[2] ?? ""),
+  );
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     // A phone on a slow uplink can take a while over one piece.
     idleTimeout: 120,
     maxRequestBodySize: CHUNK_BYTES + 1024 * 1024,
-    fetch: withAccessLog("uploads", uploadHandler(dataDir, uploads, arrived)),
+    fetch: withAccessLog({ name: "uploads", closed }, uploadHandler(dataDir, uploads, arrived)),
   });
   const port = server.port ?? 0;
   registerMount(dataDir, "/upload/", port);

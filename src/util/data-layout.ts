@@ -111,6 +111,18 @@ export const DATA_LAYOUT: DataEntry[] = [
     "MCP servers people connected for themselves, each with the login saved for it.",
   ),
 
+  db(
+    "db/webchat.db",
+    "src/webchat/store.ts",
+    "What was said on the website, and the browsers signed in to it (hashes only).",
+  ),
+
+  db(
+    "db/topics.db",
+    "src/topics/store.ts",
+    "What each conversation has been about; made again from the messages if it is lost.",
+  ),
+
   // --- run/ ---
   state(
     "run/mcp.json",
@@ -134,9 +146,24 @@ export const DATA_LAYOUT: DataEntry[] = [
     "Where the public router listens, and the key the portal's listener relays with.",
   ),
   state(
+    "run/webchat-door.json",
+    "src/webchat/door.ts",
+    "Where the website reaches the daemon, and the key it presents there.",
+  ),
+  state(
     "run/resource-status.json",
     "src/boot/resource-governor.ts",
     "The latest memory sample, for the dashboard.",
+  ),
+  state(
+    "state/blocked-periods.json",
+    "src/sessions/blocked-before.ts",
+    "When each person was blocked, so what they wrote meanwhile is left alone afterwards.",
+  ),
+  state(
+    "run/blocked-sandboxes.json",
+    "src/boot/blocked-watch.ts",
+    "The folders of the people who are blocked, which the quick-share servers keep closed.",
   ),
   state("run/*.kick", "cli/", "A request for the daemon to do something now; consumed at once."),
   state(
@@ -175,6 +202,12 @@ export const DATA_LAYOUT: DataEntry[] = [
     kind: "socket",
     owner: "src/imessage/bridge/",
     note: "MCP servers ask the daemon's bridge to send through this.",
+  },
+  {
+    name: "run/recall.sock",
+    kind: "socket",
+    owner: "src/memory/recall-socket.ts",
+    note: "A conversation's semantic_search asks the one process that holds the recall index through this.",
   },
   folder(
     "run/turn-workers",
@@ -296,6 +329,16 @@ export const DATA_LAYOUT: DataEntry[] = [
     "Which marks of a plan's allowance the operator has been told of in this window.",
   ),
   state(
+    "state/search-standing.json",
+    "src/web/search.ts",
+    "What the last web search said about the search account, for the daemon to alert on.",
+  ),
+  state(
+    "state/web-routes.json",
+    "src/web/site-routes.ts",
+    "Sites that gave a page only to a browser, so the next read starts there.",
+  ),
+  state(
     "state/browser-sticky.json",
     "src/claude/runner.ts",
     "When each conversation last needed the browser tools, so a restart keeps its worker's tool list.",
@@ -338,6 +381,7 @@ export const DATA_LAYOUT: DataEntry[] = [
     "The security watch: incidents, what the operator allowed, paused chats, known sites, registered doors.",
   ),
   folder("sms-media", "src/sms/", "Attachments received by SMS."),
+  folder("webchat", "src/webchat/files.ts", "Files sent on the website, both ways."),
   folder(".trash", "src/util/data-layout.ts", "What a clean moved aside; emptied after 30 days."),
 ];
 

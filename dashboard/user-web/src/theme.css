@@ -1,0 +1,217 @@
+@custom-variant dark (&:is(.dark *));
+
+/*
+ * How everything here looks: colours, type, corners, widths and motion, for
+ * the portal and the chat alike. Components name these and never a colour or
+ * a duration of their own, so a change made here is made everywhere.
+ *
+ * Edmund's paper-and-ink palette (dashboard/web/media/brand.md):
+ *   paper  #F5F1E8   the page
+ *   ink    #14213D   text, the wordmark, strong actions
+ *   copper #B8651B   the one accent that carries white text
+ *   amber  #E8A038   the spark in the mark — decoration only, never text
+ *   slate  #5B6B7F   secondary text
+ *   emerald            status only
+ * Type: Newsreader for headings, the same letters as the wordmark, and Hanken
+ * Grotesk for everything else (styles/fonts.css).
+ */
+@theme inline {
+  --font-sans:
+    "Hanken Grotesk", "Hanken Stand-in", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-heading:
+    "Newsreader", "Newsreader Stand-in", Charter, Georgia, serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  --color-paper: var(--paper);
+  --color-ink: var(--ink);
+  --color-copper: var(--copper);
+  --color-amber: var(--amber);
+  --color-slate: var(--slate);
+  --color-emerald: var(--emerald);
+
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-foreground: var(--foreground);
+  --color-background: var(--background);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+:root {
+  color-scheme: light;
+
+  --paper: #f5f1e8;
+  --ink: #14213d;
+  --copper: #b8651b;
+  --amber: #e8a038;
+  --slate: #5b6b7f;
+  --emerald: #1f7a4d;
+
+  --background: var(--paper);
+  --foreground: var(--ink);
+  --card: #fffcf6;
+  --card-foreground: var(--ink);
+  --popover: #fffcf6;
+  --popover-foreground: var(--ink);
+  --primary: var(--copper);
+  --primary-foreground: #fff8ee;
+  --secondary: #ebe5d7;
+  --secondary-foreground: var(--ink);
+  --muted: #ede7da;
+  --muted-foreground: var(--slate);
+  --accent: #f7ead2;
+  --accent-foreground: #6f420d;
+  --destructive: #8a4513;
+  --border: #e2dac9;
+  --input: #d6cdba;
+  --ring: var(--copper);
+  --radius: 0.75rem;
+
+  --sidebar: var(--paper);
+  --sidebar-foreground: var(--ink);
+  --sidebar-primary: var(--ink);
+  --sidebar-primary-foreground: var(--paper);
+  --sidebar-accent: #ebe5d7;
+  --sidebar-accent-foreground: var(--ink);
+  --sidebar-border: #e2dac9;
+  --sidebar-ring: var(--ink);
+
+  /* The moving background: the cloth, its shadow, its colour, its
+     shine, and the star of the logo where it stands on it. */
+  --silk-base: var(--paper);
+  --silk-deep: #d3a368;
+  --silk-warm: #fff4de;
+  --silk-light: #ffffff;
+  --silk-star: var(--copper);
+
+  /* Liquid glass over it: what the glass is tinted with and how much, what
+     fills a drop, and the shadow it casts and how strong,
+     and the light on the edge of a panel. */
+  --glass-tint: #fffdf8;
+  --glass-veil: 0.62;
+  --glass-metal: #b9641c;
+  /* The same with small white words on it. */
+  --glass-metal-deep: #a95614;
+  --glass-shadow: #6b4620;
+  --glass-shade: 0.2;
+  --glass-edge: #ffffff;
+  /* The shade around a page that is only looked at, and how far it comes in. */
+  --edge: color-mix(in srgb, var(--copper) 62%, transparent);
+  --edge-depth: min(6rem, 11vw);
+  /* What the page is dimmed with, under something that needs a look first. */
+  --dim: #1c2336;
+
+  /* The chat's measures. */
+  --reading-width: 46rem;
+  --rail-width: 17.75rem;
+  --board-width: 60rem;
+  --page-width: 68rem;
+  /* The agents at work, in the margin of the page: at most, at least, and the
+     room that is left on both sides of them together. */
+  --side-width: 17rem;
+  --side-least: 13rem;
+  --side-gap: 2rem;
+  --bar-height: 3.5rem;
+  /* How much of the window a phone's keyboard lies over (lib/keyboard.ts). Only what comes over the page asks:
+     the page itself rides up with it. */
+  --covered: 0px;
+  /* How far the phone slid the page up to make room for it. */
+  --slid: 0px;
+  /* The gap around what floats on the cloth, and its corners. */
+  --float: 0.75rem;
+  --float-radius: 1.375rem;
+
+  /* One easing and two speeds. Anything that moves uses these. */
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --quick: 140ms;
+  --calm: 260ms;
+}
+
+/* On a phone the bar at the top holds larger buttons (styles/touch.css). */
+@media (max-width: 47.99rem) {
+  .chat {
+    --bar-height: 4rem;
+  }
+}
+
+/* The chat after dark. The portal is paper only. */
+.dark {
+  color-scheme: dark;
+
+  --ink: #ecebe7;
+  --copper: #c9682f;
+  --amber: #f0b45a;
+  --slate: #9d9b95;
+  --emerald: #5fb488;
+
+  --background: #171716;
+  --foreground: var(--ink);
+  --card: #212120;
+  --card-foreground: var(--foreground);
+  --popover: #262625;
+  --popover-foreground: var(--foreground);
+  --primary-foreground: #fffaf4;
+  --secondary: #2a2a28;
+  --secondary-foreground: var(--foreground);
+  --muted: #232322;
+  --accent: #33302b;
+  --accent-foreground: #ecd9bd;
+  --destructive: #e3a57c;
+  --border: #2d2d2b;
+  --input: #3b3b38;
+  --ring: var(--copper);
+
+  --silk-base: #14130f;
+  --silk-deep: #060a14;
+  --silk-warm: #a8501c;
+  --silk-light: #ffc98a;
+  --silk-star: var(--amber);
+  --glass-tint: #1b1a17;
+  --glass-veil: 0.5;
+  --glass-metal: #c4642b;
+  --glass-metal-deep: #ad5620;
+  --glass-shadow: #000000;
+  --glass-shade: 0.42;
+  --glass-edge: #3a3833;
+  --dim: #000000;
+
+  --sidebar: #1b1b1a;
+  --sidebar-foreground: #d9d8d3;
+  --sidebar-accent: #2b2b29;
+  --sidebar-accent-foreground: var(--foreground);
+  --sidebar-border: #282826;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --quick: 1ms;
+    --calm: 1ms;
+  }
+}

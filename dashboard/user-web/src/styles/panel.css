@@ -1,0 +1,76 @@
+/* What comes over the page (chat/parts/Panel.tsx, chat/shell/Menu.tsx): a window, or on a phone a sheet. */
+@layer components {
+  .panel-bar {
+    display: flex;
+    min-height: var(--bar-height);
+    flex: none;
+    align-items: center;
+    border-bottom: 1px solid color-mix(in srgb, var(--foreground) 9%, transparent);
+  }
+}
+
+/* Over the drawer's own sizes (components/ui/drawer.tsx) */
+@layer utilities {
+  /* The sheet. It has one size and one place, whatever the keyboard does: only
+     the end of what is in it knows of that. It comes in where it stays, so the
+     field is in view when the keyboard is asked for, and it leaves downwards. */
+  [data-slot="drawer-popup"].panel {
+    --drawer-content-max-height: calc(100dvh - 0.75rem);
+    bottom: calc(-1 * var(--slid));
+    height: var(--drawer-content-max-height);
+    transition-property: transform, opacity;
+    transition-duration: 280ms;
+    border: 0;
+    border-radius: 1.75rem 1.75rem 0 0;
+    font-size: 1rem;
+    box-shadow: 0 -12px 48px -20px color-mix(in srgb, var(--dim) 55%, transparent);
+  }
+  [data-slot="drawer-popup"].panel[data-starting-style] {
+    transform: translate3d(0, 1.75rem, 0);
+    opacity: 0;
+  }
+  .panel .search-results {
+    padding-bottom: calc(var(--covered) + 1rem);
+  }
+  /* The grip that says it can be pulled down */
+  .panel::before {
+    position: absolute;
+    z-index: 1;
+    top: 0.5rem;
+    left: 50%;
+    width: 2.25rem;
+    height: 0.3125rem;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--foreground) 20%, transparent);
+    translate: -50%;
+    content: "";
+  }
+  .panel .panel-bar {
+    min-height: 4.5rem;
+    gap: 0.5rem;
+    padding: 0.75rem 0.875rem 0 1.25rem;
+    border: 0;
+  }
+  .panel .search-field {
+    height: 3rem;
+    min-width: 0;
+    flex: 1;
+    border: 0;
+    border-radius: 999px;
+    margin-left: -0.5rem;
+    padding-inline: 1rem;
+    background: color-mix(in srgb, var(--foreground) 6%, transparent);
+  }
+
+  [data-slot="drawer-popup"].menu {
+    --drawer-content-width: min(21rem, 86vw);
+    border: 0;
+    border-radius: 0 1.75rem 1.75rem 0;
+    font-size: 1rem;
+  }
+  [data-slot="drawer-overlay"] {
+    background: color-mix(in srgb, var(--dim) 34%, transparent);
+    backdrop-filter: none;
+    transition-duration: 280ms;
+  }
+}

@@ -27,6 +27,21 @@ export type CommandOptions = {
   input?: string | Uint8Array;
 };
 
+/**
+ * The same command, ended by the system after so many seconds of work. A time
+ * limit is kept by whoever started the command, and a file made to be read for
+ * ever goes on being read, on a whole core, once that process is gone: one was
+ * found half an hour later (2026-12-23). For anything that opens what other
+ * people sent.
+ */
+export const withCpuLimit = (argv: string[], seconds: number): string[] => [
+  "/bin/sh",
+  "-c",
+  `ulimit -t ${Math.ceil(seconds)}; exec "$@"`,
+  "sh",
+  ...argv,
+];
+
 export async function runCommand(
   argv: string[],
   opts: CommandOptions = {},

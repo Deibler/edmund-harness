@@ -11,6 +11,10 @@
  *    pool is emptied so the next turn starts that way.
  *  - nobody but the operator is messaged, and the web tools are refused
  *    (watch/service.ts reads the same flag on every tool call and reply).
+ *  - the website is closed to everybody, the operator too: whoever holds a
+ *    signed-in browser can ask for things on this machine. Every browser is
+ *    signed out and every link void, and while the flag is set nobody gets in
+ *    (webchat/admission.ts). `off` opens it again, and each needs a new link.
  *
  * Left up on purpose: the named tunnels. The kitchen's pages and the SMS
  * webhook are how the household and the operator still reach the assistant.
@@ -24,6 +28,7 @@ import { join } from "node:path";
 import { parseTunnels } from "../security/watch/exposure.ts";
 import { type Lockdown, readWatchState, updateWatchState } from "../security/watch/state.ts";
 import { log } from "../util/log.ts";
+import { signEverybodyOut } from "../webchat/access.ts";
 
 export type Shell = (argv: string[]) => { ok: boolean; out: string };
 
@@ -113,6 +118,18 @@ function stopShares(deps: LockdownDeps): Lockdown["restore"] {
     : [];
 }
 
+/** Sign every browser out of the website, and say so. Nothing is said where there is none. */
+function signOutWebsite(deps: LockdownDeps, say: (browsers: number) => string): string[] {
+  try {
+    const browsers = signEverybodyOut(deps.dataDir);
+    return browsers === null ? [] : [say(browsers)];
+  } catch (err) {
+    // While the flag is set it keeps everybody out by itself: the site asks on every request.
+    log.error("lockdown", "website sign-ins could not be deleted", { err: String(err) });
+    return ["the website's sign-ins could not be deleted"];
+  }
+}
+
 export type LockdownResult = { on: boolean; changed: boolean; did: string[] };
 
 /** Lock the machine down. Doing it twice changes nothing the second time. */
@@ -126,6 +143,7 @@ export async function lockdownOn(deps: LockdownDeps, by: string): Promise<Lockdo
   updateWatchState(deps.dataDir, (s) => {
     s.lockdown = { since: now, by, restore: [] };
   });
+  const website = signOutWebsite(deps, (n) => `the website is closed, browsers signed out: ${n}`);
   const restore = [...stopShares(deps), ...closeQuickTunnels(deps)];
   updateWatchState(deps.dataDir, (s) => {
     if (s.lockdown) s.lockdown.restore = restore;
@@ -133,6 +151,7 @@ export async function lockdownOn(deps: LockdownDeps, by: string): Promise<Lockdo
   await deps.flushWorkers?.();
   const did = [
     ...restore.map((r) => r.detail),
+    ...website,
     "workers have no shell or filesystem",
     "only the operator is messaged",
     "web tools are off",
@@ -155,11 +174,16 @@ export async function lockdownOff(deps: LockdownDeps, by: string): Promise<Lockd
     const out = shell(step.command.split(" "));
     did.push(`${out.ok ? "restarted" : "could not restart"}: ${step.detail}`);
   }
+  // Again, for one that was just getting in when the flag was set.
+  const website = signOutWebsite(
+    deps,
+    () => "the website is open again, with a new link for each browser",
+  );
   updateWatchState(deps.dataDir, (s) => {
     s.lockdown = null;
   });
   await deps.flushWorkers?.();
-  did.push("workers have their usual access", "messages and web tools are back");
+  did.push("workers have their usual access", "messages and web tools are back", ...website);
   log.event("security", "lockdown", `lockdown off, by ${by}`, { did }, "warn");
   return { on: false, changed: true, did };
 }

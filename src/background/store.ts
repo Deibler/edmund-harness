@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { openDb } from "../db/open.ts";
+import { inThreads, threadsOf } from "../sessions/key.ts";
 import { genId } from "../util/ids.ts";
 
 /**
@@ -247,10 +248,24 @@ export class BgJobStore {
     return Number(res.changes);
   }
 
-  listForSession(sessionKey: string, limit = 20): BgJob[] {
+  /** Newest first; of one conversation and its tasks, or everyone's. */
+  list(filter: { within?: string; limit?: number } = {}): BgJob[] {
+    const where = filter.within ? `WHERE ${inThreads("session_key")}` : "";
     const rows = this.db
-      .query("SELECT * FROM bg_jobs WHERE session_key = ? ORDER BY created_at DESC LIMIT ?")
-      .all(sessionKey, limit) as RawRow[];
+      .query(`SELECT * FROM bg_jobs ${where} ORDER BY created_at DESC LIMIT ?`)
+      .all(...(filter.within ? threadsOf(filter.within) : []), filter.limit ?? 20) as RawRow[];
+    return rows.map(rowToJob);
+  }
+
+  listForSession(sessionKey: string, limit = 20): BgJob[] {
+    return this.list({ within: sessionKey, limit });
+  }
+
+  /** Every job of a conversation and its tasks. Returns them, for their processes and files. */
+  erase(sessionKey: string): BgJob[] {
+    const rows = this.db
+      .query(`DELETE FROM bg_jobs WHERE ${inThreads("session_key")} RETURNING *`)
+      .all(...threadsOf(sessionKey)) as RawRow[];
     return rows.map(rowToJob);
   }
 

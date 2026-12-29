@@ -13,7 +13,6 @@ paths, and the `edmund` command wraps it.
 |---|---|---|
 | `com.edmund-harness` | the daemon, through `run-daemon.sh` which sources `.env` | `logs/daemon.log` |
 | `com.edmund-harness.dashboard` | operator dashboard and portal | `logs/dashboard.log` |
-| `com.edmund-harness.fishing` | a separate data platform | `logs/services/fishing.launchd.out.log` |
 
 Two things about the daemon plist. It launches `bun` through a bash wrapper
 because launching bun directly as the program hung at startup. And it sets
@@ -202,6 +201,14 @@ one line with their number and timing. An open dashboard tab would otherwise
 write a quarter of a million identical lines a day. A request that changes
 something, and one that is refused or fails, is always its own record.
 
+A stranger can ask as often as they like, so what they can have written down
+has an end (`src/util/access-log.ts`): a path is cut at 200 characters, one
+client (an IPv6 /64) has 2,000 records in ten minutes, and past 256 MB in a day
+what comes through a tunnel is only counted. What somebody signed in to the
+website does and refused tries at signing in are written whatever the others
+used up. The first time a limit is reached is a line in `security`, which the
+size limit on the whole log folder does not delete.
+
 ### What they cannot see
 
 Requests made by a child process: the model CLI talking to its API, the
@@ -296,7 +303,36 @@ State is in `data/db/state.db`. Do not edit it by hand while the daemon runs.
 | A worker is misbehaving | Dashboard, Daemon page, flush the pool; or restart the daemon |
 | Sends are refused with `chat_mismatch` | Do not relax the guard. Restart Messages through the daemon (it will do so itself), and check `chat.db` for where earlier sends landed |
 | Someone should stop hearing from it proactively | `edmund sessions brownnose disable <key>`, or they can do it in their portal |
-| A person wants their data gone | Their portal has erase actions; or delete their person file and sandbox and `edmund sessions wipe <key>` |
+| Somebody must not use the assistant any more | Put them in `[allowlist] blocked`; see [Blocking somebody](#blocking-somebody) |
+| A person wants their data gone | Their portal has erase actions, and says what stays; or delete their person file and sandbox and `edmund sessions wipe <key>` |
+
+## Blocking somebody
+
+```toml
+[allowlist]
+blocked = ["+15550100009"]
+```
+
+Save the file. Within a few seconds, and without a restart, everything is off
+for that person, and nothing of theirs is deleted.
+
+| | While blocked | Once unblocked |
+|---|---|---|
+| What they write, anywhere | Not answered, and they are not told | What comes from then on is answered. What they wrote meanwhile is not |
+| A turn or a call in progress | Stopped, hung up | |
+| Reminders, watches, results of work in progress | Held | Run. One that is late follows its own rule for being late |
+| Replies waiting to be sent | Held | Sent |
+| Portal, shelf, uploads, built pages, print pages, quick shares, sign-in pages | "Not found" | The same links work again. A quick share still ends at its own expiry |
+| The website | Refused | Still signed in |
+| A page they share with others, a group they are in | Goes on for the others | |
+
+He is told not to bring the matter up, look into it or give a reason, for two
+weeks in every turn of that conversation and beside each unanswered message for
+good. STOP and HELP to the text line are still acknowledged, as carriers
+require. A site published somewhere else is outside the harness and stays up.
+
+`logs/daemon.log` says who is blocked at each change (`[blocked]`), and
+`data/state/blocked-periods.json` keeps when.
 
 ## Alerts
 

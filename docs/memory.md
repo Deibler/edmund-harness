@@ -134,9 +134,13 @@ date, a time, a network address and a version are not contact details.
 Recall is a local search index over messages, persona files, archives,
 sandbox artifacts and skill descriptions.
 
-- **Store**: `data/db/recall.sqlite`. Vectors are stored as float32 blobs and
-  compared in process; a full text index gives a BM25 leg; the two are fused,
-  deduplicated, diversified and boosted for recency.
+- **Process**: the index, its embedder and its indexer live in a process of
+  their own that the daemon starts (`src/boot/recall-process.ts`). Neither the
+  daemon nor a conversation's tools load it; both ask.
+- **Store**: `data/db/recall.sqlite`. Vectors are stored as float32 blobs. A
+  copy with one byte a number is held in memory to choose candidates by, and
+  the stored ones rank them; a full text index gives a BM25 leg; the two are
+  fused, deduplicated, diversified and boosted for recency.
 - **Embeddings**: the default provider runs `Xenova/bge-small-en-v1.5` in a
   process of its own with no network, started on first use and released
   after a minute idle. OpenAI and Ollama providers are available. When the
@@ -146,6 +150,9 @@ sandbox artifacts and skill descriptions.
 - **Indexer**: every sixty seconds it walks new `chat.db` rows, person and
   group files by modification time, `SOUL.md` and its archive, sandbox
   artifacts and skills.
+- **Early start**: a message is held for a moment in case its sender is still
+  typing. What its search needs from the text alone is worked out in that
+  time, and used if the text has not changed.
 - **Auto-recall**: before each turn, if the message has a subject at all, the
   harness searches this chat's recent history outside the window already in
   the prompt, this chat's deep history older than thirty days, the sender's

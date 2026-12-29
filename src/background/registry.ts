@@ -21,7 +21,6 @@ import {
   execCfSnapshot,
   makeCfClient,
 } from "./cf-execute.ts";
-import { pageReaders } from "./page-readers.ts";
 
 /**
  * Generic registry of tools that can run in the background.
@@ -350,12 +349,12 @@ async function execWebFetch(
   args: Record<string, unknown>,
   ctx: BgToolContext,
 ): Promise<BgToolResult> {
-  const { webFetch, pageHeader } = await import("../web/fetch.ts");
+  const { pageHeader } = await import("../web/fetch.ts");
+  const { readPage } = await import("../web/read-page.ts");
   const url = args.url as string;
-  const result = await webFetch(url, {
+  const result = await readPage(ctx.config, url, {
     mode: (args.mode as "markdown" | "text" | undefined) ?? "markdown",
     maxChars: args.max_chars as number | undefined,
-    readers: pageReaders(ctx.config),
   });
   const header = pageHeader(result);
   const truncatedNote = result.truncated ? "\n\n[Content truncated]" : "";

@@ -7,7 +7,12 @@ import type { Config } from "../config/config.ts";
 import { deriveGuestLoadout } from "../guests/access.ts";
 import { withCallBlocks } from "../model/call-loadout.ts";
 import { buildRunSystemPrompt, prepareSubject } from "../model/context.ts";
-import { PROMPT_SNAPSHOT_ARGS, isolatedSettingsArgs, workerSettings } from "../model/direct-env.ts";
+import {
+  PROMPT_SNAPSHOT_ARGS,
+  SHORT_CACHE_ENV,
+  isolatedSettingsArgs,
+  workerSettings,
+} from "../model/direct-env.ts";
 import { type FailureClass, classifyError } from "../model/failure-class.ts";
 import { type InlineImage, prepareInlineImages } from "../model/inline-images.ts";
 import {
@@ -25,7 +30,7 @@ import {
   pluginDirArgs,
   tierForSessionKey,
 } from "../security/policy.ts";
-import type { SessionKey } from "../sessions/key.ts";
+import { type SessionKey, threadFromEnv } from "../sessions/key.ts";
 import type { StateStore } from "../sessions/store.ts";
 import type { PlanAllowance, PlanTokens } from "../spend/ledger.ts";
 import { DEBUG, humanCount, humanMs, log, snippet } from "../util/log.ts";
@@ -36,6 +41,7 @@ import {
   contextAfterCompaction,
   contextTokens,
   iterationContextTokens,
+  logCompaction,
 } from "./auto-compact.ts";
 import { HEALERS } from "./healers.ts";
 import type { InjectResult } from "./mid-turn.ts";
@@ -406,6 +412,8 @@ export type RunResult =
        *  the last compaction, measured from streamed assistant-event usage
        *  (fallback: contextTokens(usage)). Feed THIS to shouldCompact. */
       contextTokens?: number;
+      /** The first call since the last compaction, or of the turn. */
+      firstCallContextTokens?: number;
       /** Compactions during the turn, oldest first. Each was already stamped
        *  on the session as it arrived (runClaude's onCompaction). */
       compactions?: CompactionEvent[];
@@ -547,6 +555,7 @@ export async function runClaude(
       subject: subject.mode,
       ...(subject.reason ? { reason: subject.reason } : {}),
       age_min: subject.ageMin,
+      ...(subject.changesTold > 0 ? { changes_told: subject.changesTold } : {}),
       ...(subject.notesBlock ? { new_notes_bytes: Buffer.byteLength(subject.notesBlock) } : {}),
     });
   }
@@ -635,7 +644,7 @@ export async function runClaude(
     input.sandboxPath,
     isGuest ? (input.guest?.tier ?? null) : null,
   );
-  if (own) env.EDMUND_FRESH_RUN = crypto.randomUUID();
+  if (own) Object.assign(env, SHORT_CACHE_ENV, { EDMUND_FRESH_RUN: crypto.randomUUID() });
   const timeoutMs = config.claude.timeout_seconds * 1000;
   const stdinPayload = useStreamJsonInput
     ? buildStreamJsonInput(input.envelope, inlineImages)
@@ -1095,6 +1104,7 @@ function workerResultToRunResult(r: WorkerResult): RunResult {
       claudeSessionId: r.claudeSessionId,
       usage: r.usage,
       contextTokens: r.contextTokens,
+      firstCallContextTokens: r.firstCallContextTokens,
       compactions: r.compactions,
       totalCostUsd: r.totalCostUsd,
       resumedProcess: r.resumedProcess,
@@ -1235,7 +1245,7 @@ function runProcess(
     // session's own directory. Absolute paths are not confined; see
     // disallowedBuiltinTools for what is.
     const cwd = env.EDMUND_SANDBOX_PATH;
-    const sessionKey = env.EDMUND_SESSION_KEY ?? "?";
+    const sessionKey = threadFromEnv(env) || "?";
     const resumeArg = args.indexOf("--resume");
     const isResume = resumeArg !== -1;
     const started = Date.now();
@@ -1261,6 +1271,7 @@ function runProcess(
     let settled = false;
     let toolUseCount = 0;
     let maxCallContextTokens = 0;
+    let firstCallContextTokens = 0;
     const compactions: CompactionEvent[] = [];
     let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -1386,6 +1397,8 @@ function runProcess(
           if (c) {
             compactions.push(c);
             maxCallContextTokens = contextAfterCompaction(c);
+            firstCallContextTokens = 0;
+            logCompaction(sessionKey, c);
             try {
               onCompaction?.(c);
             } catch (err) {
@@ -1408,10 +1421,9 @@ function runProcess(
           // API call's own usage (repeated per content block — max()
           // makes repeats harmless). Skip subagent streams.
           if (!evt.parent_tool_use_id && evt.message.usage) {
-            maxCallContextTokens = Math.max(
-              maxCallContextTokens,
-              iterationContextTokens(evt.message.usage),
-            );
+            const size = iterationContextTokens(evt.message.usage);
+            maxCallContextTokens = Math.max(maxCallContextTokens, size);
+            firstCallContextTokens ||= size;
           }
           const blocks = evt.message.content;
           for (const block of blocks) {
@@ -1530,6 +1542,7 @@ function runProcess(
               claudeSessionId: sessionId,
               usage: u,
               contextTokens: ctxTokens,
+              firstCallContextTokens: firstCallContextTokens || undefined,
               compactions,
               totalCostUsd: evt.total_cost_usd,
               resumedProcess: args.includes("--resume"),

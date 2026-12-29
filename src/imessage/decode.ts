@@ -38,6 +38,10 @@
  *      a 43-byte message and beats a 42-byte one on length alone. Before
  *      2026-10-23 that is exactly what happened ("+hit a snag ... still on
  *      i"). Payloads without the tag keep the plain longest-wins rule.
+ *      A marker inside a string already read is that string's own words, and
+ *      no more than `MAX_MARKERS` are tried: each costs 32 attempts, any of
+ *      which may decode the rest of the blob, so a text that said "NSString"
+ *      900 times took 13 ms to read, every time (2026-12-23).
  *   3. If no length prefix anywhere yields a real string (degenerate /
  *      novel typedstream framing), fall back to the longest contiguous
  *      run of valid UTF-8 in the blob, starting from a printable byte.
@@ -54,13 +58,20 @@ export function decodeMessageText(text: string | null, attributed: Uint8Array | 
   const decoder = new TextDecoder("utf-8", { fatal: true });
 
   const found: { text: string; tagged: boolean }[] = [];
-  for (let i = 0; i < bytes.length - marker.length; i++) {
+  let markers = 0;
+  for (let i = 0; i < bytes.length - marker.length && markers < MAX_MARKERS; i++) {
     if (!matchesAt(bytes, i, marker)) continue;
+    markers++;
+    let readTo = i;
     for (let skip = 1; skip <= 32; skip++) {
       const at = i + marker.length + skip;
       const got = readPrefixedString(bytes, at, decoder);
-      if (got !== null) found.push({ text: got, tagged: bytes[at - 1] === STRING_TYPE_TAG });
+      if (got === null) continue;
+      const tagged = bytes[at - 1] === STRING_TYPE_TAG;
+      found.push({ text: got.text, tagged });
+      if (tagged) readTo = Math.max(readTo, got.end - 1);
     }
+    i = readTo;
   }
   const tagged = found.filter((c) => c.tagged);
   const candidates = (tagged.length > 0 ? tagged : found).map((c) => c.text);
@@ -97,16 +108,23 @@ export function decodeMessageText(text: string | null, attributed: Uint8Array | 
   return longestValidUtf8(bytes, decoder).trim();
 }
 
+/** Real payloads name the class once or twice. */
+const MAX_MARKERS = 16;
+
 /** Typedstream type tag that precedes the visible string's length prefix. */
 const STRING_TYPE_TAG = 0x2b;
 
 /**
  * Try to read a typedstream length-prefixed UTF-8 string at `at`. Returns
- * the decoded string if the prefix is well-formed AND the slice decodes
- * as valid UTF-8 AND the result doesn't look like an attribute-key slot.
- * Returns null otherwise.
+ * the decoded string and where it ends if the prefix is well-formed AND the
+ * slice decodes as valid UTF-8 AND the result doesn't look like an
+ * attribute-key slot. Returns null otherwise.
  */
-function readPrefixedString(bytes: Uint8Array, at: number, decoder: TextDecoder): string | null {
+function readPrefixedString(
+  bytes: Uint8Array,
+  at: number,
+  decoder: TextDecoder,
+): { text: string; end: number } | null {
   if (at >= bytes.length) return null;
   const first = bytes[at]!;
   let len: number;
@@ -147,7 +165,7 @@ function readPrefixedString(bytes: Uint8Array, at: number, decoder: TextDecoder)
   if (TYPEDSTREAM_CLASS_TOKENS.has(s)) return null;
   // Leading control char = wrong offset (we sliced into framing bytes).
   if (/^[\x00-\x08\x0e-\x1f]/.test(s)) return null;
-  return s;
+  return { text: s, end: start + len };
 }
 
 /**

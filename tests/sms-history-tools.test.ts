@@ -37,7 +37,8 @@ const contacts = {
 } as unknown as ContactBook;
 
 let dataDir: string;
-const T0 = Date.UTC(2026, 8, 26, 23, 0, 0);
+// Recent: the store drops a text after 90 days, and a fixed date ran past that.
+const T0 = Date.now() - 86_400_000;
 
 function ctxFor(sessionKey: string): ToolContext {
   return {

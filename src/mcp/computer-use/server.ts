@@ -41,6 +41,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { type Config, loadConfig } from "../../config/config.ts";
 import { initRegistryFromConfig } from "../../integrations/registry.ts";
+import { threadFromEnv } from "../../sessions/key.ts";
 import {
   END_HOLD_SIGNAL,
   HOLD_IDLE_MS,
@@ -82,6 +83,7 @@ export function configReader(path: string): () => Config {
 async function main() {
   protectStdout();
   const sessionKey = process.env.EDMUND_SESSION_KEY ?? "";
+  const thread = threadFromEnv();
   installLogSinkFromEnv(`computer[${sessionKey.replace(/^imessage:/, "")}] `, {
     session: sessionKey || undefined,
   });
@@ -112,7 +114,7 @@ async function main() {
       session: sessionKey,
       context: guardContext(scope),
       request: requestReader(config, sessionKey),
-      startedBy: triggerReader(sessionKey, dataDir),
+      startedBy: triggerReader(thread, dataDir),
       audit: auditTo(join(dataDir, "computer-use", "verdicts.jsonl")),
     });
     session = new ComputerSession({
@@ -120,7 +122,7 @@ async function main() {
       policy,
       scope,
       guard,
-      lock: new ScreenLock({ path: screenLockPath(dataDir), session: sessionKey }),
+      lock: new ScreenLock({ path: screenLockPath(dataDir), session: thread }),
       livePolicy: () => sessionPolicy(current(), process.env.EDMUND_SESSION_TIER, sessionKey),
     });
   }

@@ -3,6 +3,8 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { openDb } from "../db/open.ts";
+import { anyoneBlocked, isBlocked } from "../sessions/blocked.ts";
+import { inThreads, threadsOf } from "../sessions/key.ts";
 import { type AgentHandoff, AgentHandoffSchema, parseHandoff } from "../util/agent-handoff.ts";
 import { genId } from "../util/ids.ts";
 import { nextFire } from "./next-fire.ts";
@@ -461,17 +463,35 @@ export class CronStore {
     return rows.map((r) => this.hydrate(r)).filter((j): j is CronJob => j !== null);
   }
 
+  /**
+   * The next job to fire. A blocked person's are passed over and stay as they
+   * are: once unblocked they are due again, as after the daemon was down.
+   */
   nextDue(): CronJob | null {
+    const held = JSON.stringify(this.blockedSessions());
     // Skip past any corrupt rows (hydrate quarantines them, so this loop
     // is bounded — each iteration either returns or removes one row).
     for (;;) {
       const row = this.db
-        .query("SELECT * FROM jobs WHERE status='active' ORDER BY next_fire_ms ASC LIMIT 1")
-        .get() as RawRow | undefined;
+        .query(
+          `SELECT * FROM jobs WHERE status='active'
+             AND session_key NOT IN (SELECT value FROM json_each(?))
+           ORDER BY next_fire_ms ASC LIMIT 1`,
+        )
+        .get(held) as RawRow | undefined;
       if (!row) return null;
       const job = this.hydrate(row);
       if (job) return job;
     }
+  }
+
+  private blockedSessions(): string[] {
+    if (!anyoneBlocked()) return [];
+    return this.db
+      .query<{ k: string }, []>("SELECT DISTINCT session_key AS k FROM jobs WHERE status='active'")
+      .all()
+      .map((row) => row.k)
+      .filter(isBlocked);
   }
 
   cancel(id: string): boolean {
@@ -688,6 +708,22 @@ export class CronStore {
       });
     }
     return fires;
+  }
+
+  /** Every job of a conversation and its tasks, and what is kept of each firing. Returns how many jobs. */
+  erase(sessionKey: string): number {
+    const mine = threadsOf(sessionKey);
+    return this.db.transaction(() => {
+      this.db.query(`DELETE FROM job_fires WHERE ${inThreads("session_key")}`).run(...mine);
+      this.db.query(`DELETE FROM fresh_fire_notes WHERE ${inThreads("session_key")}`).run(...mine);
+      this.db
+        .query(
+          `DELETE FROM fires_in_flight WHERE ${inThreads("json_extract(job_json, '$.sessionKey')")}`,
+        )
+        .run(...mine);
+      return this.db.query(`DELETE FROM jobs WHERE ${inThreads("session_key")}`).run(...mine)
+        .changes;
+    })();
   }
 
   close(): void {

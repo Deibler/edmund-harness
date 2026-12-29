@@ -1,10 +1,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { extname, join } from "node:path";
+import { type Picture, isSafeToUnpack, measurePicture, runShutIn } from "../media/picture-guard.ts";
 import { log } from "../util/log.ts";
-import { runCommand } from "../util/run-command.ts";
-
-/** sips on one photo takes 20 to 180 ms (2026-12-02 to 12-05); a hung one is let go. */
-const SIPS_TIMEOUT_MS = 30_000;
 
 /**
  * Prep attachment paths for multimodal input to `claude -p`.
@@ -110,19 +107,27 @@ async function prepareOne(path: string, cacheDir: string): Promise<InlineImage |
   const ext = extname(path).toLowerCase();
   let effectivePath = path;
   let mediaType = SUPPORTED[ext] ?? null;
-
-  if (!mediaType && CONVERTIBLE.has(ext)) {
-    const converted = await convertToJpeg(path, cacheDir);
-    if (!converted) return null;
-    effectivePath = converted;
-    mediaType = "image/jpeg";
-  }
-  if (!mediaType) {
+  if (!mediaType && !CONVERTIBLE.has(ext)) {
     log.warn("inline-images", "skip unsupported format", { path, ext });
     return null;
   }
 
-  const bounded = await enforceMaxDim(effectivePath, cacheDir);
+  // Read before anything here unpacks it. One that is refused is left out as an
+  // unreadable one is: the turn goes on, and the envelope still names the file.
+  const picture = await measurePicture(path);
+  if (picture && !isSafeToUnpack(path, picture)) {
+    log.warn("inline-images", "skip unsafe to unpack", { path, ...picture });
+    return null;
+  }
+
+  if (!mediaType) {
+    const converted = picture && (await convertToJpeg(path, cacheDir));
+    if (!converted) return null;
+    effectivePath = converted;
+    mediaType = "image/jpeg";
+  }
+
+  const bounded = await enforceMaxDim(effectivePath, picture, cacheDir);
   if (bounded && bounded !== effectivePath) {
     effectivePath = bounded;
     mediaType = "image/jpeg";
@@ -161,17 +166,21 @@ async function prepareOne(path: string, cacheDir: string): Promise<InlineImage |
  * we resized. Cached by basename + dim so repeated turns on the same source
  * don't re-run sips.
  */
-async function enforceMaxDim(sourcePath: string, cacheDir: string): Promise<string | null> {
-  const dims = await readDimensions(sourcePath);
+async function enforceMaxDim(
+  sourcePath: string,
+  dims: Picture | null,
+  cacheDir: string,
+): Promise<string | null> {
   if (!dims) return sourcePath;
   if (dims.width <= MAX_IMAGE_DIM && dims.height <= MAX_IMAGE_DIM) return sourcePath;
 
   const base = sourcePath.split("/").pop() ?? "image";
   const outPath = join(cacheDir, `${base}.cap${MAX_IMAGE_DIM}.jpg`);
   if (existsSync(outPath)) return outPath;
-  const res = await runCommand(
-    ["sips", "-Z", String(MAX_IMAGE_DIM), "-s", "format", "jpeg", sourcePath, "--out", outPath],
-    { timeoutMs: SIPS_TIMEOUT_MS },
+  const res = await runShutIn(
+    "/usr/bin/sips",
+    ["-Z", String(MAX_IMAGE_DIM), "-s", "format", "jpeg", sourcePath, "--out", outPath],
+    { from: sourcePath, to: outPath },
   );
   if (res.code !== 0) {
     log.warn("inline-images", "sips downscale failed", {
@@ -184,17 +193,6 @@ async function enforceMaxDim(sourcePath: string, cacheDir: string): Promise<stri
   return existsSync(outPath) ? outPath : sourcePath;
 }
 
-async function readDimensions(path: string): Promise<{ width: number; height: number } | null> {
-  const res = await runCommand(["sips", "-g", "pixelWidth", "-g", "pixelHeight", path], {
-    timeoutMs: SIPS_TIMEOUT_MS,
-  });
-  if (res.code !== 0) return null;
-  const w = res.stdout.match(/pixelWidth:\s*(\d+)/);
-  const h = res.stdout.match(/pixelHeight:\s*(\d+)/);
-  if (!w || !h) return null;
-  return { width: Number(w[1]), height: Number(h[1]) };
-}
-
 /**
  * Convert an unsupported source image to JPEG in the cache dir. Returns the
  * output path on success or null if sips wasn't available / conversion failed.
@@ -205,9 +203,11 @@ async function convertToJpeg(sourcePath: string, cacheDir: string): Promise<stri
   const base = sourcePath.split("/").pop() ?? "image";
   const outPath = join(cacheDir, `${base}.inline.jpg`);
   if (existsSync(outPath)) return outPath;
-  const res = await runCommand(["sips", "-s", "format", "jpeg", sourcePath, "--out", outPath], {
-    timeoutMs: SIPS_TIMEOUT_MS,
-  });
+  const res = await runShutIn(
+    "/usr/bin/sips",
+    ["-s", "format", "jpeg", sourcePath, "--out", outPath],
+    { from: sourcePath, to: outPath },
+  );
   if (res.code !== 0) {
     log.warn("inline-images", "sips conversion failed", {
       path: sourcePath,

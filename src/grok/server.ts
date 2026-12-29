@@ -1,4 +1,5 @@
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
+import { nobodysPages } from "../sessions/blocked.ts";
 import { withAccessLog } from "../util/access-log.ts";
 import { log } from "../util/log.ts";
 import {
@@ -66,6 +67,11 @@ const MAX_BODY_BYTES = 32 * 1024;
 const MCP_PATHS = new Set(["/mcp", "/grok/mcp"]);
 const FAILURE_WINDOW_MS = 10 * 60_000;
 
+const door = {
+  name: "grok",
+  closed: nobodysPages("a connector with a key calls here; it serves nobody a page"),
+};
+
 export function startGrokServer(opts: GrokServerOptions): { stop: () => void; port: number } {
   const failures = new RateLimiter(opts.maxAuthFailures, FAILURE_WINDOW_MS);
   const requests = new RateLimiter(opts.requestsPerMinute, 60_000);
@@ -80,7 +86,7 @@ export function startGrokServer(opts: GrokServerOptions): { stop: () => void; po
     port: opts.port,
     // The slowest legitimate call is the answer timeout plus a turn's tail.
     idleTimeout: 60,
-    fetch: withAccessLog("grok", async (req: Request) => {
+    fetch: withAccessLog(door, async (req: Request) => {
       const url = new URL(req.url);
       const source = sourceOf(req);
 
