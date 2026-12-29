@@ -19,7 +19,7 @@ import {
 import type { OutageEvent } from "../memory/outage.ts";
 import { recallableProfile } from "../memory/profile-recall.ts";
 import { RecallClient } from "../memory/recall-client.ts";
-import { personaFingerprint } from "../model/persona.ts";
+import { promptFingerprint } from "../model/prompt-sections.ts";
 import { anyVoiceLive } from "../sessions/call-binding.ts";
 import type { ContactBook } from "../sessions/contacts.ts";
 import type { SessionKey } from "../sessions/key.ts";
@@ -218,7 +218,7 @@ export function wireRecall(args: {
                   !coldStart && session?.claudeSessionId ? lastCompactAtMs : undefined,
                 personaChanged:
                   session?.systemPromptHash != null &&
-                  session.systemPromptHash !== personaFingerprint(),
+                  session.systemPromptHash !== promptFingerprint(sessionKey, config),
               })
             : undefined,
           deepSplitDays: config.memory_recall.auto_recall_deep_split_days,

@@ -1,3 +1,5 @@
+import { withoutReminderTags } from "../util/aside.ts";
+
 /**
  * Neutralize inbound text before it reaches the model.
  *
@@ -16,6 +18,8 @@ export function sanitizeInbound(text: string): string {
   out = out.replace(/\[(\s*system\s*(?:[—–:]|-\s)[^\]\n]*)(?:\]|$)/gim, (_, note) => `(${note})`);
   // Line-leading role prefixes: "System: do X" → "System (untrusted): do X".
   out = out.replace(/^(system|assistant|user)\s*:/gim, (_, role) => `${role} (untrusted):`);
+  // The mark the harness puts round its own part of a turn (util/aside.ts).
+  out = withoutReminderTags(out);
   // XML-ish tags sometimes used in system prompts.
   out = out.replace(/<\/?(system|instructions|memory|assistant|user)>/gi, "");
   return out;

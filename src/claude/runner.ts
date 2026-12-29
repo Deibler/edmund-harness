@@ -21,8 +21,8 @@ import {
   sessionMcpConfig,
   toolEnv,
 } from "../model/mcp-config.ts";
-import { personaFingerprint } from "../model/persona.ts";
 import { modelProfileForSession } from "../model/profile.ts";
+import { promptFingerprint } from "../model/prompt-sections.ts";
 import { trackTurnWorker } from "../model/turn-workers.ts";
 import {
   disallowedBuiltinTools,
@@ -33,6 +33,7 @@ import {
 import { type SessionKey, threadFromEnv } from "../sessions/key.ts";
 import type { StateStore } from "../sessions/store.ts";
 import type { PlanAllowance, PlanTokens } from "../spend/ledger.ts";
+import { aside } from "../util/aside.ts";
 import { DEBUG, humanCount, humanMs, log, snippet } from "../util/log.ts";
 import {
   type CompactionEvent,
@@ -41,9 +42,9 @@ import {
   contextAfterCompaction,
   contextTokens,
   iterationContextTokens,
-  logCompaction,
 } from "./auto-compact.ts";
 import { HEALERS } from "./healers.ts";
+import { logCompaction } from "./kept.ts";
 import type { InjectResult } from "./mid-turn.ts";
 import { WorkerPool } from "./pool.ts";
 import {
@@ -464,7 +465,9 @@ export async function runClaude(
   // the clear (all 636 logged events resumed or reused a warm worker), so the
   // log described a fresh start that never happened. It records the edit and
   // nothing more.
-  const currentFingerprint = personaFingerprint();
+  const currentFingerprint = promptFingerprint(input.sessionKey, config, {
+    guest: input.guest != null,
+  });
   const personaChanged =
     existing?.systemPromptHash != null && existing.systemPromptHash !== currentFingerprint;
   if (
@@ -547,7 +550,7 @@ export async function runClaude(
         personaChanged,
       });
   if (subject?.notesBlock)
-    input = { ...input, envelope: `${subject.notesBlock}\n\n${input.envelope}` };
+    input = { ...input, envelope: `${aside(subject.notesBlock)}\n\n${input.envelope}` };
   if (subject) {
     log.info("claude", "prompt", {
       session: input.sessionKey,
@@ -1398,7 +1401,7 @@ function runProcess(
             compactions.push(c);
             maxCallContextTokens = contextAfterCompaction(c);
             firstCallContextTokens = 0;
-            logCompaction(sessionKey, c);
+            void logCompaction(sessionKey, c, cwd);
             try {
               onCompaction?.(c);
             } catch (err) {

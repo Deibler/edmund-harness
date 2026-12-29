@@ -95,6 +95,7 @@ import type { InboundMessage } from "./imessage/types.ts";
 import { startWatcher } from "./imessage/watcher.ts";
 import * as intSettings from "./integrations/settings.ts";
 import { backendForModel } from "./model/backend.ts";
+import { setGroupMembers } from "./model/prompt-sections.ts";
 import { cliModelRoles } from "./model/roles.ts";
 import { activeFreshRun } from "./model/runner.ts";
 import { snapshotPathFor, subjectCoverage } from "./model/subject-freeze.ts";
@@ -702,7 +703,7 @@ async function main() {
           .map((worker) => worker.pid)
           .filter((pid): pid is number => pid !== null),
       // A live call counts: see boot/busy.ts.
-      isBusy: daemonBusy,
+      isBusy: () => daemonBusy(locks),
       evictIdleWorker: evictIdleWorkerForMemory,
       trimEmbeddings: recall.trim,
       collectMemory: () => ({
@@ -823,6 +824,9 @@ async function main() {
   // A thread set aside while turns ran on the other CLI is shown what it
   // missed when it is carried on: this is what reads that.
   wireThreadGap(deps, config.paths.data_dir);
+  // A section of the prompt kept to some people reaches a group only when
+  // everyone in it is one of them.
+  setGroupMembers((chatGuid) => getGroupParticipants(chatDb, chatGuid));
 
   // ── The website ───────────────────────────────────────────────────────
   // Inert unless [webchat].enabled: no store, no listener, no tools. A person
@@ -1122,7 +1126,7 @@ async function main() {
   // route into a session.
   const integrationRuntimes = await startIntegrationRuntimes({
     config,
-    isBusy: daemonBusy,
+    isBusy: () => daemonBusy(locks),
     fireSystemEvent: (sessionKey, systemEvent, opts) => {
       crons.create({
         sessionKey,
@@ -1694,7 +1698,7 @@ async function main() {
     restartWatch = startRestartWatch({
       dataDir,
       logsDir: resolve(config.paths.logs_dir),
-      isIdle: () => !shuttingDown && activeSessions.size === 0 && !anyVoiceLive(),
+      isIdle: () => !shuttingDown && activeSessions.size === 0 && !daemonBusy(locks),
       notify: wake,
     });
   }

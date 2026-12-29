@@ -27,6 +27,7 @@ import {
 } from "node:fs";
 import { basename, join } from "node:path";
 import { isGuestTier, parseSessionTier } from "../security/policy.ts";
+import { asideShown, outsideAsides } from "../util/aside.ts";
 
 /** Hidden, so that nothing which lists a conversation's files for a person
  *  shows it, and recall, which has the words already, does not index it. */
@@ -103,11 +104,12 @@ export function buildWorkRecord(transcript: string): string | null {
   let first = "";
   let last = "";
   const add = (when: string, who: string, body: string) => {
-    const text = body.trim();
     // The CLI's own notes to the model (its environment, its skills) are no
-    // part of the conversation.
-    if (!text || (text.startsWith("<system-reminder>") && text.endsWith("</system-reminder>")))
-      return;
+    // part of the conversation, and stand alone. The harness's part of a turn
+    // stands beside a header or somebody's words, and is kept: the record is
+    // the one place it is still whole after the compaction.
+    if (!outsideAsides(body)) return;
+    const text = asideShown(body).trim();
     first ||= when;
     last = when || last;
     parts.push(`### ${when} ${who}\n${text}`);

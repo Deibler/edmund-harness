@@ -6,6 +6,7 @@ import { unavailableIntegrationSkills } from "../integrations/host.ts";
 import { skillVisibleTo } from "./author.ts";
 import { type InstallRecord, readDb } from "./installer.ts";
 import { skillDirectories } from "./paths.ts";
+import { pluginSkills } from "./plugins.ts";
 import { type SkillGroup, skillGroupOf } from "./provenance.ts";
 
 /**
@@ -39,19 +40,25 @@ export function skillManifestPath(dir: string): string {
 }
 
 /**
- * One single-line value from the frontmatter, the block between the two
- * `---` lines that open a manifest. Skills do not use multi-line values.
+ * One value from the frontmatter, the block between the two `---` lines that
+ * open a manifest.
  */
 function frontmatterValue(md: string, key: string): string | null {
   const fm = md.match(/^---\n([\s\S]*?)\n---/);
   if (!fm?.[1]) return null;
-  const line = fm[1].split("\n").find((l) => l.trim().toLowerCase().startsWith(`${key}:`));
-  if (!line) return null;
-  const value = line
-    .replace(/^[^:]*:\s*/, "")
-    .trim()
-    .replace(/^["']|["']$/g, "");
-  return value || null;
+  const lines = fm[1].split("\n");
+  const at = lines.findIndex((l) => l.trim().toLowerCase().startsWith(`${key}:`));
+  if (at === -1) return null;
+  const value = lines[at]!.replace(/^[^:]*:\s*/, "").trim();
+  // `key: >` and the indented lines under it: how a plugin's skills write a
+  // long description.
+  if (/^[>|][+-]?$/.test(value)) {
+    const rest = lines.slice(at + 1);
+    const end = rest.findIndex((l) => l.trim() && !/^\s/.test(l));
+    const block = (end === -1 ? rest : rest.slice(0, end)).map((l) => l.trim());
+    return block.filter(Boolean).join(" ") || null;
+  }
+  return value.replace(/^["']|["']$/g, "") || null;
 }
 
 export type SkillOnDisk = {
@@ -119,5 +126,20 @@ export function visibleSkills(input: {
     if (!skillVisibleTo(record, input.sessionKey) || hidden.has(skill.name)) continue;
     out.push({ ...skill, record, group: skillGroupOf(record, input.sessionKey) });
   }
-  return out;
+  for (const s of pluginSkills(input.config)) {
+    if (!s.listed || out.some((o) => o.name === s.name)) continue;
+    const md = readFileSync(join(s.dir, "SKILL.md"), "utf8");
+    // The plugin's own line first: it says what the plugin is for, where its
+    // entry skill says how to begin, and the index shows only the start.
+    const about = [s.plugin, frontmatterValue(md, "description")].filter(Boolean).join(" ");
+    out.push({
+      name: s.name,
+      description: about || "(no description)",
+      when: frontmatterValue(md, "when"),
+      dir: s.dir,
+      record: undefined,
+      group: "system",
+    });
+  }
+  return out.sort((a, b) => a.name.localeCompare(b.name));
 }

@@ -9,6 +9,7 @@ import {
   summarizeManagedProcesses,
 } from "../src/boot/resource-governor.ts";
 import { bindVoice, clearVoiceBindings, unbindVoice } from "../src/sessions/call-binding.ts";
+import { SessionLocks } from "../src/sessions/locks.ts";
 
 const MIB = 1024 * 1024;
 
@@ -167,7 +168,7 @@ describe("resource governor actions", () => {
     };
     bindVoice("imessage:dm:+15550100", binding);
     try {
-      const h = harness({ isBusy: daemonBusy, rssMiB: 9 });
+      const h = harness({ isBusy: () => daemonBusy(new SessionLocks()), rssMiB: 9 });
       for (let i = 0; i < 6; i++) {
         await h.governor.tick();
         h.advance();

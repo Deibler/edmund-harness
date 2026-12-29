@@ -197,7 +197,7 @@ const MESSAGE_ID = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12
  * The message `reply_to` names: by its id, or by a few words of its text.
  *
  * The note that shows a message to a running turn gives its id and says to
- * reply to "the id above" (mid-turn.ts), and this took only words: 5 of the 8
+ * reply to the id it named (mid-turn.ts), and this took only words: 5 of the 8
  * replies sent with `reply_to` in a month passed the id, and all 5 were
  * refused. An id is taken only for a message in this conversation, because
  * the reply is sent to the chat the message is in.

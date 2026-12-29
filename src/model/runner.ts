@@ -10,11 +10,13 @@ import type { SessionKey } from "../sessions/key.ts";
 import { endScreenHold, screenLockPath } from "../sessions/screen-lock.ts";
 import type { StateStore } from "../sessions/store.ts";
 import { noteTurnStart } from "../sessions/turn-origin.ts";
+import { aside } from "../util/aside.ts";
 import { humanCount, log, shortSession } from "../util/log.ts";
 import { type ModelBackend, backendForModel } from "./backend.ts";
 import { classifyError } from "./failure-class.ts";
 import { codexPersonaChanged } from "./persona.ts";
 import { modelProfileForSession } from "./profile.ts";
+import { promptFingerprint } from "./prompt-sections.ts";
 import {
   type ThreadPlan,
   gapFits,
@@ -212,7 +214,8 @@ function sessionTransition(
   const promptHash = transition.write ? transition.write.promptHash : existing?.systemPromptHash;
   const cold =
     transition.sessionId === null ||
-    (backend === "codex" && codexPersonaChanged(transition.sessionId, promptHash));
+    (backend === "codex" &&
+      codexPersonaChanged(transition.sessionId, promptHash, promptFingerprint(sessionKey, config)));
   return { profile, backend, transition, cold };
 }
 
@@ -297,7 +300,10 @@ export function showWhatThreadMissed(input: RunInput, store: StateStore): Missed
     since: new Date(behindSinceMs).toISOString(),
   });
   return {
-    input: { ...input, envelope: `${threadGapBlock(gap, behindSinceMs)}\n\n${input.envelope}` },
+    input: {
+      ...input,
+      envelope: `${aside(threadGapBlock(gap, behindSinceMs))}\n\n${input.envelope}`,
+    },
     behindSinceMs,
     resumesThread,
     shown: true,
@@ -385,7 +391,7 @@ export async function runModel(
   const missed = showWhatThreadMissed(input, store);
   input = missed.input;
   const leaveIt = leaveItNote(rawInput.sessionKey);
-  if (leaveIt) input = { ...input, envelope: `${leaveIt}\n\n${input.envelope}` };
+  if (leaveIt) input = { ...input, envelope: `${aside(leaveIt)}\n\n${input.envelope}` };
 
   noteScreenTurn(config, rawInput.sessionKey, rawInput.cronJob ?? null);
   // The relay tools read this when the model calls them (relay/relay.ts).

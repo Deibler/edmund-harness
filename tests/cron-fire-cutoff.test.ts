@@ -20,6 +20,7 @@ import type { runModel } from "../src/model/runner.ts";
 import { CUT_OFF_NOTE, fireJob, wakeEnvelope } from "../src/scheduler/fire.ts";
 import { SessionLocks } from "../src/sessions/locks.ts";
 import { StateStore } from "../src/sessions/store.ts";
+import { asideShown } from "../src/util/aside.ts";
 
 const root = mkdtempSync(join(tmpdir(), "cron-fire-cutoff-"));
 const sandboxWas = process.env.EDMUND_SANDBOX_ROOT;
@@ -151,7 +152,7 @@ describe("a wake-up handled a second time", () => {
     expect(CUT_OFF_NOTE).toContain("Do not send or do any of it again");
     expect(CUT_OFF_NOTE).toContain("empty reply");
     const job = { sessionKey: KEY, systemEvent: "Reminder: x" } as CronJob;
-    expect(wakeEnvelope(job, "[Scheduled event]", null, null)).toBe(
+    expect(asideShown(wakeEnvelope(job, "[Scheduled event]", null, null))).toBe(
       "[Scheduled event]\n\nReminder: x",
     );
   });

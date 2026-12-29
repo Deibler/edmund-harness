@@ -124,14 +124,27 @@ describe("tiers", () => {
 });
 
 describe("host access", () => {
-  test("sandboxed removes every filesystem and shell built-in, full keeps only Task out", () => {
-    expect(disallowedBuiltinTools("full", false)).toBe("Task");
-    expect(disallowedBuiltinTools("sandboxed", false)).toBe(
-      "Task Bash Read Write Edit NotebookEdit Glob Grep",
-    );
-    expect(disallowedBuiltinTools("full", true)).toBe(
-      "Task Bash Read Write Edit NotebookEdit Glob Grep",
-    );
+  const out = (access: "full" | "sandboxed", guest: boolean) =>
+    new Set(disallowedBuiltinTools(access, guest).split(" "));
+  const HOST = ["Bash", "Read", "Write", "Edit", "NotebookEdit", "Glob", "Grep"];
+
+  test("sandboxed and guests lose every filesystem and shell built-in; full keeps them", () => {
+    for (const tool of HOST) {
+      expect(out("full", false).has(tool)).toBe(false);
+      expect(out("sandboxed", false).has(tool)).toBe(true);
+      expect(out("full", true).has(tool)).toBe(true);
+    }
+  });
+
+  test("nobody carries the built-ins this harness does its own way", () => {
+    for (const list of [out("full", false), out("sandboxed", false), out("full", true)]) {
+      // Skill brings the CLI's list of every plugin's skills with it.
+      for (const tool of ["Task", "Skill", "Workflow", "ScheduleWakeup", "CronCreate"]) {
+        expect(list.has(tool)).toBe(true);
+      }
+      // Deferred tools are loaded through this one.
+      expect(list.has("ToolSearch")).toBe(false);
+    }
   });
   test("a sandboxed worker inherits an allowlisted environment", () => {
     const saved = { ...process.env };

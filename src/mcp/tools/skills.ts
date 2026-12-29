@@ -10,6 +10,7 @@ import { type ConsentDeps, consentState, recordDecision, serveAsk } from "../../
 import { WHEN_MAX_CHARS } from "../../skills/index-text.ts";
 import { categoryOf, readDb } from "../../skills/installer.ts";
 import { skillDirectoryForRecord } from "../../skills/paths.ts";
+import { pluginSkillFooter, pluginSkills } from "../../skills/plugins.ts";
 import { GROUP_BLURB, SKILL_GROUPS, type SkillGroup } from "../../skills/provenance.ts";
 import { publishSkill, unpublishSkill } from "../../skills/publish.ts";
 import { recordSkillRead } from "../../skills/usage.ts";
@@ -171,7 +172,11 @@ export function loadSkill(ctx: ToolContext, name: string): LoadedSkill {
   };
   const db = readDb(dbPath);
   const rec = db.skills[name];
-  const path = skillManifestPath(skillDirectoryForRecord(SKILLS_ROOT, name, rec));
+  let path = skillManifestPath(skillDirectoryForRecord(SKILLS_ROOT, name, rec));
+  const plugin = existsSync(path)
+    ? undefined
+    : pluginSkills(ctx.config).find((s) => s.name === name);
+  if (plugin) path = join(plugin.dir, "SKILL.md");
   if (!existsSync(path)) return { ok: false, reply: `no such skill: ${name}`, isError: true };
   if (rec?.disabled) {
     return { ok: false, reply: `skill ${name} is disabled by operator`, isError: true };
@@ -203,7 +208,8 @@ export function loadSkill(ctx: ToolContext, name: string): LoadedSkill {
     }
   }
   const dir = dirname(path);
-  const body = readFileSync(path, "utf8") + referencesFooter(dir);
+  const body =
+    readFileSync(path, "utf8") + referencesFooter(dir) + (plugin ? pluginSkillFooter(dir) : "");
   // Record the read. This is the only signal the harness has for which skills
   // are earning their place in the catalogue, and the retirement pass depends
   // on it. Written after every gate, so a withheld body is never counted.

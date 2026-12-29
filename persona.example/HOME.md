@@ -8,6 +8,10 @@
   office, a workshop. Then questions like "is the trash out?", "what's the
   door code?", or "when does the lease end?" get answered instead of deflected.
 
+  Only the operator's own conversation gets this, until `[[prompt_sections]]`
+  in config.toml names more people. Keep it short, and put what is rarely
+  needed in a second file (`reference`) that is opened on request.
+
   Everything below is a placeholder. Replace or delete.
 -->
 

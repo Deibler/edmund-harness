@@ -33,6 +33,7 @@ import {
 import type { EchoCache } from "../src/sessions/echo-cache.ts";
 import { SessionLocks } from "../src/sessions/locks.ts";
 import { StateStore } from "../src/sessions/store.ts";
+import { asideShown } from "../src/util/aside.ts";
 
 const KEY = "imessage:dm:+15550100001";
 
@@ -116,7 +117,9 @@ describe("a wake-up in a conversation on a call", () => {
       onTurnSettled: () => {},
       envelopeBlock: () => "[On a FaceTime call with Dana: it is ringing on their end]",
     });
-    const lines = wakeEnvelope(job, "[Scheduled event]", null, "Recent thread").split("\n");
+    const lines = asideShown(wakeEnvelope(job, "[Scheduled event]", null, "Recent thread")).split(
+      "\n",
+    );
     expect(lines).toEqual([
       "[Scheduled event]",
       "",
@@ -129,7 +132,7 @@ describe("a wake-up in a conversation on a call", () => {
   });
 
   test("off a call, it says nothing about one", () => {
-    expect(wakeEnvelope(job, "[Scheduled event]", null, null)).toBe(
+    expect(asideShown(wakeEnvelope(job, "[Scheduled event]", null, null))).toBe(
       "[Scheduled event]\n\n[FaceTime] It is ringing.",
     );
   });

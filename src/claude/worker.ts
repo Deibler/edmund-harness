@@ -11,8 +11,8 @@ import {
   contextAfterCompaction,
   contextTokens,
   iterationContextTokens,
-  logCompaction,
 } from "./auto-compact.ts";
+import { logCompaction } from "./kept.ts";
 import { type InjectResult, recordSeenMidTurn } from "./mid-turn.ts";
 
 /**
@@ -353,6 +353,7 @@ export class Worker {
   private deathHandlers: Array<(reason: string) => void> = [];
   private idleMs: number;
   private sessionKey: string;
+  private readonly cwd: string;
   private resumedProcess: boolean;
   /** Cold-start timing, logged once on the first streamed event: how long
    *  the CLI took to load (spawn to first init) and how long until the model
@@ -365,6 +366,7 @@ export class Worker {
   constructor(args: WorkerSpawnArgs) {
     this.idleMs = args.perTurnIdleMs;
     this.sessionKey = args.sessionKey;
+    this.cwd = args.cwd;
     this.resumedProcess = args.argv.includes("--resume");
 
     // Spawn-line moved to DEBUG: the pool emits MISS (cold spawn) for the
@@ -839,7 +841,7 @@ export class Worker {
       this.pending.compactions.push(c);
       this.pending.maxCallContextTokens = contextAfterCompaction(c);
       this.pending.firstCallContextTokens = 0;
-      logCompaction(this.sessionKey, c);
+      void logCompaction(this.sessionKey, c, this.cwd);
       try {
         this.pending.onCompaction?.(c);
       } catch (err) {

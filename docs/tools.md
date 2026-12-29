@@ -62,6 +62,10 @@ imagent drops still returns cleanly, so "accepted" is not the outcome.
 `remember_about_subject`, `remember_about_self`, `read_self_memory`,
 `update_self_memory`. See [memory.md](memory.md).
 
+`read_section_details` opens the longer file behind a section of the prompt. A
+conversation has it only when it is in the audience of a section that has one
+(`[[prompt_sections]]`, [configuration.md](configuration.md)).
+
 ## Generation and media
 
 | Tool | What it does |

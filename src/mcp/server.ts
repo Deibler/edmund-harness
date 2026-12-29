@@ -34,6 +34,7 @@ import { memoryTools } from "./tools/memory.ts";
 import { messageTools } from "./tools/message.ts";
 import { missionTools } from "./tools/missions.ts";
 import { personTools } from "./tools/person.ts";
+import { promptSectionTools } from "./tools/prompt-sections.ts";
 import { semanticRecallTools } from "./tools/semantic-recall.ts";
 import { shelfTools } from "./tools/shelf.ts";
 import { skillRegistryTools } from "./tools/skill-registry.ts";
@@ -326,6 +327,7 @@ function assembleByTier(ctx: ToolContext): ToolDef[] {
     ...generationTools(ctx),
     ...webTools(ctx),
     ...(guest ? [] : memoryTools(ctx)),
+    ...(subagent || guest ? [] : promptSectionTools(ctx)),
     ...backgroundTools(ctx),
     ...(guest ? [] : contactsTools(ctx)),
     ...(guest ? [] : errandTools(ctx)),

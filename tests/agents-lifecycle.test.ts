@@ -48,6 +48,7 @@ import { BG_EXECUTORS } from "../src/background/registry.ts";
 import { spawnBgJob } from "../src/background/spawn.ts";
 import { CronStore } from "../src/cron/store.ts";
 import type { ToolContext } from "../src/mcp/context.ts";
+import { disallowedBuiltinTools } from "../src/security/policy.ts";
 
 const root = join(import.meta.dir, "..");
 const dirs: string[] = [];
@@ -349,7 +350,7 @@ describe("a team reports once", () => {
     const argv = JSON.parse(readFileSync(synth.resultPath, "utf8")) as string[];
     expect(argv[argv.indexOf("--model") + 1]).toBe("claude-configured-7");
     expect(argv[argv.indexOf("--plugin-dir") + 1]).toBe(plugin);
-    expect(argv[argv.indexOf("--disallowedTools") + 1]).toBe("Task");
+    expect(argv[argv.indexOf("--disallowedTools") + 1]).toBe(disallowedBuiltinTools("full", false));
   }, 20_000);
 
   test("the daemon's reaper hands follow-ons the env an MCP child would get", () => {

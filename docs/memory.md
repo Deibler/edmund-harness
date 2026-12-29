@@ -11,7 +11,8 @@ every design choice on this page.
 
 | Layer | Where | When the model sees it | Who writes it |
 |---|---|---|---|
-| Identity, character, home, venue rules | `persona/IDENTITY.md`, `SOUL.md`, `HOME.md`, `VENUE_*.md` | Every turn | You, and the model through `remember_about_self` |
+| Identity, character, venue rules | `persona/IDENTITY.md`, `SOUL.md`, `VENUE_*.md` | Every turn | You, and the model through `remember_about_self` |
+| Audience sections, such as home | `persona/HOME.md` and any file `[[prompt_sections]]` names | Every turn, for the people it is for | You |
 | Operating rules | `persona/AGENTS.md` | Referenced every turn | You, and `update_self_memory` |
 | Person file | `persona/people/<slug>.md` | Every DM turn with that person | Scaffolded on first contact; the maintainer appends; the model can edit |
 | Group file | `persona/groups/<slug>.md` | Every turn in that group | Same as person files |

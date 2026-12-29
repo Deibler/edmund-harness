@@ -94,9 +94,11 @@ job_loaded() {
 
 # One top-level field of `launchctl print` for a job: "pid", "state",
 # "minimum runtime" (its ThrottleInterval). Empty when the job has none.
+# Reads to the end: leaving early breaks launchctl's pipe, and with pipefail
+# that ended the whole script (141) when the machine was busy.
 job_field() {
   launchctl print "$DOMAIN/$1" 2>/dev/null | awk -F' = ' -v want="$2" '
-    /^\t[^\t]/ { key = $1; sub(/^\t/, "", key); if (key == want) { print $2; exit } }'
+    /^\t[^\t]/ { key = $1; sub(/^\t/, "", key); if (key == want && !found++) print $2 }'
 }
 
 # Seconds a process has been running, from ps (`[[dd-]hh:]mm:ss`). Empty when

@@ -42,6 +42,7 @@ import type { SessionLocks } from "../sessions/locks.ts";
 import type { StateStore } from "../sessions/store.ts";
 import { skillIndexFor } from "../skills/index-text.ts";
 import { recordSpend, resumedRunSpend } from "../spend/ledger.ts";
+import { aside, labelled, withoutReminderTags } from "../util/aside.ts";
 import { envelopeStamp } from "../util/clock.ts";
 import { beginTurn, endTurn, withLogContext } from "../util/log-context.ts";
 import { humanMs, log, snippet } from "../util/log.ts";
@@ -425,17 +426,27 @@ export function wakeEnvelope(
   thread: string | null,
   /** CUT_OFF_NOTE, for a wake-up being handled a second time. */
   cutOffNote: string | null = null,
+  /** FRESH_CONTEXT_NOTE, for a job in a session of its own. */
+  freshNote: string | null = null,
 ): string {
   const call = voiceBindingFor(job.sessionKey)?.envelopeBlock() ?? null;
-  return [
+  // Somebody else's words, passed along. They are not the harness's to say, so
+  // they stand outside, between what goes before and what comes after.
+  if (parseInboundDepth(job.systemEvent) > 0)
+    return [
+      aside(freshNote),
+      header,
+      withoutReminderTags(job.systemEvent),
+      aside([cutOffNote, call, reception, thread].filter(Boolean).join("\n\n")),
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+  // The header says a job fired and when. What it asks and what came with it
+  // is ours, and goes when the conversation is compacted (util/aside.ts).
+  return labelled(
     header,
-    "",
-    job.systemEvent,
-    ...(cutOffNote ? ["", cutOffNote] : []),
-    ...(call ? ["", call] : []),
-    ...(reception ? ["", reception] : []),
-    ...(thread ? ["", thread] : []),
-  ].join("\n");
+    [freshNote, job.systemEvent, cutOffNote, call, reception, thread].filter(Boolean).join("\n\n"),
+  );
 }
 
 async function runAndDeliver(
@@ -494,10 +505,11 @@ async function runAndDeliver(
   const header = scheduledEventHeader(job.nextFireMs, now, latenessNote);
   const wake = wakeEnvelope(
     job,
-    fresh ? `${header}\n${FRESH_CONTEXT_NOTE}` : header,
+    header,
     reception,
     thread,
     opts.cutOff ? (fresh ? FRESH_CUT_OFF_NOTE : CUT_OFF_NOTE) : null,
+    fresh ? FRESH_CONTEXT_NOTE : null,
   );
   // A fire in the conversation's own session is one of its turns: it is
   // told what its fresh jobs sent since the last one (cron/fresh-notes.ts).
@@ -508,7 +520,7 @@ async function runAndDeliver(
         newsOfTasks({ website: opts.website ?? undefined }, job.sessionKey, false),
         opts.whereItIs,
       ];
-  const envelope = [...told, wake].filter(Boolean).join("\n\n");
+  const envelope = [aside(...told), wake].filter(Boolean).join("\n\n");
 
   log.info("cron", `fire ${kind}`, {
     job: job.id,
@@ -716,12 +728,11 @@ function answersThePerson(systemEvent: string): boolean {
 
 /** How a finished result is shown to a turn that is still running. */
 export function resultNote(systemEvent: string): string {
-  return [
+  return labelled(
     "[SYSTEM — a background result arrived while you're working]",
     systemEvent,
-    "",
     "If the person is waiting on this, tell them with send_message before your next tool call, then carry on with your current task. It will not be shown to you again when this turn ends.",
-  ].join("\n");
+  );
 }
 
 export function classifyEvent(systemEvent: string): string {

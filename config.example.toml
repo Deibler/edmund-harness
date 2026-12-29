@@ -28,7 +28,8 @@ timeout_seconds = 180
 effort = "high"
 # Claude Code plugins (directories holding .claude-plugin/plugin.json) loaded
 # into every Claude worker and sub-agent with a shell. Relative to this file.
-# Each plugin's skill descriptions ride along on every turn. Codex: none.
+# Each plugin is one line in the assistant's skill list (a line a skill when it
+# has no skill of its own name) and is opened with `read_skill`.
 # plugin_dirs = ["data/plugins/example-plugin"]
 # Detached research/sub-agent model. Uses the same automatic CLI selection.
 agent_model = "claude-sonnet-5"
@@ -675,6 +676,31 @@ names = ["claude", "edmund-bot"]
 # [[contacts]]
 # name = "Alex"
 # handles = ["+15557654321", "alex@icloud.com"]
+
+# Lists of people, named once, for settings that say who something is for. A
+# person is a phone number with its country code or an email address, never a
+# name; any handle listed for them under [[contacts]] counts as them. An entry
+# can also be a group chat GUID, or one of three words: "operator",
+# "everyone" (every conversation but a guest's) and "mirror".
+[audiences]
+# household = ["+15557654321", "friend@icloud.com"]
+
+# Parts of the system prompt that are for some people only. Each is a file in
+# persona/, and the audience it is for: names from [audiences], or the same
+# entries written out. Nobody else's conversation is told any of it. A group
+# chat gets one when everyone in the group is on the list, and loses it when
+# someone who is not joins. Guests never get one.
+#   reference   a longer file, also in persona/, that stays out of the prompt.
+#               The same people can have the assistant open it.
+# Add as many as you like. Changing who takes a restart; editing a file does
+# not. This controls the prompt, not the disk: with [security]
+# model_host_access = "full", a conversation that has the shell can still read
+# files on this Mac.
+[[prompt_sections]]
+title = "Home"
+file = "HOME.md"
+audience = ["operator"]
+# reference = "HOME-details.md"
 
 # Operator alerts. When the daemon hits something it can't heal (repeated send
 # failures, a wedged bridge), it texts this handle instead of only logging.

@@ -26,7 +26,7 @@ the logs that anything is missing. Copy the directory before your first run.
 | `IDENTITY.md` | every turn | Name, character, voice. The shortest file that matters most. |
 | `SOUL.md` | every turn | Durable memory: who the operator is, recurring facts, the assistant's own evolving opinions. The model appends here over time. |
 | `AGENTS.md` | every turn | Operating rules — red lines, tool discipline, when to act vs ask. |
-| `HOME.md` | every turn | The physical/situational context it lives in. Delete if not useful. |
+| `HOME.md` | every turn, for the people it is for | The physical/situational context it lives in. The operator only, until `[[prompt_sections]]` in `config.toml` says who else. Delete if not useful. |
 | `VENUE_DM.md` | 1-on-1 chats | How to behave in a DM. |
 | `VENUE_GROUP.md` | group chats | How to behave with an audience. |
 | `VENUE_MIRROR.md` | mirror sessions | Spoken + on-glass venue. Only if the mirror integration is installed. |
