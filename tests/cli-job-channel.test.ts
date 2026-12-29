@@ -3,8 +3,14 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { postAsOperator, readChannel, stopAsOperator } from "../cli/commands/job-channel.ts";
+import {
+  linksAsOperator,
+  postAsOperator,
+  readChannel,
+  stopAsOperator,
+} from "../cli/commands/job-channel.ts";
 import { postAsHelper } from "../src/agents/channel.ts";
+import { JobLinks } from "../src/agents/job-links.ts";
 import { JobStore } from "../src/agents/job-store.ts";
 import { AgentStore } from "../src/agents/store.ts";
 
@@ -80,4 +86,21 @@ test("nothing inside a conversation speaks as the operator", () => {
   }
   expect(jobs.lastSeq(job.id)).toBe(before);
   expect(agents.get(prices.id)!.status).toBe("running");
+});
+
+test("says whether a job's link was opened, and turns links off and on for a person", () => {
+  const { job } = running("Monday's roof");
+  const links = new JobLinks(jobs);
+  links.give(job, { title: "A roof", about: "What to buy" });
+  expect(readChannel(jobs, job.id).text).toContain('link: "A roof", not opened');
+  links.looked(A, job.id);
+  expect(readChannel(jobs, job.id).text).toContain('link: "A roof", opened');
+  expect(linksAsOperator(jobs, A, "off", TERMINAL).text).toContain("no links");
+  expect(links.whyNot(A)).not.toBeNull();
+  // Not from inside a conversation, where it would be put down as the operator's word.
+  const inside = { EDMUND_SESSION_KEY: A } as unknown as NodeJS.ProcessEnv;
+  expect(linksAsOperator(jobs, A, "on", inside).ok).toBe(false);
+  expect(linksAsOperator(jobs, A, "maybe", TERMINAL).ok).toBe(false);
+  expect(linksAsOperator(jobs, A, undefined, TERMINAL).text).toContain("no links");
+  expect(linksAsOperator(jobs, A, "on", TERMINAL).text).not.toContain("no links");
 });

@@ -27,6 +27,7 @@ There are 91 core tools. This page groups them; the source files under
 | `activate_typing` | Show the typing indicator |
 | `send_chat_link` | Text the person a sign-in link to [the website](website.md). The model never sees it |
 | `website_sign_ins` | List the browsers signed in there, or sign them out |
+| `job_links` | The link of a job they ask to follow, or no more of them. Only where the website is |
 
 ## iMessage actions
 
@@ -173,7 +174,7 @@ Edmund's side of a job. See [helpers.md](helpers.md).
 
 | Tool | What it does |
 |---|---|
-| `start_job` | Give work to one or more helpers, or add helpers to a job. One can be a copy of the conversation, or wait for something to happen; triggers say what else happens by itself |
+| `start_job` | Give work to one or more helpers, or add helpers to a job. One can be a copy of the conversation, or wait for something to happen; triggers say what else happens by itself. `follow` asks for [a link to watch it by](helpers.md#following-a-job) |
 | `post_to_job` | Answer or tell helpers something, or record a decision. One that had finished takes its work up again |
 | `redirect_helper` | Another task in place of the one a helper has, at once |
 | `mark_wrong` | Strike out something posted that turned out wrong |

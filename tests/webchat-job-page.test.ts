@@ -105,6 +105,28 @@ describe("the drawing of a team", () => {
       }
     }
   });
+  test("leaves a gap in the row between for every line that goes through one", () => {
+    const crossed: string[] = [];
+    for (const across of [3, 4]) {
+      for (let n = 1; n <= 8; n++) {
+        const free = Array.from({ length: n }, (_, i) => helper(`h${i}`));
+        for (const first of ["h0", "h1", "h2"].slice(0, n - 1)) {
+          const last = free.map((h, i) => (i === n - 1 ? waitsFor(h.id, first) : h));
+          for (const team of [free, last]) {
+            const { spots: all } = sceneOf(team, across);
+            for (const s of all) {
+              const from = all.find((o) => s.after.includes(o.helper.id))?.row ?? -1;
+              // Past two rows only the end of the line is drawn (Scene.tsx).
+              if (s.row - from !== 2) continue;
+              const near = all.filter((o) => o.row === s.row - 1 && Math.abs(o.x - s.x) < 12);
+              if (near.length > 0) crossed.push(`${across} across, ${n}: ${s.helper.id}`);
+            }
+          }
+        }
+      }
+    }
+    expect(crossed).toEqual([]);
+  });
   test("draws two that wait for each other, which nothing will ever start", () => {
     expect(spots([waitsFor("a", "b"), waitsFor("b", "a")]).map(([id]) => id)).toHaveLength(2);
   });

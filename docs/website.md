@@ -151,10 +151,32 @@ passwords go, and a line holding a key of this machine is not sent at all.
 An erase leaves the time it happened. Without it the next pass would read the
 last three months of messages and make every topic again.
 
+## A job
+
+Work given to [helpers](helpers.md) has a page of its own, at `#job/<id>` and by
+a link at `/job/<id>`.
+
+- **The team first**: Edmund, who he sent off, and who waits for whom. Then the
+  channel, as a talk between them. Pressing one shows what it was asked, each
+  step it took and what it posted, at `#agent/<id>` on the same page.
+- **Once it is over**, what came of it stands on top, with the files.
+- **What is written there goes to Edmund**, who directs the helpers. Anyone may
+  stop a helper or the whole job; Edmund is told.
+- **Only the operator reads the channel**, for the reason under "Whose eyes"
+  below. Everyone else sees the team, who started and finished, and each kind
+  of step.
+- **The page asks every two seconds** while the job goes on, and is answered in
+  a word when nothing has changed.
+- **The link signs nobody in** (`dashboard/server/chat/job-link.ts`). Signed
+  out, it asks for the code as the site does and then opens the job, also when
+  they come in by a sign-in link in another tab. Its preview has the title and
+  the picture made for it. For a job that is not there, or whose person may not
+  use the site, it is the site's own page, word for word.
+
 ## What Edmund is doing
 
-- **An agent** is watched on a page of its own, set like the conversation and
-  with no field: only Edmund talks to it. Its record is written by the runner
+- **An agent** by itself is watched on a page set like the conversation and with
+  no field: only Edmund talks to it. Its record is written by the runner
   (`src/agents/record.ts`) and read as it grows. Those at work stand at the
   right of every page, with their last three steps.
 - **Agents have no colour of their own.** A turning ring is work going on,

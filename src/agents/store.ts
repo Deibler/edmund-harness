@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { openDb } from "../db/open.ts";
 import { inThreads, threadsOf } from "../sessions/key.ts";
 import { genId } from "../util/ids.ts";
-import { createJobTables, insertPost } from "./job-schema.ts";
+import { JOB_TABLES, createJobTables, insertPost } from "./job-schema.ts";
 import type { Stopper } from "./job-types.ts";
 import {
   type Agent,
@@ -424,10 +424,11 @@ export class AgentStore {
     const theirs = `FROM agents WHERE ${inThreads("parent_session_key")}`;
     return this.immediate(() => {
       const jobs = `(SELECT id FROM jobs WHERE ${inThreads("session_key")})`;
-      for (const table of ["posts", "post_reads", "claims", "triggers", "trigger_fires"]) {
+      for (const table of JOB_TABLES) {
         this.db.query(`DELETE FROM ${table} WHERE job_id IN ${jobs}`).run(...mine);
       }
       this.db.query(`DELETE FROM jobs WHERE ${inThreads("session_key")}`).run(...mine);
+      this.db.query("DELETE FROM link_wishes WHERE session_key = ?").run(sessionKey);
       return this.db.query(`DELETE ${theirs}`).run(...mine).changes;
     });
   }

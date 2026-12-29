@@ -7,6 +7,7 @@
  */
 import { postLine, standing, whoIsWho } from "../../src/agents/channel-text.ts";
 import { helperNamed } from "../../src/agents/channel.ts";
+import { JobLinks } from "../../src/agents/job-links.ts";
 import type { JobStore } from "../../src/agents/job-store.ts";
 import type { Job, PostKind } from "../../src/agents/job-types.ts";
 import { namesOf } from "../../src/agents/names.ts";
@@ -52,12 +53,38 @@ export function readChannel(
           `"${job.title}", ${job.endedAt ? "finished" : "under way"}, for ${job.sessionKey}`,
           ...(helper
             ? [`${helper.name}: ${standing(helper)}`]
-            : [...whoIsWho(jobs, job), ...triggerLines(jobs, job.id)]),
+            : [...whoIsWho(jobs, job), ...triggerLines(jobs, job.id), ...linkLine(jobs, job)]),
           "",
           ...(lines.length > 0 ? [] : ["(nothing posted yet)"]),
         ]
       : [];
   return { ok: true, text: [...head, ...lines].join("\n"), upTo: jobs.lastSeq(job.id) };
+}
+
+function linkLine(jobs: JobStore, job: Job): string[] {
+  const link = new JobLinks(jobs).of(job.id);
+  if (!link) return [];
+  return [`- link: "${link.title}", ${link.openedAt ? "opened" : "not opened"}`];
+}
+
+/** Whether a person is given links to follow jobs by, or, with `wanted`, that they are or are not. */
+export function linksAsOperator(
+  jobs: JobStore,
+  sessionKey: string,
+  wanted?: string,
+  env?: NodeJS.ProcessEnv,
+): Said {
+  if (wanted !== undefined) {
+    const refused = fromInsideSession(env);
+    if (refused) return refused;
+    if (wanted !== "on" && wanted !== "off") return no("on or off");
+    new JobLinks(jobs).wants(sessionKey, wanted === "on");
+  }
+  const why = new JobLinks(jobs).whyNot(sessionKey);
+  return {
+    ok: true,
+    text: why ? `no links to jobs: ${why}` : "a job worth following comes with a link",
+  };
 }
 
 /** The operator's word in a job, for its Edmund. He is woken for it at once. */

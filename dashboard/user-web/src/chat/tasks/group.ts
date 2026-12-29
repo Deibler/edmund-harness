@@ -72,6 +72,7 @@ export function asOne(work: Work): WorkItem {
     title: nameOfWork(work),
     outcome: items.find((w) => w.outcome)?.outcome ?? null,
     status: over ? ended : has("running") ? "running" : "waiting",
+    startsWhen: null,
     startedMs: Math.min(...items.map((w) => w.startedMs)),
     endedMs: over ? Math.max(...ends) : null,
   };

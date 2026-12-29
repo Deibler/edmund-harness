@@ -2,18 +2,19 @@ import { realpathSync, statSync } from "node:fs";
 import { basename, sep } from "node:path";
 import { openAsks } from "../../../src/agents/asks.ts";
 import { lastHeard } from "../../../src/agents/channel.ts";
+import { JobLinks } from "../../../src/agents/job-links.ts";
 import { JobStore } from "../../../src/agents/job-store.ts";
 import type { Job, Post, Trigger } from "../../../src/agents/job-types.ts";
 import { type Names, namesOf } from "../../../src/agents/names.ts";
 import { cancelAgent, parentSandboxOf, stopJob } from "../../../src/agents/spawn.ts";
-import { starterOf, whenWords } from "../../../src/agents/trigger-text.ts";
+import { starterOf } from "../../../src/agents/trigger-text.ts";
 import type { Agent } from "../../../src/agents/types.ts";
 import { isOperatorDm } from "../../../src/security/policy.ts";
 import { conversationKey, isWithin, taskOf } from "../../../src/sessions/key.ts";
 import type { PlainStore } from "../../../src/webchat/plain/store.ts";
 import { wordsForTask } from "../../../src/webchat/plain/tasks.ts";
 import type { ChatDeps } from "./deps.ts";
-import { linesOf } from "./job-lines.ts";
+import { linesOf, shownWhen } from "./job-lines.ts";
 import { fileOf } from "./timeline.ts";
 import type {
   HelperState,
@@ -44,6 +45,7 @@ const isAtWork = (a: Agent) => a.status === "pending" || a.status === "running";
 
 export class Jobs {
   private readonly jobs: JobStore;
+  private readonly links: JobLinks;
 
   constructor(
     private readonly deps: ChatDeps,
@@ -51,12 +53,15 @@ export class Jobs {
     private readonly work: Work,
   ) {
     this.jobs = new JobStore(deps.agents);
+    this.links = new JobLinks(this.jobs);
   }
 
   /** The job as it is now, unless that is what `seen` was the tag of. */
   read(sessionKey: string, id: string, seen?: string): JobRead | null {
     const job = this.find(sessionKey, id);
     if (!job) return null;
+    // Without a tag it has just been opened. After that the page asks again by itself.
+    if (!seen) this.links.looked(sessionKey, job.id);
     const page = this.page(sessionKey, job);
     const tag = Bun.hash(JSON.stringify(page)).toString(36);
     return { tag, job: tag === seen ? null : page };
@@ -136,7 +141,7 @@ export class Jobs {
       copy: a.copy,
       state: stateOf(a, posts),
       doing: a.status === "running" ? (full && a.statusLine) || this.work.doingNow(a) : null,
-      startsWhen: starter && this.when(starter, full),
+      startsWhen: starter && shownWhen(this.jobs, starter, full),
       startsAfter: starter?.who ?? null,
       startedMs: a.spawnedAt,
       heardMs: isAtWork(a) ? heard - (heard % HEARD_TO_MS) : heard,
@@ -154,14 +159,10 @@ export class Jobs {
     const fired = t.fired.length > 0;
     return {
       starts: t.action === "start" ? t.to : null,
-      text: `When ${this.when(t, full)}, ${does}`,
+      text: `When ${shownWhen(this.jobs, t, full)}, ${does}`,
       state: fired ? "fired" : t.over || job.endedAt ? "never" : "set",
     };
   }
-
-  /** What a finding is to be about is Edmund's own word for it. */
-  private when = (t: Trigger, full: boolean) =>
-    whenWords(this.jobs, full ? t : { ...t, topic: null });
 
   private result(helper: Agent): JobResult | null {
     const post = this.handedIn(helper);

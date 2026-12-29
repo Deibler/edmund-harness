@@ -9,6 +9,7 @@ import type {
   JobRead,
   StartData,
 } from "../dashboard/server/chat/types.ts";
+import { statusOf } from "../dashboard/user-web/src/chat/tasks/words.ts";
 import { postAsHelper } from "../src/agents/channel.ts";
 import { redirectHelper, tellHelper } from "../src/agents/direct.ts";
 import { JobStore } from "../src/agents/job-store.ts";
@@ -150,10 +151,16 @@ describe("a job's page", () => {
       kind: "trigger",
       body: { because: "Secret because", action: "start", helper: plan.id, note: null },
     });
+    const early = await look(id, sam);
     finish(forecast, "secret result");
     site.world.deps.agents.finishIfActive(prices.id, "failed", 1, "secret failure");
     const page = await look(id, sam);
-    expect(JSON.stringify(page).toLowerCase()).not.toContain("secret");
+    for (const p of [early, page]) {
+      expect(JSON.stringify(p).toLowerCase()).not.toContain("secret");
+      // What starts a helper is how the team stands. What else he set is his own.
+      expect(p.triggers.map((t) => t.starts)).toEqual([plan.id]);
+    }
+    expect(early.helpers[1]).toMatchObject({ state: "working", doing: "Getting started" });
     expect(page.full).toBe(false);
     expect(page.results).toEqual([]);
     expect(page.helpers.map((h) => [h.name, h.state])).toEqual([
@@ -171,6 +178,24 @@ describe("a job's page", () => {
     const mine = roof(ROBIN);
     finish(mine.forecast, "secret result");
     expect(JSON.stringify(await look(mine.id, robin))).toContain("secret result");
+  });
+
+  test("says what starts a helper to anyone, but not what the finding is to be about", async () => {
+    const { id, plan } = roof(SAM);
+    const on = { ...START, when: "posts_finding" as const, who: null, to: plan.id };
+    site.world.deps.agents.db.query("DELETE FROM triggers WHERE job_id = ?").run(id);
+    jobs.addTrigger(id, { ...on, topic: "secret topic" }, 0);
+    const page = await look(id, sam);
+    expect(page.helpers[2]!.startsWhen).toBe("a helper finds something");
+    expect(page.triggers.map((t) => t.text)).toEqual([
+      "When a helper finds something, Plan starts",
+    ]);
+    // The same in the list of all his work.
+    const { work } = await site.json<StartData>("/api/start", sam);
+    const item = work.find((w) => w.id === plan.id)!;
+    expect(item).toMatchObject({ status: "waiting", startsWhen: "a helper finds something" });
+    expect(statusOf(item, Date.now())).toBe("Starts when a helper finds something");
+    expect(work.filter((w) => w.startsWhen !== null)).toHaveLength(1);
   });
 
   test("is there for its own conversation and nobody else, whatever is asked of it", async () => {
@@ -268,6 +293,8 @@ describe("what came of a job", () => {
     finish(prices, "The closest store.", [kept]);
     const res = await site.ask(`/files/job/${prices.id}/0`, { cookie: sam });
     expect(res.status).toBe(404);
+    // Nor by the operator, from a conversation it was not in.
+    expect((await site.ask(`/files/job/${prices.id}/0`, { cookie: robin })).status).toBe(404);
   });
 
   test("says how it ended: done if anyone finished, and otherwise how it went wrong", async () => {
@@ -345,7 +372,11 @@ describe("a helper among the rest of the work", () => {
     const one = helper(SAM, alone.id, "Tents");
     const { work } = await site.json<StartData>("/api/start", sam);
     const shown = (name: string) => work.find((w) => w.title === name)?.team;
-    expect(shown("Forecast")).toEqual({ id, title: "Saturday's roof" });
+    expect(shown("Forecast")).toEqual({
+      id,
+      title: "Saturday's roof",
+      about: "When to work and what to buy",
+    });
     expect(shown("Saturday's roof: Tents")).toBeNull();
     // Its page is found from it all the same.
     const page = await site.json<AgentPage>(`/api/agents/${one.id}`, sam);

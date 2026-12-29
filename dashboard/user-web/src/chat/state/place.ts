@@ -1,4 +1,4 @@
-import { type Page, type Place, addressOf, readAddress } from "./address";
+import { type Page, type Place, addressOf, jobInPath, readAddress } from "./address";
 import { createStore, useStore } from "./store";
 
 /**
@@ -8,6 +8,9 @@ import { createStore, useStore } from "./store";
  */
 
 const TOP = "top";
+
+const linked = jobInPath(location.pathname);
+if (linked) history.replaceState(history.state, "", addressOf(linked));
 
 const at = (): number => (history.state as { at?: number } | null)?.at ?? 0;
 function keptTop(): number {

@@ -6,6 +6,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { postAsHelper } from "../../src/agents/channel.ts";
 import { redirectHelper, tellHelper } from "../../src/agents/direct.ts";
+import { JobLinks } from "../../src/agents/job-links.ts";
 import { JobStore } from "../../src/agents/job-store.ts";
 import type { NewTrigger } from "../../src/agents/job-types.ts";
 import { endFinishedJobs } from "../../src/agents/news.ts";
@@ -216,6 +217,7 @@ export function roofAtWork(world: ChatWorld, startedMs: number): void {
   const about = { title: "Saturday's roof", outcome: "When to start and what to buy" };
   const job = new DemoJob(world, jobs, about, ROOF, startedMs);
   job.when("goes_quiet", null, { minutes: 10 });
+  new JobLinks(jobs).give(jobs.get(job.id)!, { title: about.title, about: about.outcome });
   const at = (minutes: number) => job.moment(startedMs + minutes * MIN);
   at(0.3).does(
     "Forecast",

@@ -6,14 +6,18 @@ import type { Work } from "./group";
 export const isRunning = (w: Pick<WorkItem, "status">) =>
   w.status === "running" || w.status === "waiting";
 
-type Standing = Pick<WorkItem, "status" | "startedMs" | "endedMs">;
+/** What is said of one that has not started. */
+export const aboutToStart = ({ startsWhen }: Partial<WorkItem>): string =>
+  startsWhen ? `Starts when ${startsWhen}` : "About to start";
+
+type Standing = Pick<WorkItem, "status" | "startedMs" | "endedMs"> & Partial<WorkItem>;
 
 /** Where a task stands, as a person would say it. */
 export function statusOf(w: Standing, now: number): string {
   const took = lasted((w.endedMs ?? now) - w.startedMs);
   switch (w.status) {
     case "waiting":
-      return "About to start";
+      return aboutToStart(w);
     case "running":
       return `Working on it · ${took}`;
     case "done":

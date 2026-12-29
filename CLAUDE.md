@@ -456,7 +456,7 @@ Three things that are easy to get wrong:
 ## Helpers share a channel, and only a tool call counts
 Since 2026-12-29 work given to sub-agents is a job with one to eight helpers and
 a channel in `agents.db` (`docs/helpers.md`). It replaced eleven tools with six.
-Ten things that are easy to get wrong:
+Thirteen things that are easy to get wrong:
 
 - **Nothing is read out of words.** A run is done when `finish_work` set
   `report_seq`, never because it ended or said so. `tests/helper-live.test.ts`
@@ -490,6 +490,18 @@ Ten things that are easy to get wrong:
 - **A copy is made from what the worker was started with.** `noteWorker` writes
   it down where a worker is spawned, and hands that process an id for it. A new
   place that spawns a conversation's worker calls it, or a copy is refused.
+- **How a job stands is read from everyone on it.** On the first try the website
+  showed one of eight as finished and drew the job with a check while seven were
+  at work: the list it was made from had been cut first. Group, then ask
+  (`asOne`, `begun`).
+- **Whether a link is given is decided from what is on record**, not by the model
+  (`src/mcp/tools/job-link.ts`): who started the turn, where it is answered,
+  whether the last three were opened. The model says only that a job is worth
+  watching. A new way to hand one out goes through `forNew` or `job_links`.
+- **What a link shows is for anyone who holds it.** The title and the line are
+  written for that, escaped where they enter the page, and nothing else of the
+  job is on it. A job that is not there and one that may not be shown answer
+  with the same page.
 - **Deploy with no helper running.** One started by older code has no job, and
   its tool server has no `finish_work` to call.
 

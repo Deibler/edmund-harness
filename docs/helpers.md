@@ -56,6 +56,31 @@ makes the wake-up, so a restart between the two neither loses it nor tells it
 twice. A post from the person or the operator goes to Edmund, not to the
 helpers: he alone directs them.
 
+## Following a job
+
+The website has a page for each job ([website.md](website.md#a-job)). Edmund can
+be given a link to it, `/job/<id>`, to put in the text where he says he is
+starting. He says with `follow` in `start_job` that a job is worth watching.
+Whether a link comes of it is decided from what is on record
+(`src/mcp/tools/job-link.ts`):
+
+- The job is expected to take 15 minutes or more, or has three helpers.
+- A message from a person started the turn. A scheduled job or one he began by
+  himself has none, and nor does a turn on the website, where the job shows
+  anyway.
+- It is a direct message with someone who may use the website. Never a group.
+- One a job, as it starts, and none for helpers added later.
+- They have opened one of the last three, or looked at a job since. After three
+  unopened in a row none comes until they ask or look.
+- They have not said they do not want them (`job_links`). That holds until they
+  say otherwise.
+
+The link signs nobody in. What it shows whoever holds it is a title and a line
+Edmund wrote to be read by anyone, and a drawing of the team
+(`src/agents/job-card.ts`). The drawing says nothing that changes, because
+Messages keeps the first one it loads. The reply waits four seconds for it at
+most, and without it the link has the site's own picture.
+
 ## Another task, or more of the same
 
 `redirect_helper` puts a new task in place of the old one. The helper is
@@ -125,6 +150,7 @@ edmund agents                          everything in the background
 edmund agents channel <job>            read a channel; --follow, --helper, --kind
 edmund agents post <job> "<text>"      say something to that job's Edmund
 edmund agents stop <job or helper>     stop it
+edmund agents links <session> on|off   whether that person is given links to jobs
 ```
 
 These speak for the operator, so they are refused inside a conversation.

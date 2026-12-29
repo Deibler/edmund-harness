@@ -3,7 +3,7 @@ import { CheckIcon, CircleDashedIcon, MinusIcon } from "lucide-react";
 import { type CSSProperties, useMemo, useSyncExternalStore } from "react";
 import { useNow } from "../state/now";
 import { Edmund, Face } from "./Face";
-import { type Spot, sceneOf } from "./spots";
+import { type Spot, lineTo, sceneOf } from "./spots";
 import { doingOf } from "./words";
 
 /** In rem, as in styles/jobs.css: a face, one row of helpers, and the gap a line leaves at each end. */
@@ -86,19 +86,21 @@ function Lines({ spot: { helper, x, row, after }, spots }: { spot: Spot; spots: 
   const to = topOf(row) - GAP;
   const from = after.flatMap((id) => {
     const s = spots.find((o) => o.helper.id === id);
-    return s ? [{ x: s.x, y: topOf(s.row) + NODE }] : [];
+    return s ? [{ x: s.x, y: topOf(s.row) + NODE, row: s.row }] : [];
   });
-  const ends = from.length > 0 ? from : [{ x: 50, y: FACE + GAP }];
-  return ends.map((f) => {
-    const mid = (f.y + to) / 2;
-    return (
-      <path
-        key={f.x}
-        d={`M${f.x} ${f.y}C${f.x} ${mid} ${x} ${mid} ${x} ${to}`}
-        data-waits={helper.state === "held" || undefined}
-      />
-    );
-  });
+  const ends = from.length > 0 ? from : [{ x: 50, y: FACE + GAP, row: -1 }];
+  // The gaps of one row are open in the next but not in both: past two, only the end of a line has room.
+  const near = ends.map((f) =>
+    row - f.row > 2 ? { x, y: topOf(row - 1) + NODE, row: row - 1 } : f,
+  );
+  const lines = [...new Map(near.map((f) => [f.x, f])).values()];
+  return lines.map((f) => (
+    <path
+      key={f.x}
+      d={lineTo([f.x, f.y], [x, to], topOf(f.row + 1) - GAP)}
+      data-waits={helper.state === "held" || undefined}
+    />
+  ));
 }
 
 const MARKS = {

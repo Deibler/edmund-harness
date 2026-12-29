@@ -13,6 +13,8 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { chatApp } from "../dashboard/server/chat/app.ts";
 import { shelvesOf } from "../dashboard/server/chat/notes.ts";
+import { jobLinkPath } from "../src/agents/job-links.ts";
+import { JobStore } from "../src/agents/job-store.ts";
 import { taskKey } from "../src/sessions/key.ts";
 import type { SubmitRequest } from "../src/webchat/door.ts";
 import { PastTurns } from "../src/webchat/past-turns.ts";
@@ -186,16 +188,19 @@ const server = Bun.serve({
       else world.deps.access.setWelcomed(keyOf(handle));
       return new Response(signedIn());
     }
-    // A sign-in link for a script to open, for them or for someone else.
+    // A sign-in link for a script to open, for them or for someone else, or its code.
     if (pathname === "/demo-link") {
       const who = req.url.endsWith("?friend") ? PEOPLE.friend : PEOPLE.operator;
-      return new Response(world.deps.access.invite(keyOf(who.handle)).ticket);
+      const { ticket, code } = world.deps.access.invite(keyOf(who.handle));
+      return new Response(req.url.endsWith("?code") ? code : ticket);
     }
     return app.fetch(req);
   },
 });
+const linked = new JobStore(world.deps.agents).list().find((j) => j.endedAt === null);
 const { ticket, code } = world.deps.access.invite(keyOf(PEOPLE.operator.handle));
 console.log(`${origin}/open#${ticket}\ncode ${code}`);
+if (linked) console.log(`a job ${origin}${jobLinkPath(linked.id)}`);
 process.on("SIGINT", () => {
   server.stop(true);
   world.close();

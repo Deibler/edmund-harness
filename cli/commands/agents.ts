@@ -5,6 +5,7 @@
  * `edmund agents channel <job> [--helper <name>] [--kind <kind>] [--follow]`
  * `edmund agents post <job> <text>`
  * `edmund agents stop <job | helper>`
+ * `edmund agents links <session> [on | off]`
  */
 
 import { JobStore } from "../../src/agents/job-store.ts";
@@ -16,13 +17,20 @@ import { loadConfig } from "../../src/config/config.ts";
 import type { Parsed } from "../args.ts";
 import { getString, hasFlag } from "../args.ts";
 import { color, fail, info, ok, print, section, table } from "../ui.ts";
-import { type Said, postAsOperator, readChannel, stopAsOperator } from "./job-channel.ts";
+import {
+  type Said,
+  linksAsOperator,
+  postAsOperator,
+  readChannel,
+  stopAsOperator,
+} from "./job-channel.ts";
 
 const USAGE = [
   "usage: edmund agents list [--status waiting|running|done|failed|canceled] [--session <key>]",
   "       edmund agents channel <job> [--helper <name>] [--kind <kind>] [--follow]",
   '       edmund agents post <job> "<text>"',
   "       edmund agents stop <job | helper>",
+  "       edmund agents links <session> [on | off]    # links to follow a job by",
 ];
 
 const STATE_COLOR: Record<WorkState, (s: string) => string> = {
@@ -72,6 +80,7 @@ export async function agentsCommand(p: Parsed): Promise<void> {
   }
   if (sub === "post") return answer(postAsOperator(jobs, id!, rest.join(" ")));
   if (sub === "stop") return answer(stopAsOperator(jobs, id!));
+  if (sub === "links" && id) return answer(linksAsOperator(jobs, id, rest[0]));
 
   fail(`unknown agents subcommand: ${sub}`);
   for (const line of USAGE) info(line);

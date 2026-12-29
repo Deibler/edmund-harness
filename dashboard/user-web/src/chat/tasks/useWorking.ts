@@ -3,11 +3,11 @@ import { useMemo } from "react";
 import { usePlace } from "../state/place";
 import { useSession } from "../state/session";
 import { type Work, groupWork } from "./group";
-import { isRunning } from "./words";
+import { aboutToStart, isRunning } from "./words";
 
 /** What an agent is doing at this moment. */
 export const stepOf = (doing: Record<string, string>, w: WorkItem): string =>
-  doing[w.id] ?? (w.status === "waiting" ? "About to start" : "Working on it");
+  doing[w.id] ?? (w.status === "waiting" ? aboutToStart(w) : "Working on it");
 
 /** What is being done right now: agents' work by what it is for, and tasks but the one in front. */
 export function useWorking(): { works: Work[]; tasks: Task[]; running: number } {

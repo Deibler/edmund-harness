@@ -3,6 +3,7 @@ import { EVIDENCE_CHARS, postLine, standing, whoIsWho } from "../../agents/chann
 import { helperNamed } from "../../agents/channel.ts";
 import { copyOfConversation } from "../../agents/copy.ts";
 import { type Said, canStartAgain, redirectHelper, tellHelper } from "../../agents/direct.ts";
+import type { drawJobCard } from "../../agents/job-card.ts";
 import { JobStore } from "../../agents/job-store.ts";
 import type { Job } from "../../agents/job-types.ts";
 import { namesOf } from "../../agents/names.ts";
@@ -31,6 +32,7 @@ import {
   StopInput,
   WrongInput,
 } from "./job-inputs.ts";
+import { Follow, type FollowArgs, canFollow, jobLinks } from "./job-link.ts";
 import { setTriggers, triggerProblem } from "./job-triggers.ts";
 import type { ToolDef, ToolResult } from "./types.ts";
 
@@ -44,12 +46,17 @@ const text = (body: string, isError = false): ToolResult => ({
   isError,
 });
 
-export function jobTools(ctx: ToolContext, launchEnv: LaunchEnvFor = ownEnv): ToolDef[] {
+export function jobTools(
+  ctx: ToolContext,
+  launchEnv: LaunchEnvFor = ownEnv,
+  draw?: typeof drawJobCard,
+): ToolDef[] {
   let opened: JobStore | null = null;
   const jobs = () => {
     opened ??= new JobStore(new AgentStore(ctx.dataDir));
     return opened;
   };
+  const links = canFollow(ctx) ? jobLinks(ctx, jobs, draw) : null;
   /** A job of this conversation. Anyone else's is as if it were not there. */
   const mine = (id: string): Job => {
     const job = jobs().get(id);
@@ -77,8 +84,8 @@ export function jobTools(ctx: ToolContext, launchEnv: LaunchEnvFor = ownEnv): To
       skill: "agents",
       description:
         "Give work to helpers so you stay free to talk: anything past about 30 seconds or a few steps. Say what the person will get, and one helper for each part. They work at once, talk in the job's channel, and cannot reach the person. You are told at once when one asks or is stuck, and given every result when the job is done. Do not wait or check on it: tell the person it is under way and end your turn.",
-      inputSchema: StartInput,
-      handler: async (args: StartArgs) => {
+      inputSchema: links ? StartInput.extend({ follow: Follow }) : StartInput,
+      handler: async (args: StartArgs & { follow?: FollowArgs }) => {
         if (!args.job && !(args.title && args.they_get)) {
           return text("a new job needs `title` and `they_get`", true);
         }
@@ -97,6 +104,8 @@ export function jobTools(ctx: ToolContext, launchEnv: LaunchEnvFor = ownEnv): To
         if (copy && "problem" in copy) return text(copy.problem, true);
         const { job, helpers } = startJob(given, args, copy);
         const waiting = helpers.filter((h) => isWaiting(h) && h.heldAt === null);
+        // One link a job, given as it starts: none for helpers added to it.
+        const link = links && args.follow && !given ? await links.forNew(job, args.follow) : null;
         return text(
           [
             `${given ? "added to" : "started"} job ${job.id}: "${job.title}"`,
@@ -107,6 +116,7 @@ export function jobTools(ctx: ToolContext, launchEnv: LaunchEnvFor = ownEnv): To
                   "As many helpers as may run at once are running, so some wait and start by themselves. Do not start them again.",
                 ]
               : []),
+            ...(link ? ["", link] : []),
             "",
             "You are told when there is something to know. Tell the person, then end your turn.",
           ].join("\n"),
@@ -253,6 +263,7 @@ export function jobTools(ctx: ToolContext, launchEnv: LaunchEnvFor = ownEnv): To
         );
       },
     },
+    ...(links ? [links.tool] : []),
   ];
 
   function startJob(given: Job | null, args: StartArgs, copy: ConversationCopy | null) {

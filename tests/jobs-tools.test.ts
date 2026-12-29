@@ -58,6 +58,7 @@ function row(sessionKey: string, name: string, teamId?: string): Agent {
 async function call(name: string, args: object, sessionKey = A) {
   const ctx = {
     sessionKey,
+    config: ConfigSchema.parse({ self: { handles: [] }, allowlist: {}, identity: {} }),
     dataDir,
     sandboxPath: join(dataDir, "sb"),
     bgJobs: new BgJobStore(dataDir),

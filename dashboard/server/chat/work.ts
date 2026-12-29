@@ -1,6 +1,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { JobStore } from "../../../src/agents/job-store.ts";
 import { isChannelStep } from "../../../src/agents/record.ts";
+import { starterOf } from "../../../src/agents/trigger-text.ts";
 import type { Agent } from "../../../src/agents/types.ts";
 import type { BgJob } from "../../../src/background/store.ts";
 import { isOperatorDm } from "../../../src/security/policy.ts";
@@ -10,6 +11,7 @@ import type { PlainStore } from "../../../src/webchat/plain/store.ts";
 import { wordsForTask } from "../../../src/webchat/plain/tasks.ts";
 import { AgentRecords, atPresent, entriesOf } from "./agent-record.ts";
 import type { ChatDeps } from "./deps.ts";
+import { shownWhen } from "./job-lines.ts";
 import { TaskTopics } from "./task-topic.ts";
 import { topicsOf } from "./topic-list.ts";
 import type { AgentPage, AgentRecord, WorkItem, WorkStatus } from "./types.ts";
@@ -139,7 +141,7 @@ export class Work {
     return (a) => {
       const plain = wordsForTask(words, a);
       const job = shared.get(a.teamId ?? "");
-      const team = a.teamId === null || job === undefined ? null : { id: a.teamId, title: job };
+      const team = a.teamId === null || job === undefined ? null : { id: a.teamId, ...job };
       const whole = a.title ?? plain?.title ?? (a.role ? titled(a.role) : null);
       // Among others on a job it goes by its name there: the job stands over it.
       const named = (team?.title && a.name) || whole;
@@ -153,10 +155,18 @@ export class Work {
         task: taskOf(a.parentSessionKey),
         outcome: plain?.line || null,
         status: STATUS[a.status],
+        startsWhen: this.startsWhen(a, full),
         startedMs: a.spawnedAt,
         endedMs: a.finishedAt,
       };
     };
+  }
+
+  /** What one that is held back waits for. */
+  private startsWhen(a: Agent, full: boolean): string | null {
+    if (a.heldAt === null) return null;
+    const starter = starterOf(this.jobs.triggers(a.teamId ?? ""), a);
+    return starter && shownWhen(this.jobs, starter, full);
   }
 
   private agent(sessionKey: string, id: string): Agent | null {
@@ -175,6 +185,7 @@ function jobItem(j: BgJob): WorkItem {
     task: taskOf(j.sessionKey),
     outcome: null,
     status: STATUS[j.status],
+    startsWhen: null,
     startedMs: j.startedAt ?? j.createdAt,
     endedMs: j.finishedAt,
   };

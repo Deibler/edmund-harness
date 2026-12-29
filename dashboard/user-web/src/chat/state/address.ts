@@ -73,3 +73,9 @@ export function readAddress(hash: string): Place {
 
 export const addressOf = ({ page, id }: Place): string =>
   page === "home" ? "/" : `/#${page}${id ? `/${encodeURIComponent(id)}` : ""}`;
+
+/** A link to a job has a path of its own, because the part after # is never sent and a preview has to be made of it. */
+export function jobInPath(path: string): Place | null {
+  const id = /^\/job\/([a-z0-9]+)$/.exec(path)?.[1];
+  return id ? { page: "job", id } : null;
+}

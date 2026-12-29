@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
 import { ClosedStore } from "../../../src/webchat/closed.ts";
 import { PlainStore } from "../../../src/webchat/plain/store.ts";
 import { TaskStore } from "../../../src/webchat/tasks.ts";
@@ -18,6 +18,7 @@ import {
   signedInOnly,
   smallBody,
 } from "./guard.ts";
+import { jobLinkRoutes } from "./job-link.ts";
 import { jobRoutes } from "./job-routes.ts";
 import { Jobs } from "./jobs.ts";
 import { ownRoutes } from "./own-routes.ts";
@@ -39,7 +40,8 @@ const AHEAD = "</api/start>; rel=preload; as=fetch; crossorigin";
  * What makes a link's preview may read the page and its picture. Every answer
  * says it is not to be listed, which a search engine only learns by reading it.
  */
-const ROBOTS = "User-agent: *\nAllow: /$\nAllow: /open$\nAllow: /brand/\nDisallow: /\n";
+const ROBOTS =
+  "User-agent: *\nAllow: /$\nAllow: /open$\nAllow: /job/\nAllow: /brand/\nDisallow: /\n";
 
 /**
  * The website people talk to Edmund on.
@@ -104,6 +106,11 @@ export function chatApp(deps: ChatDeps): Hono<ChatEnv> {
     "Content-Type": "text/html; charset=utf-8",
     "Cache-Control": "no-store, no-transform",
   };
+  /** `ahead` of its scripts, where they will be answered. */
+  const answer = (c: Context<ChatEnv>, html: string | null, ahead = false) =>
+    html
+      ? new Response(html, { headers: ahead ? { ...headers, Link: AHEAD } : headers })
+      : c.text("The site has not been built: bun run portal:build", 503);
   const { distDir, origin } = deps;
   for (const [path, page] of [
     ["/", "site"],
@@ -111,11 +118,10 @@ export function chatApp(deps: ChatDeps): Hono<ChatEnv> {
   ] as const) {
     app.get(path, async (c) => {
       const html = await pageWithPreview({ distDir, page, origin, path });
-      if (!html) return c.text("The site has not been built: bun run portal:build", 503);
-      const known = path === "/" && deviceOf(c, deps) !== null;
-      return new Response(html, { headers: known ? { ...headers, Link: AHEAD } : headers });
+      return answer(c, html, path === "/" && deviceOf(c, deps) !== null);
     });
   }
+  app.route("/", jobLinkRoutes(deps, answer));
   app.notFound((c) => c.text("not found", 404));
   return app;
 }

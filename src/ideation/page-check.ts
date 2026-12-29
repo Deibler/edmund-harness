@@ -1,7 +1,4 @@
-import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { Chrome } from "../util/chrome.ts";
 import { ideationHeaders } from "./serve.ts";
 
 /**
@@ -19,7 +16,6 @@ import { ideationHeaders } from "./serve.ts";
  *  - a left accent border, gradient text, or an emoji (DESIGN.md rules 1-3)
  */
 
-const CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const MAX_PAGE_BYTES = 3 * 1024 * 1024;
 const MIN_TEXT_CHARS = 200;
 const VIEW = { width: 390, height: 844 };
@@ -203,47 +199,16 @@ export type Density = {
 
 /** One headless Chrome, reused across checks (a test checks several pages). */
 export class PageChecker {
-  private constructor(
-    private readonly chrome: ChildProcess,
-    private readonly profile: string,
-    private readonly port: string,
-  ) {}
+  private constructor(private readonly chrome: Chrome) {}
 
-  static available(): boolean {
-    return existsSync(CHROME);
-  }
+  static available = Chrome.available;
 
   static async launch(): Promise<PageChecker> {
-    const profile = mkdtempSync(join(tmpdir(), "ideation-check-"));
-    const chrome = spawn(
-      CHROME,
-      [
-        "--headless=new",
-        "--remote-debugging-port=0",
-        `--user-data-dir=${profile}`,
-        "--no-first-run",
-        "--disable-gpu",
-        "--hide-scrollbars",
-        "about:blank",
-      ],
-      { stdio: "ignore" },
-    );
-    const portFile = join(profile, "DevToolsActivePort");
-    // A first launch on a cold machine (a fresh CI runner) takes several
-    // seconds; a warm one, well under one.
-    for (let i = 0; i < 300 && !existsSync(portFile); i++) await Bun.sleep(100);
-    if (!existsSync(portFile)) {
-      chrome.kill();
-      throw new Error("headless Chrome did not start");
-    }
-    const [port] = readFileSync(portFile, "utf8").trim().split("\n");
-    return new PageChecker(chrome, profile, port ?? "");
+    return new PageChecker(await Chrome.launch());
   }
 
-  async close(): Promise<void> {
-    this.chrome.kill();
-    await Bun.sleep(100);
-    rmSync(this.profile, { recursive: true, force: true });
+  close(): Promise<void> {
+    return this.chrome.close();
   }
 
   /**
@@ -274,17 +239,9 @@ export class PageChecker {
     let pageHeight: number | null = null;
     let density: Density | null = null;
     try {
-      const target = (await (
-        await fetch(`http://127.0.0.1:${this.port}/json/new?about:blank`, { method: "PUT" })
-      ).json()) as { id: string; webSocketDebuggerUrl: string };
-      const ws = new WebSocket(target.webSocketDebuggerUrl);
-      await new Promise<void>((res, rej) => {
-        ws.addEventListener("open", () => res());
-        ws.addEventListener("error", () => rej(new Error("DevTools connection failed")));
-      });
-      const cdp = makeCdp(ws);
-      ws.addEventListener("message", (ev) => {
-        const msg = JSON.parse(String(ev.data)) as { method?: string; params?: CdpEventParams };
+      const tab = await this.chrome.tab();
+      const cdp = tab.ask;
+      tab.listen<CdpEventParams>((msg) => {
         const p = msg.params ?? {};
         if (msg.method === "Runtime.exceptionThrown") {
           const d = p.exceptionDetails ?? {};
@@ -322,7 +279,7 @@ export class PageChecker {
       await cdp("Log.enable");
       await cdp("Network.enable");
       await cdp("Page.enable");
-      const loaded = waitFor(ws, "Page.loadEventFired", 15_000);
+      const loaded = tab.heard("Page.loadEventFired", 15_000);
       await cdp("Page.navigate", { url: `http://127.0.0.1:${server.port}/i/check/` });
       if (!(await loaded)) seen.push("the page did not finish loading within 15 seconds.");
       await Bun.sleep(opts.settleMs ?? 2000);
@@ -410,8 +367,7 @@ export class PageChecker {
           if (part.data) screens.push(Buffer.from(part.data, "base64"));
         }
       }
-      ws.close();
-      await fetch(`http://127.0.0.1:${this.port}/json/close/${target.id}`).catch(() => {});
+      await tab.close();
     } catch (err) {
       seen.push(`the check itself failed: ${(err as Error).message}`);
     } finally {
@@ -428,42 +384,4 @@ export class PageChecker {
       density,
     };
   }
-}
-
-function makeCdp(ws: WebSocket) {
-  let next = 1;
-  return (method: string, params: Record<string, unknown> = {}) =>
-    new Promise<Record<string, unknown>>((resolve, reject) => {
-      const id = next++;
-      const onMsg = (ev: MessageEvent) => {
-        const msg = JSON.parse(String(ev.data)) as {
-          id?: number;
-          error?: unknown;
-          result?: Record<string, unknown>;
-        };
-        if (msg.id !== id) return;
-        ws.removeEventListener("message", onMsg);
-        if (msg.error) reject(new Error(`${method}: ${JSON.stringify(msg.error)}`));
-        else resolve(msg.result ?? {});
-      };
-      ws.addEventListener("message", onMsg);
-      ws.send(JSON.stringify({ id, method, params }));
-    });
-}
-
-function waitFor(ws: WebSocket, method: string, timeoutMs: number): Promise<boolean> {
-  return new Promise((resolve) => {
-    const t = setTimeout(() => {
-      ws.removeEventListener("message", onMsg);
-      resolve(false);
-    }, timeoutMs);
-    const onMsg = (ev: MessageEvent) => {
-      if ((JSON.parse(String(ev.data)) as { method?: string }).method === method) {
-        clearTimeout(t);
-        ws.removeEventListener("message", onMsg);
-        resolve(true);
-      }
-    };
-    ws.addEventListener("message", onMsg);
-  });
 }

@@ -150,7 +150,7 @@ export function startLiquid(canvas: HTMLCanvasElement, host: Element): Liquid | 
       const [w, h] = [r.width / 2, r.height / 2];
       return [r.left - box.left + w, box.bottom - r.top - h, w, h];
     });
-    const board = controls.length > 2 || controls.some((el) => el.dataset.drop === "metal");
+    const board = controls.length > 2 || controls.some((el) => el.dataset.drop);
     const most = Math.sqrt(MOST_DOTS / (box.width * box.height));
     const scale = Math.min(devicePixelRatio, 2, most) * now.detail;
     paint.resize(box.width * scale, box.height * scale);

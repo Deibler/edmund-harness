@@ -178,6 +178,7 @@ edmund agents list [--status waiting|running|done|failed|canceled] [--session K]
 edmund agents channel <job> [--helper NAME] [--kind finding|decision|question|...] [--follow]
 edmund agents post <job> "text"      # to that conversation's Edmund, who passes it on
 edmund agents stop <job | helper>
+edmund agents links <session> [on|off]       # whether they are given links to follow a job by
 ```
 
 `post` and `stop` are the operator's: from inside a conversation or a helper

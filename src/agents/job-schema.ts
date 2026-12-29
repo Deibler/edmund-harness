@@ -2,6 +2,16 @@
 import type { Database } from "bun:sqlite";
 import type { NewPost, Post, PostBody, PostKind } from "./job-types.ts";
 
+/** What is kept of a job by its id, and goes with it. */
+export const JOB_TABLES = [
+  "posts",
+  "post_reads",
+  "claims",
+  "triggers",
+  "trigger_fires",
+  "job_links",
+] as const;
+
 export function createJobTables(db: Database): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS jobs (
@@ -73,6 +83,22 @@ export function createJobTables(db: Database): void {
       ref TEXT NOT NULL,
       at INTEGER NOT NULL,
       PRIMARY KEY (trigger_id, ref)
+    );
+    -- The link a job can be followed by (job-links.ts), and its picture.
+    CREATE TABLE IF NOT EXISTS job_links (
+      job_id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      about TEXT NOT NULL,
+      at INTEGER NOT NULL,
+      opened_at INTEGER,
+      picture BLOB
+    );
+    -- Whether a person wants links: \`off\` since they said not to, and when
+    -- they last asked for one or looked at a job.
+    CREATE TABLE IF NOT EXISTS link_wishes (
+      session_key TEXT PRIMARY KEY,
+      off INTEGER NOT NULL DEFAULT 0,
+      since INTEGER NOT NULL
     );
   `);
 }

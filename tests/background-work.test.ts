@@ -104,7 +104,14 @@ describe("how many agents run at once", () => {
     expect(isWaiting(agent)).toBe(true);
     expect(agents.get(agent.id)?.pid).toBeNull();
 
-    const tools = jobTools({ sessionKey: A, sandboxPath, dataDir, bgJobs: jobs } as ToolContext);
+    const config = ConfigSchema.parse({ self: { handles: [] }, allowlist: {}, identity: {} });
+    const tools = jobTools({
+      config,
+      sessionKey: A,
+      sandboxPath,
+      dataDir,
+      bgJobs: jobs,
+    } as ToolContext);
     const call = async (name: string, args: object) => {
       const r = await tools.find((t) => t.name === name)!.handler(args);
       return (r.content[0] as { text: string }).text;

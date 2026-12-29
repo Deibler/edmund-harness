@@ -6,6 +6,7 @@ import type {
   LiveTurn,
   PastTurn,
   Topic,
+  WorkItem,
 } from "../dashboard/server/chat/types.ts";
 import { rowsOf } from "../dashboard/user-web/src/chat/state/layout.ts";
 import { placeWork, workNow } from "../dashboard/user-web/src/chat/state/order.ts";
@@ -121,5 +122,46 @@ describe("the name of a topic", () => {
 
   test("is not said again when the next sitting goes on with it", () => {
     expect(names([topic("roof", at(1, 0, 4), at(2, 0, 4))])).toEqual(["5 roof"]);
+  });
+});
+
+describe("a job", () => {
+  const team = { id: "job", title: "The roof", about: null };
+  const work = (id: string, startedMs: number, endedMs: number | null, more = {}): WorkItem => ({
+    id,
+    kind: "agent",
+    title: id,
+    team,
+    topicId: null,
+    task: null,
+    outcome: null,
+    status: endedMs === null ? "running" : "done",
+    startsWhen: null,
+    startedMs,
+    endedMs,
+    ...more,
+  });
+  const MIN = 60_000;
+  const under = (messages: ChatMessage[], items: WorkItem[]) =>
+    rowsOf(messages, { work: items }).map((r) => r.tasks.map((t) => t.id));
+
+  test("stands in one place with everyone on it, however far apart they began", () => {
+    const said = [message("you", 1_000), message("edmund", 3_000), message("edmund", 30 * MIN)];
+    const items = [
+      work("late", 29 * MIN, null),
+      work("a", 2_000, 20 * MIN),
+      work("b", 2_100, null),
+    ];
+    expect(under(said, items)).toEqual([[], ["a", "b", "late"], []]);
+  });
+
+  test("is not shown as over because one of them is", () => {
+    // He has not told of it, so it is not shown yet, and then neither is the one that finished.
+    const asked = [message("you", 1_000)];
+    expect(under(asked, [work("a", 2_000, 9_000), work("b", 2_100, null)])).toEqual([[]]);
+    expect(under(asked, [work("a", 2_000, 9_000), work("b", 2_100, 9_500)])).toEqual([["a", "b"]]);
+    // Two that are on nothing together are each by themselves.
+    const apart = [work("a", 2_000, 9_000, { team: null }), work("b", 2_100, null, { team: null })];
+    expect(under(asked, apart)).toEqual([["a"]]);
   });
 });

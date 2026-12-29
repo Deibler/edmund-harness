@@ -96,8 +96,8 @@ export type WorkItem = {
   kind: "agent" | "step";
   title: string;
   /** The job it is on with others, which has a page of its own. Without a name
-   *  it is from before jobs had one. Null for an agent that works alone. */
-  team: { id: string; title: string | null } | null;
+   *  it is from before jobs had one. `about` is what the person gets of it. Null for an agent that works alone. */
+  team: { id: string; title: string | null; about: string | null } | null;
   /** The topic it was for, where its own words say so. */
   topicId: string | null;
   /** The person's own task it was sent off from, if it was one. */
@@ -105,6 +105,8 @@ export type WorkItem = {
   /** What came of it, in a sentence. Null until it is known. */
   outcome: string | null;
   status: WorkStatus;
+  /** For one that waits for another: when it is to start, as "Forecast finishes". */
+  startsWhen: string | null;
   startedMs: number;
   endedMs: number | null;
 };
@@ -142,3 +144,18 @@ export type ServerEvent =
   | { type: "link"; up: boolean }
   /** This device was signed out from somewhere else. */
   | { type: "signed-out" };
+
+/**
+ * What the picture of a link to a job is drawn from. Whoever has the link can
+ * see it, so it holds the title made for that and how the team stands: a
+ * helper is the first letter of its name, and a copy of Edmund his star.
+ */
+export type JobPicture = {
+  title: string;
+  team: Array<{
+    id: string;
+    letter: string | null;
+    startsWhen: string | null;
+    startsAfter: string | null;
+  }>;
+};
