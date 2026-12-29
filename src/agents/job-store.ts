@@ -71,6 +71,19 @@ export class JobStore {
     return (rows as RawJob[]).map(rowToJob);
   }
 
+  /** The jobs of a conversation with more than one helper on them, by id, and
+   *  what each is called. Null for a team from before there were jobs. */
+  shared(within: string): Map<string, string | null> {
+    const rows = this.db
+      .query(
+        `SELECT a.team_id AS id, j.title AS title FROM agents a LEFT JOIN jobs j ON j.id = a.team_id
+         WHERE a.team_id IS NOT NULL AND ${inThreads("a.parent_session_key")}
+         GROUP BY a.team_id HAVING COUNT(*) > 1`,
+      )
+      .all(...threadsOf(within)) as Array<{ id: string; title: string | null }>;
+    return new Map(rows.map((r) => [r.id, r.title]));
+  }
+
   addTopics(id: string, topics: string[]): void {
     const job = this.get(id);
     if (!job) return;

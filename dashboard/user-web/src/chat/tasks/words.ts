@@ -1,11 +1,15 @@
 import { lasted, shortWhen } from "@/lib/time";
 import type { WorkItem } from "@api/chat/types";
 import type { Page } from "../state/address";
+import type { Work } from "./group";
 
-export const isRunning = (w: WorkItem) => w.status === "running" || w.status === "waiting";
+export const isRunning = (w: Pick<WorkItem, "status">) =>
+  w.status === "running" || w.status === "waiting";
+
+type Standing = Pick<WorkItem, "status" | "startedMs" | "endedMs">;
 
 /** Where a task stands, as a person would say it. */
-export function statusOf(w: WorkItem, now: number): string {
+export function statusOf(w: Standing, now: number): string {
   const took = lasted((w.endedMs ?? now) - w.startedMs);
   switch (w.status) {
     case "waiting":
@@ -21,8 +25,12 @@ export function statusOf(w: WorkItem, now: number): string {
   }
 }
 
-export const statusAndWhen = (w: WorkItem, now: number) =>
+export const statusAndWhen = (w: Standing, now: number) =>
   isRunning(w) ? statusOf(w, now) : `${statusOf(w, now)} · ${shortWhen(w.endedMs ?? w.startedMs)}`;
+
+/** The same for all that was done for one thing: a job, a list of them, or the one there is. */
+export const placeOfWork = ({ id, job, items }: Work): [page: Page, id: string] =>
+  job ? ["job", id] : items.length > 1 ? ["work", id] : placeOf(items[0]!);
 
 /** Where what was done is looked at: an agent on its own page, one long step where it was talked about. */
 export const placeOf = (w: WorkItem): [page: Page, id: string] =>

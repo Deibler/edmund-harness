@@ -7,19 +7,18 @@ import { nameOf } from "../state/names";
 import { show } from "../state/ui";
 import { AreaIcon } from "../topics/AreaIcon";
 import { type Work, nameOfWork } from "./group";
-import { placeOf, statusOf } from "./words";
+import { placeOfWork, statusOf } from "./words";
 
 /** What was done for one thing: what it was, what came of it, and how much there is to it. */
 export function WorkTile({ work, closed }: { work: Work; closed: boolean }) {
-  const { id, area, items } = work;
+  const { area, items } = work;
   const title = nameOfWork(work);
   const latest = items[0]!;
   const many = items.length > 1;
-  const open = () => (many ? show("work", id) : show(...placeOf(latest)));
   return (
     <article className="tile work-tile">
       <span className="area-mark">{area ? <AreaIcon area={area} /> : <LayersIcon />}</span>
-      <TileTitle title={title} onOpen={open} />
+      <TileTitle title={title} onOpen={() => show(...placeOfWork(work))} />
       <span className="tile-end">
         <span className="note">{shortWhen(latest.endedMs ?? latest.startedMs)}</span>
         {closed ? null : (

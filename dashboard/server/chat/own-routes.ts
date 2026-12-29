@@ -16,7 +16,7 @@ const MINUTE = 60_000;
 
 /** Opening the site, and writing to Edmund from it. */
 export function ownRoutes(p: ChatParts): Hono<ChatEnv> {
-  const { deps, timeline, work } = p;
+  const { deps, jobs, timeline, work } = p;
   const { room } = p.previews;
   const { webchat } = deps.config;
   const uploadBytes = webchat.max_upload_mb * 1024 * 1024;
@@ -47,8 +47,13 @@ export function ownRoutes(p: ChatParts): Hono<ChatEnv> {
   const aboutFor = (sessionKey: string, raw: unknown): About | null => {
     const { kind, id } = (raw ?? {}) as { kind?: unknown; id?: unknown };
     if (typeof id !== "string") return null;
-    const found = kind === "agent" ? work.item(sessionKey, id) : deps.topics.get(sessionKey, id);
-    return found && { kind: kind === "agent" ? "agent" : "topic", id, title: found.title };
+    const [as, found] =
+      kind === "agent"
+        ? (["agent", work.item(sessionKey, id)] as const)
+        : kind === "job"
+          ? (["job", jobs.find(sessionKey, id)] as const)
+          : (["topic", deps.topics.get(sessionKey, id)] as const);
+    return found && { kind: as, id, title: found.title };
   };
 
   /** The window a request names; null for the conversation, undefined for no such name. */

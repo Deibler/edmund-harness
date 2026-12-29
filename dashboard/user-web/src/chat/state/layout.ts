@@ -141,13 +141,17 @@ const tellsOf = (task: WorkItem, next: ChatMessage | undefined): boolean =>
 /**
  * Tasks by the message they stand under: the one that tells of them, or else
  * the last before they began. Those from before the first are not shown yet.
+ * One that is going on is shown once he has told of it: until then it would
+ * stand under what they said, and move as his answer came.
  */
 function tasksAfter(messages: ChatMessage[], work: WorkItem[]): WorkItem[][] {
   const out: WorkItem[][] = messages.map(() => []);
   for (const task of [...work].sort((a, b) => a.startedMs - b.startedMs)) {
     const before = messages.findLastIndex((m) => m.atMs <= task.startedMs);
     if (before < 0) continue;
-    out[tellsOf(task, messages[before + 1]) ? before + 1 : before]?.push(task);
+    const told = tellsOf(task, messages[before + 1]);
+    if (!told && task.endedMs === null) continue;
+    out[told ? before + 1 : before]?.push(task);
   }
   return out;
 }

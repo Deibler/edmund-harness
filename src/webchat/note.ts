@@ -22,8 +22,8 @@ function aboutNotes(messages: readonly Noted[]): string[] {
     messages.flatMap(({ about: a }) => (a && a.kind !== "task" ? [[a.id, a] as const] : [])),
   );
   return [...all.values()].map((a) =>
-    a.kind === "agent"
-      ? `Written from the page of the sub-agent or job "${a.title}" (${a.id}) on the website, so it is about that unless it says otherwise.`
+    a.kind === "agent" || a.kind === "job"
+      ? `Written from the page of the ${a.kind === "job" ? "job" : "helper"} "${a.title}" (${a.id}) on the website, so it is about that unless it says otherwise.`
       : `Written from the page of an earlier topic of this conversation, "${a.title}", on the website: they are picking it up again. Search your messages with them for what is not in front of you.`,
   );
 }

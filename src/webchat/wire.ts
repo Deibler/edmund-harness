@@ -12,7 +12,7 @@ export type Medium = "messages" | "website";
 export type Speaker = "you" | "edmund";
 
 /** The agent or the topic a message belongs to, by the name it had then. */
-export type About = { kind: "agent" | "topic"; id: string; title: string };
+export type About = { kind: "agent" | "job" | "topic"; id: string; title: string };
 
 export type ChatFileKind = "image" | "video" | "audio" | "file";
 
@@ -92,10 +92,12 @@ export type WorkStatus = "waiting" | "running" | "done" | "failed" | "stopped";
 /** Something done beside the conversation: by an agent, or one long step. */
 export type WorkItem = {
   id: string;
-  kind: "agent" | "job";
+  /** A step is one long thing he did himself, like drawing a picture. */
+  kind: "agent" | "step";
   title: string;
-  /** Agents sent off together have the same. */
-  team: string | null;
+  /** The job it is on with others, which has a page of its own. Without a name
+   *  it is from before jobs had one. Null for an agent that works alone. */
+  team: { id: string; title: string | null } | null;
   /** The topic it was for, where its own words say so. */
   topicId: string | null;
   /** The person's own task it was sent off from, if it was one. */

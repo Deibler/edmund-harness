@@ -1,0 +1,385 @@
+/*
+ * A job (chat/jobs/): the team Edmund sent off, what they say to each other,
+ * and one of them at a time. It is a thread that is looked at (read-only.css),
+ * with those who are on it in a row over it.
+ */
+@layer components {
+  /* One who is on it */
+  .face {
+    --size: 1.75rem;
+    position: relative;
+    display: grid;
+    width: var(--size);
+    height: var(--size);
+    flex: none;
+    place-items: center;
+    border-radius: 50%;
+    font-size: calc(var(--size) * 0.42);
+    font-weight: 600;
+    line-height: 1;
+    background: var(--accent);
+    color: var(--accent-foreground);
+  }
+  .face[data-edmund] {
+    background: var(--ink);
+  }
+  .face > svg {
+    height: 56%;
+  }
+  /* At work it has the ring of everything that is being worked on */
+  .face[data-ring]::before {
+    position: absolute;
+    inset: -0.25rem;
+    border: 1.5px solid color-mix(in oklch, var(--primary) 28%, transparent);
+    border-top-color: var(--primary);
+    border-radius: 50%;
+    animation: spin 1.6s linear infinite;
+    content: "";
+  }
+  .face[data-ring="held"]::before {
+    border: 1.5px dashed color-mix(in srgb, var(--foreground) 30%, transparent);
+    animation: none;
+  }
+  .face-mark {
+    position: absolute;
+    right: -0.1875rem;
+    bottom: -0.1875rem;
+    display: grid;
+    width: 42%;
+    height: 42%;
+    place-items: center;
+    border-radius: 50%;
+    background: var(--card);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--foreground) 10%, transparent);
+  }
+  .face-mark svg {
+    width: 68%;
+    height: 68%;
+    stroke-width: 3;
+  }
+
+  /* Everyone, in a row. On a phone a face with its name under it, and beside
+     each other as many as fit. */
+  .team {
+    display: flex;
+    width: 100%;
+    max-width: var(--reading-width);
+    flex: none;
+    gap: 0.25rem;
+    overflow-x: auto;
+    scrollbar-width: none;
+    margin-inline: auto;
+    padding: 0.125rem 0.5rem 0.5rem;
+  }
+  .team > button {
+    display: grid;
+    min-width: 4.75rem;
+    flex: 1;
+    justify-items: center;
+    gap: 0.5rem;
+    border-radius: 1rem;
+    padding: 0.625rem 0.25rem 0.5rem;
+    outline: none;
+    transition: background-color var(--quick);
+  }
+  .team .face {
+    --size: 2.75rem;
+  }
+  .team strong {
+    display: flex;
+    max-width: 100%;
+    align-items: center;
+    gap: 0.3125rem;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    white-space: nowrap;
+    color: var(--muted-foreground);
+  }
+  .team small {
+    display: none;
+  }
+  .team i {
+    width: 0.4rem;
+    height: 0.4rem;
+    flex: none;
+    border-radius: 50%;
+    background: var(--primary);
+  }
+  .team > button[aria-pressed="true"] {
+    background: color-mix(in srgb, var(--foreground) 8%, transparent);
+  }
+  .team > button[aria-pressed="true"] strong {
+    color: var(--foreground);
+  }
+  .team > button:focus-visible,
+  .scene-node:focus-visible {
+    box-shadow: inset 0 0 0 2px var(--ring);
+  }
+  @media (hover: hover) {
+    .team > button:not([aria-pressed="true"]):hover {
+      background: color-mix(in srgb, var(--foreground) 4%, transparent);
+    }
+  }
+  @media (min-width: 40rem) {
+    .team {
+      padding-inline: 0.75rem;
+    }
+    .team > button {
+      display: flex;
+      min-width: 9rem;
+      align-items: center;
+      gap: 0.8125rem;
+      padding: 0.625rem 0.75rem;
+      text-align: left;
+    }
+    .team > button:first-child {
+      min-width: auto;
+      flex: none;
+    }
+    .team .face {
+      --size: 2.25rem;
+    }
+    .team strong {
+      font-size: 0.875rem;
+      color: var(--foreground);
+    }
+    .team small {
+      display: block;
+      overflow: hidden;
+      font-size: 0.75rem;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: var(--muted-foreground);
+    }
+  }
+  .job-kinds {
+    display: flex;
+    width: 100%;
+    max-width: var(--reading-width);
+    flex: none;
+    justify-content: flex-end;
+    margin-inline: auto;
+    padding-inline: 0.75rem;
+  }
+
+  /* Edmund and who he sent off, as they stand to each other (jobs/Scene.tsx has its measures) */
+  .scene {
+    position: relative;
+    max-width: 40rem;
+    margin: 2rem auto 0;
+  }
+  .scene svg:not(.face svg) {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+  }
+  .scene path:not(.face path) {
+    fill: none;
+    stroke: color-mix(in srgb, var(--foreground) 22%, transparent);
+    stroke-width: 1.5;
+    vector-effect: non-scaling-stroke;
+    animation: arrive 600ms var(--ease) both;
+  }
+  .scene path[data-waits] {
+    stroke-dasharray: 4 5;
+  }
+  .scene-node {
+    position: absolute;
+    display: grid;
+    width: calc(100% / var(--across, 3) - 0.25rem);
+    justify-items: center;
+    border-radius: 1rem;
+    text-align: center;
+    outline: none;
+    translate: -50%;
+    animation: arrive 600ms var(--ease) both;
+    animation-delay: calc(200ms + var(--nth, -2) * 140ms);
+  }
+  .scene .face {
+    --size: 3.5rem;
+  }
+  .scene-node strong {
+    padding-top: 0.75rem;
+    font-size: 0.9375rem;
+    font-weight: 500;
+    line-height: 1.4;
+  }
+  .scene-node small {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    font-size: 0.8125rem;
+    line-height: 1.35;
+    text-wrap: balance;
+    color: var(--muted-foreground);
+  }
+  .triggers {
+    display: grid;
+    width: fit-content;
+    max-width: 100%;
+    gap: 0.375rem;
+    margin: 1.5rem auto 0;
+    font-size: 0.8125rem;
+    line-height: 1.4;
+    color: var(--muted-foreground);
+  }
+  .triggers li {
+    display: flex;
+    gap: 0.5rem;
+  }
+  .triggers svg {
+    width: 0.875rem;
+    height: 1.1375rem;
+    flex: none;
+  }
+
+  /* What one of them said, with who and when over it */
+  .post {
+    display: grid;
+    grid-template-columns: 1.75rem minmax(0, 1fr);
+    gap: 0 0.75rem;
+    padding-top: 1.5rem;
+    font-size: 0.9375rem;
+    line-height: 1.6;
+  }
+  .post[data-joined] {
+    padding-top: 0.5rem;
+  }
+  .post > .face {
+    grid-row: 1 / span 2;
+  }
+  .post > :is(header, .post-body) {
+    grid-column: 2;
+  }
+  .post > header {
+    font-size: 0.8125rem;
+    line-height: 1.5;
+    color: var(--muted-foreground);
+  }
+  .post > header strong {
+    font-weight: 600;
+    color: var(--foreground);
+  }
+  .post > header time {
+    padding-left: 0.25rem;
+    font-variant-numeric: tabular-nums;
+  }
+  .post blockquote {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    border-left: 2px solid var(--border);
+    margin-block: 0.25rem 0.375rem;
+    padding-left: 0.75rem;
+    font-size: 0.8125rem;
+    color: var(--muted-foreground);
+  }
+  .post blockquote strong {
+    font-weight: 500;
+  }
+  .said > :is(p, button) {
+    padding-top: 0.125rem;
+    font-size: 0.8125rem;
+    line-height: 1.5;
+    color: var(--muted-foreground);
+  }
+  .said > .note[data-waiting] {
+    color: var(--primary);
+  }
+  .said > button {
+    display: flex;
+    max-width: 100%;
+    align-items: center;
+    gap: 0.25rem;
+  }
+  .said > button svg {
+    width: 0.8125rem;
+    height: 0.8125rem;
+    flex: none;
+    transition: rotate var(--calm) var(--ease);
+  }
+  .said > button[aria-expanded="true"] svg {
+    rotate: 90deg;
+  }
+  .said > .fold {
+    font-size: 0.875rem;
+    color: var(--muted-foreground);
+  }
+  .said[data-wrong] > .folded {
+    text-decoration: line-through;
+    text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
+    opacity: 0.6;
+  }
+  .post-more {
+    padding-top: 0.125rem;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    color: var(--primary);
+  }
+  /* Edmund's directions, and what they wrote themselves, are in a bubble as in the conversation */
+  .post:is([data-from="edmund"], [data-from="you"]) .folded {
+    width: fit-content;
+    max-width: 100%;
+    border-radius: 1rem;
+    margin-top: 0.1875rem;
+    padding: 0.5625rem 0.9375rem;
+    background: var(--secondary);
+    color: var(--secondary-foreground);
+  }
+  .post[data-from="you"] {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+  }
+  .post[data-from="you"] .post-body {
+    max-width: 85%;
+  }
+  .job-event {
+    padding-top: 1.5rem;
+    text-align: center;
+    font-size: 0.75rem;
+    text-wrap: balance;
+    color: var(--muted-foreground);
+  }
+  .job-event button {
+    text-decoration: underline;
+    text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
+    text-underline-offset: 0.2em;
+  }
+
+  .job-result {
+    padding-top: 1rem;
+    font-size: 0.9375rem;
+    line-height: 1.6;
+  }
+  .job-result > p:not(.standing) {
+    padding-top: 0.75rem;
+  }
+  .job-result > .unchecked {
+    font-size: 0.8125rem;
+    color: var(--muted-foreground);
+  }
+
+  /* The name of a job, over those on it, in "Working now" */
+  .working-group > h3 > button {
+    display: flex;
+    max-width: 100%;
+    align-items: center;
+    gap: 0.125rem;
+    font-weight: 500;
+  }
+  .working-group > h3 > button svg {
+    width: 0.75rem;
+    height: 0.75rem;
+    flex: none;
+  }
+  @media (hover: hover) {
+    .working-group > h3 > button:hover {
+      color: var(--foreground);
+    }
+  }
+}

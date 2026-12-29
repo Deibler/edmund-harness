@@ -12,6 +12,7 @@ export const PAGES = [
   "tasks",
   "task",
   "work",
+  "job",
   "agent",
   "files",
   "file",
@@ -31,6 +32,7 @@ const PART: Partial<Record<Page, Page>> = {
   said: "topics",
   task: "tasks",
   work: "tasks",
+  job: "tasks",
   agent: "tasks",
   file: "files",
   note: "memory",
@@ -38,8 +40,11 @@ const PART: Partial<Record<Page, Page>> = {
 };
 export const partOf = (page: Page): Page => PART[page] ?? page;
 
-/** Set like the conversation, with nothing to write in (thread/ReadOnly.tsx). */
-export const isReadOnly = (page: Page): boolean => page === "agent" || page === "said";
+/** Set like the conversation, but not his with them: what is said there is looked at (thread/ReadOnly.tsx). */
+export const isReadOnly = (page: Page): boolean => isJob(page) || page === "said";
+
+/** A job, or one helper on it: the same page, looking at all of them or at one. */
+export const isJob = (page: Page): boolean => page === "job" || page === "agent";
 
 /** The places to write to him: they share one field (shell/Talk.tsx). */
 export const TALK = ["home", "conversation", "task"] as const;

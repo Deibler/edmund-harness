@@ -6,71 +6,27 @@ import { HOTEL_TASK } from "./tasks.ts";
 
 const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
-const TEAM = "weekend";
-
-const FORECAST: Did[] = [
-  { say: "I'll take three forecasts and compare them hour by hour." },
-  { use: "web_search", on: "Saturday hourly forecast" },
-  { use: "web_fetch", on: "weather.example/hourly" },
-  { use: "web_fetch", on: "sky.example/saturday" },
-  { say: "Two agree so far: dry until about 4 pm. The third puts the first showers at 2." },
-  { use: "get_weather", on: "wind above 15 mph" },
-  { use: "read", on: "shed-roof.md" },
-];
-const PLAN: Did[] = [
-  { use: "read", on: "shed-roof.md" },
-  {
-    say: "The order matters more than the hours: plywood while there are **two of you**, drip edge along the eaves next, then underlayment.",
-  },
-  { use: "write", on: "saturday-plan.md" },
-  { use: "web_search", on: "how long to shingle 80 square feet" },
-];
-const STOCK: Did[] = [
-  { use: "web_fetch", on: "store.example/ridgeline" },
-  { use: "browser", on: "Stock at the closest store" },
-  { say: "The closest store lists nine bundles. I'm checking that three share a lot number." },
-  { use: "browser", on: "Lot numbers" },
+const HOTEL: Did[] = [
+  { use: "web_search", on: "quiet hotels near the start" },
+  { use: "web_fetch", on: "hotels.example/list" },
+  { say: "Two are inside a mile. One has early breakfast on race day." },
 ];
 
-/** Three on one errand and one on its own, for as long as the demo is open. */
+/** One on its own, for as long as the demo is open. */
 export function atWork(world: ChatWorld): void {
-  const go = (
-    id: string,
-    title: string,
-    asked: string,
-    work: Did[],
-    of: { team?: string; task?: string } = {},
-  ) => {
-    const run = helperFiles(world, { id, title, ...of, asked, result: "", work });
-    run.begin();
-    const started = Date.now() - 4 * MIN;
-    const past = Math.ceil(work.length / 2);
-    for (const [i, d] of work.slice(0, past).entries()) run.do(d, started + i * 40_000);
-    let next = past;
-    setInterval(() => run.do(work[next++ % work.length]!), 3_500 + id.length * 200).unref();
-  };
-  go(
-    "forecast",
-    "Compare Saturday's forecasts",
-    "Compare three hourly forecasts for Saturday and say when it is likely to stay dry. Note where they disagree.",
-    FORECAST,
-    { team: TEAM },
-  );
-  go("plan", "Plan the roof day", "Write a plan for Saturday, hour by hour.", PLAN, { team: TEAM });
-  go("stock", "Check the shingles are in stock", "Three bundles from one lot.", STOCK, {
-    team: TEAM,
+  const run = helperFiles(world, {
+    id: "race",
+    title: "Find a hotel near the race",
+    task: HOTEL_TASK,
+    asked: "Quiet, within a mile of the start, March 13.",
+    result: "",
+    work: HOTEL,
   });
-  go(
-    "race",
-    "Find a hotel near the race",
-    "Quiet, within a mile of the start, March 13.",
-    [
-      { use: "web_search", on: "quiet hotels near the start" },
-      { use: "web_fetch", on: "hotels.example/list" },
-      { say: "Two are inside a mile. One has early breakfast on race day." },
-    ],
-    { task: HOTEL_TASK },
-  );
+  run.begin();
+  const started = Date.now() - 4 * MIN;
+  for (const [i, d] of HOTEL.slice(0, 2).entries()) run.do(d, started + i * 40_000);
+  let next = 2;
+  setInterval(() => run.do(HOTEL[next++ % HOTEL.length]!), 4_300).unref();
 }
 
 const PAST: Array<[daysAgo: number, title: string, outcome: string]> = [

@@ -28,16 +28,23 @@ export function ReadOnly({
     <section className="read-only">
       <ThreadHead icon={icon} title={title} line={line} />
       <div className="flex min-h-0 flex-1 flex-col">{children}</div>
-      <footer>
-        <p>
-          <EyeIcon />
-          <span>
-            <strong>Read only</strong>
-            <span className="why">. {why}</span>
-          </span>
-        </p>
-        <div>{actions}</div>
-      </footer>
+      <NotHere why={why}>{actions}</NotHere>
     </section>
+  );
+}
+
+/** In the place of the field: why there is none, and what can be done instead. */
+export function NotHere({ why, children }: { why: string; children: ReactNode }) {
+  return (
+    <footer>
+      <p>
+        <EyeIcon />
+        <span>
+          <strong>Read only</strong>
+          <span className="why">. {why}</span>
+        </span>
+      </p>
+      <div>{children}</div>
+    </footer>
   );
 }

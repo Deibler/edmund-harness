@@ -12,7 +12,8 @@ import { useResource } from "../state/resource";
 import { useSession } from "../state/session";
 import { show, ui } from "../state/ui";
 import { TaskMark } from "../tasks/TaskMark";
-import { placeOf } from "../tasks/words";
+import { asOne, eachWork, nameOfWork } from "../tasks/group";
+import { placeOfWork } from "../tasks/words";
 import { AreaIcon } from "../topics/AreaIcon";
 import type { Scope } from "./scopes";
 
@@ -96,15 +97,15 @@ export function useResults(query: string, scope: Scope): Found[] {
             when: shortWhen(t.last.atMs),
             open: to("task", t.id),
           })),
-        ...work
-          .filter((w) => has(w.title))
+        ...eachWork(work)
+          .filter((w) => has(nameOfWork(w), ...w.items.map((i) => i.title)))
           .map((w) => ({
             key: w.id,
-            icon: <TaskMark status={w.status} />,
-            title: w.title,
-            line: "Done by an agent",
-            when: shortWhen(w.startedMs),
-            open: to(...placeOf(w)),
+            icon: <TaskMark status={asOne(w).status} />,
+            title: nameOfWork(w),
+            line: w.items.length === 1 ? "Done by an agent" : `Done by ${w.items.length} agents`,
+            when: shortWhen(w.items[0]!.startedMs),
+            open: to(...placeOfWork(w)),
           })),
       ],
     },

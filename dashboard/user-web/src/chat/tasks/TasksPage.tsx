@@ -1,5 +1,6 @@
 import { Empty, PageTitle } from "@/components/PageTitle";
 import { useRoom } from "@/lib/room";
+import type { WorkItem } from "@api/chat/types";
 import { type ReactNode, useMemo } from "react";
 import { Chips } from "../parts/Chips";
 import { Pager } from "../parts/Pager";
@@ -86,8 +87,11 @@ function useLists(): Lists {
       tasks
         .filter((t) => t.closed === closed)
         .map((t): Tile => ({ id: t.id, tile: <TaskTile task={t} /> }));
+    // A job is done when all on it are. Until then it is at the side, with those who are.
+    const going = new Set(work.flatMap((w) => (w.team?.title && isRunning(w) ? [w.team.id] : [])));
+    const isDone = (w: WorkItem) => !isRunning(w) && !going.has(w.team?.id ?? "");
     const done = (closed: boolean) =>
-      groupWork(work, topics, (w) => !isRunning(w) && isClosed(nameOf.agent(w.id)) === closed).map(
+      groupWork(work, topics, (w) => isDone(w) && isClosed(nameOf.agent(w.id)) === closed).map(
         (w): Tile => ({ id: w.id, tile: <WorkTile work={w} closed={closed} /> }),
       );
     return {

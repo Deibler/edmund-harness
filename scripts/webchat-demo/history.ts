@@ -4,6 +4,7 @@ import { PastTurns } from "../../src/webchat/past-turns.ts";
 import { type ChatWorld, PEOPLE, dmOf, keyOf } from "../../tests/helpers/chat-world.ts";
 import { pdf, workbook } from "../../tests/helpers/workbook.ts";
 import { atWork, longDone } from "./crew.ts";
+import { floorDone, roofAtWork } from "./jobs.ts";
 import { CABIN_EMAIL, COMPARISON, PERMIT, ROOF_COSTS, ROOF_LIST, TRAINING_PAGE } from "./papers.ts";
 import { picture } from "./picture.ts";
 import { MATTERS, SMALL_TALK } from "./talk.ts";
@@ -106,6 +107,11 @@ export function fill(world: ChatWorld, now: number): void {
   });
   you("Text me when the store opens", now - 40 * MIN);
   edmund("Will do. They open at 10.", now - 40 * MIN + 8_000);
+  you("Work out Saturday for me: when to start, and what to buy", now - 13 * MIN);
+  edmund(
+    "On it. Three agents are working on Saturday: the forecast, the prices, and a plan that starts once the forecast is in. I'll text you the plan.",
+    now - 12 * MIN + 20_000,
+  );
 
   world.deps.topics.keep(
     key,
@@ -135,6 +141,8 @@ export function fill(world: ChatWorld, now: number): void {
   longDone(world, on(12, 19) + 4 * MIN, from + 20_000, now);
   fillTasks(world, now);
   atWork(world);
+  floorDone(world, now - 26 * HOUR);
+  roofAtWork(world, now - 12 * MIN);
   workedOn(world, [
     [from, from + 25_000, ["reading your notes", "searching the web"]],
     [from + 25_000, from + 4 * MIN, ["giving a job to an agent", "reading a page"]],

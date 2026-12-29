@@ -13,6 +13,7 @@ import type { PlainStore } from "../../../src/webchat/plain/store.ts";
 import type { WebChatStore } from "../../../src/webchat/store.ts";
 import type { TaskStore } from "../../../src/webchat/tasks.ts";
 import type { Attachments } from "./attachments.ts";
+import type { Jobs } from "./jobs.ts";
 import type { Previews } from "./previews.ts";
 import type { Timeline } from "./timeline.ts";
 import type { Work } from "./work.ts";
@@ -46,6 +47,7 @@ export type ChatParts = {
   timeline: Timeline;
   attachments: Attachments;
   work: Work;
+  jobs: Jobs;
   previews: Previews;
   plain: PlainStore;
   closed: ClosedStore;

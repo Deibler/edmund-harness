@@ -19,6 +19,20 @@ type Done = { kind: "said"; text: string } | { kind: "did"; tool: string; on: st
 const TEXT_CHARS = 20_000;
 const ON_CHARS = 120;
 
+/** What a helper talks to its job with. The channel has what was said, so a
+ *  page that shows both leaves these steps out. */
+export const CHANNEL_TOOLS: ReadonlySet<string> = new Set([
+  "post_update",
+  "post_finding",
+  "ask_question",
+  "report_blocked",
+  "claim_part",
+  "read_channel",
+  "finish_work",
+]);
+export const isChannelStep = (d: Doing): boolean =>
+  d.kind === "did" && CHANNEL_TOOLS.has(d.tool.split("__").at(-1) ?? "");
+
 export const recordPath = (agentFolder: string): string => join(agentFolder, "record.jsonl");
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");

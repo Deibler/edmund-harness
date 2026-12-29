@@ -2,6 +2,7 @@ import type { ChatMessage } from "@api/chat/types";
 import { useEffect, useMemo, useRef } from "react";
 import { Loaded } from "../parts/Loaded";
 import { rowsOf } from "../state/layout";
+import { useSession } from "../state/session";
 import { MessageRow } from "./MessageRow";
 
 /** A found message, or the one nearest to a moment, with what was said around it. */
@@ -15,7 +16,14 @@ export default function MomentPage({ atMs }: { atMs: number }) {
 
 function Moment({ messages, atMs }: { messages: ChatMessage[]; atMs: number }) {
   const found = useRef<HTMLDivElement>(null);
-  const rows = useMemo(() => rowsOf(messages), [messages]);
+  const work = useSession((s) => s.work);
+  const rows = useMemo(() => {
+    const [first, last] = [messages[0], messages.at(-1)];
+    const then = work.filter(
+      (w) => first && last && w.startedMs >= first.atMs && w.startedMs <= last.atMs,
+    );
+    return rowsOf(messages, { work: then });
+  }, [messages, work]);
   const nearest = useMemo(() => {
     const away = (m: ChatMessage) => Math.abs(m.atMs - atMs);
     return messages.reduce<ChatMessage | null>((a, b) => (a && away(a) <= away(b) ? a : b), null);

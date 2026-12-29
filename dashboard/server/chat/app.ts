@@ -18,6 +18,8 @@ import {
   signedInOnly,
   smallBody,
 } from "./guard.ts";
+import { jobRoutes } from "./job-routes.ts";
+import { Jobs } from "./jobs.ts";
 import { ownRoutes } from "./own-routes.ts";
 import { Previews } from "./previews.ts";
 import { sideRoutes } from "./side-routes.ts";
@@ -75,11 +77,13 @@ export function chatApp(deps: ChatDeps): Hono<ChatEnv> {
 
   const attachments = new Attachments(deps);
   const plain = new PlainStore(deps.store.db);
+  const work = new Work(deps, plain);
   const parts: ChatParts = {
     deps,
     attachments,
     timeline: new Timeline(deps.chatDb, deps.store, attachments),
-    work: new Work(deps, plain),
+    work,
+    jobs: new Jobs(deps, plain, work),
     previews: new Previews(deps.dataDir),
     plain,
     closed: new ClosedStore(deps.store.db),
@@ -89,6 +93,7 @@ export function chatApp(deps: ChatDeps): Hono<ChatEnv> {
   app.route("/api", conversationRoutes(parts));
   app.route("/api", taskRoutes(parts));
   app.route("/files", fileRoutes(parts));
+  app.route("/api", jobRoutes(parts));
   app.route("/api", sideRoutes(parts));
   app.all("/api/*", (c) => c.json({ error: "not found" }, 404));
 

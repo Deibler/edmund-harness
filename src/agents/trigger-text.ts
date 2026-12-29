@@ -10,7 +10,7 @@ export const QUIET_MINUTES = 10;
 export const NEAR_LIMIT_MINUTES = 15;
 
 /** What a trigger waits for, as "Forecast finishes". */
-function whenWords(jobs: JobStore, t: Trigger): string {
+export function whenWords(jobs: JobStore, t: Trigger): string {
   const who = t.who ? namesOf(jobs, t.jobId)(t.who) : "a helper";
   switch (t.when) {
     case "finishes":
@@ -32,12 +32,14 @@ function whenWords(jobs: JobStore, t: Trigger): string {
   }
 }
 
+/** What starts a helper that was held back; null for one that was not. */
+export const starterOf = (triggers: readonly Trigger[], helper: Agent): Trigger | null =>
+  triggers.find((t) => t.action === "start" && t.to === helper.id) ?? null;
+
 /** What a helper that has not started is waiting for. */
 export function waitsFor(jobs: JobStore, helper: Agent): string | null {
-  const its = jobs
-    .triggers(helper.teamId ?? "")
-    .find((t) => t.action === "start" && t.to === helper.id);
-  return its ? whenWords(jobs, its) : null;
+  const its = starterOf(jobs.triggers(helper.teamId ?? ""), helper);
+  return its && whenWords(jobs, its);
 }
 
 /** Each trigger in a line, and whether it has gone off. */

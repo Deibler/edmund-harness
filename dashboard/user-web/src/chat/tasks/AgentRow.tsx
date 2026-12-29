@@ -14,7 +14,7 @@ export function AgentRow({ item: w }: { item: WorkItem }) {
     <button
       type="button"
       className="agent-row"
-      disabled={w.kind === "job"}
+      disabled={w.kind === "step"}
       aria-current={open ? "page" : undefined}
       onClick={() => show("agent", w.id)}
     >

@@ -5,7 +5,7 @@
  *   bun scripts/webchat-demo.ts [--port 4890] [--dist dashboard/user-web/dist]
  *
  * It prints a link that signs in. What is written there gets a made-up reply,
- * with steps; "agent" in it sends off an agent, "fail" ends badly, "away"
+ * with steps; "agent" in it sends off an agent, "team" three on one job, "fail" ends badly, "away"
  * takes Edmund away for eight seconds, "text me" answers in Messages, "long"
  * gets an answer longer than the window, and "LOCKDOWN" is refused.
  */
@@ -23,6 +23,7 @@ import { FakeDaemon } from "../tests/helpers/chat-site.ts";
 import { ChatWorld, PEOPLE, dmOf, keyOf } from "../tests/helpers/chat-world.ts";
 import { helperFiles } from "./webchat-demo/helper.ts";
 import { fill } from "./webchat-demo/history.ts";
+import { teamNow } from "./webchat-demo/jobs.ts";
 import { NOTEBOOK } from "./webchat-demo/notebook.ts";
 
 const { values } = parseArgs({
@@ -120,6 +121,7 @@ async function answer({ sessionKey: person, task, text, about }: SubmitRequest):
     turn.steps.at(-1)!.endedMs = Date.now();
   }
   if (asked.includes("agent")) void helper(task ?? undefined);
+  if (asked.includes("team")) void teamNow(world, task ?? undefined);
   if (asked.includes("fail")) return over(true);
   if (inMessages) {
     world.text(chatGuid, { from: null, text: "Here you go, in Messages.", atMs: Date.now() });

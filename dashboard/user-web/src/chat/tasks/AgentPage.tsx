@@ -57,12 +57,12 @@ export default function AgentPage({ id }: { id: string }) {
 
 /** Sent off with others for the same thing: the way to them. */
 function Team({ item: { team } }: { item: WorkItem }) {
-  const size = useSession((s) => (team ? s.work.filter((w) => w.team === team).length : 0));
+  const size = useSession((s) => (team ? s.work.filter((w) => w.team?.id === team.id).length : 0));
   if (!team || size < 2) return null;
   return (
     <>
       {" · "}
-      <button type="button" onClick={() => show("work", team)}>
+      <button type="button" onClick={() => show("work", team.id)}>
         One of {size} on this job
       </button>
     </>

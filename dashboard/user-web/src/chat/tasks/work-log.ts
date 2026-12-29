@@ -1,4 +1,4 @@
-import type { AgentEntry, AgentPage, WorkItem } from "@api/chat/types";
+import type { AgentEntry, AgentPage, JobLine, WorkItem } from "@api/chat/types";
 import type { Step } from "../thread/Steps";
 import type { Item } from "../thread/useFollow";
 import { isRunning, statusOf } from "./words";
@@ -7,9 +7,17 @@ import { isRunning, statusOf } from "./words";
 export type Entry = Item &
   (
     | { kind: "said" | "told"; text: string; atMs: number }
+    | { kind: "post"; line: JobLine }
     | { kind: "did"; steps: Step[]; startedMs: number; endedMs: number | null }
     | { kind: "ended"; how: string; text: string | null }
     | { kind: "report"; text: string }
+  );
+
+/** Something in the channel of its job, by it or to it, among what it did. */
+type Posted = { at: number; kind: "post"; line: JobLine };
+export const amongSteps = (record: readonly AgentEntry[], lines: readonly JobLine[]) =>
+  [...record, ...lines.map((line): Posted => ({ at: line.at, kind: "post", line }))].sort(
+    (a, b) => a.at - b.at,
   );
 
 /** The entry that says how it ended. */
@@ -24,9 +32,11 @@ const TOLD = "Edmund told you what came of it in your conversation.";
 export function agentLog(
   item: WorkItem,
   { asked, result }: Pick<AgentPage, "asked" | "result">,
-  record: readonly AgentEntry[],
+  record: ReadonlyArray<AgentEntry | Posted>,
+  /** When it was last heard from, if that is a while ago. */
+  quietSince: number | null = null,
 ): Entry[] {
-  const log = workLog(record, item.endedMs, result);
+  const log = workLog(record, item.endedMs ?? quietSince, result);
   if (asked) {
     log.unshift({ key: "asked", id: "asked", kind: "told", text: asked, atMs: item.startedMs });
   }
@@ -40,7 +50,7 @@ export function agentLog(
 
 /** Steps one after another are one stretch of work, ended by the next thing said. `report` is left out. */
 export function workLog(
-  record: readonly AgentEntry[],
+  record: ReadonlyArray<AgentEntry | Posted>,
   endedMs: number | null,
   report: string | null = null,
 ): Entry[] {
@@ -50,7 +60,11 @@ export function workLog(
     const last = log.at(-1);
     if (e.kind !== "did") {
       if (last?.kind === "did") end(last, e.at);
-      log.push({ key, id: key, kind: e.kind, text: e.text, atMs: e.at });
+      log.push(
+        e.kind === "post"
+          ? { key: e.line.id, id: e.line.id, kind: "post", line: e.line }
+          : { key, id: key, kind: e.kind, text: e.text, atMs: e.at },
+      );
       continue;
     }
     const step: Step = { label: e.label, on: e.on, startedMs: e.at, endedMs: null };

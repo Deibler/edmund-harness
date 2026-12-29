@@ -49,5 +49,11 @@ export function go(page: Page, id: string | null = null): void {
   }
 }
 
+/** Look at something else on the same page: the way back leads past it, not through it. */
+export function swap(page: Page, id: string): void {
+  history.replaceState(history.state, "", addressOf({ page, id }));
+  place.set({ page, id });
+}
+
 export const back = () => history.back();
 export const forward = () => history.forward();

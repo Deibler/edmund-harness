@@ -9,6 +9,8 @@ import { useResource } from "../state/resource";
 import { useSession } from "../state/session";
 import { show } from "../state/ui";
 import { TaskRow } from "../tasks/TaskRow";
+import { type Work, asOne, eachWork } from "../tasks/group";
+import { placeOfWork } from "../tasks/words";
 import { MessageRow } from "../thread/MessageRow";
 import { AreaIcon } from "./AreaIcon";
 import { Countdown } from "./Countdown";
@@ -24,7 +26,7 @@ export default function TopicPage({ id }: { id: string }) {
   if (!topic) return <Empty>{error ?? "This topic is no longer here."}</Empty>;
   const messages = data?.messages ?? [];
   const files = messages.flatMap((m) => m.files).filter((f) => f.kind === "file" && f.url);
-  const tasks = work.filter((w) => w.topicId === id);
+  const tasks = eachWork(work.filter((w) => w.topicId === id));
   const closed = topic.state === "finished";
   return (
     <DetailPage
@@ -51,11 +53,7 @@ export default function TopicPage({ id }: { id: string }) {
 /** Of each kind, at the side: all of them are on their own pages. */
 const BESIDE = 4;
 
-function Beside({
-  topic,
-  files,
-  tasks,
-}: { topic: Topic; files: ChatFile[]; tasks: Parameters<typeof TaskRow>[0]["item"][] }) {
+function Beside({ topic, files, tasks }: { topic: Topic; files: ChatFile[]; tasks: Work[] }) {
   return (
     <>
       <Countdown day={topic.day} />
@@ -75,7 +73,7 @@ function Beside({
           <h2 className="group-title">What Edmund did for it</h2>
           <div className="line-card">
             {tasks.slice(0, BESIDE).map((t) => (
-              <TaskRow key={t.id} item={t} brief />
+              <TaskRow key={t.id} item={asOne(t)} brief opens={placeOfWork(t)} />
             ))}
           </div>
         </section>
