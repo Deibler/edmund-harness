@@ -18,12 +18,14 @@ import { AlertStore } from "../../src/alerts/store.ts";
 import { BgJobStore } from "../../src/background/store.ts";
 import { hardenHarnessPermissions } from "../../src/boot/harden-permissions.ts";
 import { loadConfig } from "../../src/config/config.ts";
+import { ConnectionStore } from "../../src/connections/store.ts";
 import { CreditStore } from "../../src/credits/store.ts";
 import { CronStore } from "../../src/cron/store.ts";
 import { GhostPrefsStore } from "../../src/ghost/prefs.ts";
 import { ChatDb } from "../../src/imessage/db.ts";
 import { initRegistryFromConfig } from "../../src/integrations/registry.ts";
 import { AddressBook } from "../../src/sessions/address-book.ts";
+import { closedToBlocked } from "../../src/sessions/blocked.ts";
 import { ContactBook } from "../../src/sessions/contacts.ts";
 import { LearnedNames } from "../../src/sessions/learned-names.ts";
 import { StateStore } from "../../src/sessions/store.ts";
@@ -70,6 +72,7 @@ import { skillsRoutes } from "./routes/skills.ts";
 import { smsRoutes } from "./routes/sms.ts";
 import { configureLabels, sessionLabel } from "./services/labels.ts";
 import { LogTail } from "./services/logTail.ts";
+import { pageOwner } from "./services/pageOwner.ts";
 import { lazySmsSender } from "./services/smsSender.ts";
 import { textsAppPath } from "./services/textsApp.ts";
 
@@ -172,7 +175,9 @@ async function main() {
   // Where a person signs in to an MCP server of their own (src/connections/).
   // One set of routes for both listeners, so a sign-in started on one can
   // finish on the other.
-  const connect = connectRoutes({ config, crons, contacts, chatDb });
+  const connections = new ConnectionStore(config.paths.data_dir);
+  const connect = connectRoutes({ config, crons, contacts, chatDb, store: connections });
+  const closed = closedToBlocked(pageOwner(connections));
   app.route("/connect", connect);
 
   // Every other /api/* route requires auth.
@@ -293,7 +298,7 @@ async function main() {
   const server = Bun.serve({
     hostname: config.dashboard.bind,
     port: config.dashboard.port,
-    fetch: withAccessLog("dashboard", app.fetch),
+    fetch: withAccessLog({ name: "dashboard", closed }, app.fetch),
     idleTimeout: 0,
   });
   console.log(`[dashboard] ready at http://${config.dashboard.bind}:${config.dashboard.port}`);
@@ -347,7 +352,7 @@ async function main() {
     // portal's own middleware, so the answer is the router's, untouched.
     fetch: withCrowdLimit(
       "portal",
-      withAccessLog("portal", (req: Request, srv: unknown) => {
+      withAccessLog({ name: "portal", closed }, (req: Request, srv: unknown) => {
         const router = isArtifactPath(resolve(config.paths.data_dir), new URL(req.url).pathname)
           ? readRouterAddress(resolve(config.paths.data_dir))
           : null;

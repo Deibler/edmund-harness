@@ -1,6 +1,7 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { nobodysPages } from "../sessions/blocked.ts";
 import { withAccessLog } from "../util/access-log.ts";
 import { atomicWriteFileSync } from "../util/atomic-write.ts";
 import { log } from "../util/log.ts";
@@ -45,6 +46,11 @@ export type DoorHandlers = {
 
 const addressFile = (dataDir: string) => join(dataDir, "run", "webchat-door.json");
 
+const door = {
+  name: "webchat-door",
+  closed: nobodysPages("only the website's server calls here, for people it has let in"),
+};
+
 export function openDoor(
   dataDir: string,
   handlers: DoorHandlers,
@@ -55,7 +61,7 @@ export function openDoor(
     hostname: "127.0.0.1",
     port: 0,
     idleTimeout: 0,
-    fetch: withAccessLog("webchat-door", async (req: Request) => {
+    fetch: withAccessLog(door, async (req: Request) => {
       const given = Buffer.from(req.headers.get(KEY_HEADER) ?? "");
       if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
         return new Response("forbidden", { status: 403 });

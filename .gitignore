@@ -117,3 +117,5 @@ skills/radaromega/scripts/.stations.json
 # It holds the deployment's real names and details; the tracked SKILL.md is
 # the version anyone can publish.
 skills/*/SKILL.local.md
+
+secrets/

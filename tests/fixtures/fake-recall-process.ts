@@ -5,7 +5,7 @@ import type { ToRecall } from "../../src/memory/recall-asks.ts";
 
 process.on("disconnect", () => process.exit(0));
 process.on("message", (asked: ToRecall) => {
-  if (asked.what === "warm" || asked.what === "trim") return;
+  if (asked.what === "warm" || asked.what === "trim" || asked.what === "prepare") return;
   const { id } = asked;
   if (asked.what === "tick") return void process.send?.({ id, ok: true, answer: { messages: 3 } });
   if (asked.text === "die") process.exit(9);

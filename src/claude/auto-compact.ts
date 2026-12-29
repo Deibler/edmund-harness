@@ -200,6 +200,36 @@ export function compactNowOrQuiet(contextTokens: number, thresholdTokens: number
   return contextTokens >= thresholdTokens * COMPACT_FORCE_RATIO ? "now" : "quiet";
 }
 
+/**
+ * Where the CLI compacts by itself, in the middle of a reply: well past the
+ * size at which the harness stops waiting, so that it is the last resort.
+ *
+ * It was a constant (250,000, which fires at 217k) beside a threshold of 200k
+ * that is the operator's to set. The harness then had 17k tokens and 90 s of
+ * quiet to act in before the CLI did, and its own "now" at 250k could never
+ * be reached: from 2026-12-21 to 25 the CLI compacted 344 times in
+ * the middle of 146 turns, about a minute each, and the harness 59 times.
+ * Replayed over those turns, 300k interrupts 40 replies where 217k did 98,
+ * with a third fewer compactions and the same cost: a cached token is read at
+ * a twentieth of the input price at any length.
+ */
+const CLI_COMPACT_RATIO = 1.5;
+/** The CLI compacts this far below the window it is given (measured on
+ *  2.1.358: 67,442 at 100,000 and 299,670 at 333,000; 358 live ones at
+ *  250,000 centred on 219k). */
+const CLI_COMPACT_RESERVE_TOKENS = 33_000;
+/** For a deployment that leaves the harness's threshold at its default, 800k. */
+const CLI_COMPACT_MAX_TOKENS = 300_000;
+
+/** A smaller window than this is not taken, and the CLI falls back to its own. */
+const CLI_COMPACT_MIN_WINDOW = 100_000;
+
+/** `CLAUDE_CODE_AUTO_COMPACT_WINDOW` for the harness's own threshold. */
+export function cliCompactWindow(thresholdTokens = Number.POSITIVE_INFINITY): number {
+  const at = Math.min(Math.round(thresholdTokens * CLI_COMPACT_RATIO), CLI_COMPACT_MAX_TOKENS);
+  return Math.max(at + CLI_COMPACT_RESERVE_TOKENS, CLI_COMPACT_MIN_WINDOW);
+}
+
 /** One waiting compaction per conversation; a new turn cancels its own. */
 export class QuietCompactions {
   private readonly waits = new Map<string, ReturnType<typeof setTimeout>>();

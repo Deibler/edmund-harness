@@ -103,6 +103,12 @@ export class RecallClient {
     this.send({ what: "warm" });
   }
 
+  /** Start on a message that is still being held. Nothing answers, and
+   *  nothing is lost by a process that is not there to hear it. */
+  prepare(text: string): void {
+    if (this.ready && text) this.send({ what: "prepare", text });
+  }
+
   trim(): void {
     // Nothing to let go in a process that has not started.
     if (this.ready) this.send({ what: "trim" });

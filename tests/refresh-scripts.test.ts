@@ -100,6 +100,7 @@ describe("RefreshWatcher", () => {
       let applyOk = true;
       const escalations: number[] = [];
       const w = new RefreshWatcher({
+        isBlocked: () => false,
         store: s,
         intervalMs: 999_999,
         apply: async () =>
@@ -133,6 +134,7 @@ describe("RefreshWatcher", () => {
       });
       let applied = 0;
       const w = new RefreshWatcher({
+        isBlocked: () => false,
         store: s,
         intervalMs: 999_999,
         apply: async () => ({ ok: true, summary: `${++applied}` }),
@@ -153,6 +155,7 @@ describe("RefreshWatcher", () => {
       const escalations: number[] = [];
       let runs = 0;
       const w = new RefreshWatcher({
+        isBlocked: () => false,
         store: s,
         intervalMs: 999_999,
         apply: async () => {

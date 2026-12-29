@@ -15,7 +15,9 @@ import { join } from "node:path";
 import type { Subprocess } from "bun";
 import { serveIdeation } from "../../../src/ideation/serve.ts";
 import { IdeationStore } from "../../../src/ideation/store.ts";
+import { type PageOwner, closedToBlocked } from "../../../src/sessions/blocked.ts";
 import { serveShelf } from "../../../src/shelf/serve.ts";
+import { shelfOwner } from "../../../src/shelf/shelf.ts";
 import { withAccessLog } from "../../../src/util/access-log.ts";
 import { useBlocklist } from "../../../src/util/blocklist.ts";
 import { prepareDataFolder, strayDatabasesNote } from "../../../src/util/data-migrate.ts";
@@ -29,7 +31,7 @@ import {
   hostDecision,
   publicHostOf,
 } from "../../../src/web/public-hosts.ts";
-import { baseDir } from "../src/accounts.ts";
+import { baseDir, getAccount } from "../src/accounts.ts";
 import {
   type HostStatus,
   type Hosted,
@@ -117,6 +119,9 @@ function start(h: Hosted, quickExits = 0): Child {
       INSTANT_SHARE_TOKEN: h.key,
       INSTANT_SHARE_ARTIFACT_ID: `kitchen-${h.id}`,
       INSTANT_SHARE_CONFIG_DIR: shareConfig,
+      // A household's page lies in one member's folder and is all of theirs:
+      // the router below asks whose it is, so the share server must not.
+      INSTANT_SHARE_OWNER_CHECKED: "1",
       INSTANT_SHARE_ADMIN_PASSWORD: config?.instant_share?.admin_password ?? "",
     },
     stdout: "ignore",
@@ -228,7 +233,7 @@ Bun.serve({
   // a page that never loads.
   idleTimeout: 60,
   fetch: withAccessLog(
-    "public-router",
+    { name: "public-router", closed: closedToBlocked(ownersOf) },
     async (req: Request) => {
       const url = new URL(req.url);
       const place = placeOf(url);
@@ -250,8 +255,7 @@ Bun.serve({
       const shelf = serveShelf(req, shelfDir);
       if (shelf) return shelf;
       if (place.ideation) {
-        ideations ??= new IdeationStore(mountsDir);
-        const page = serveIdeation(req, mountsDir, ideations);
+        const page = serveIdeation(req, mountsDir, builtPages());
         if (page) return page;
       }
       if (place.mounted)
@@ -267,6 +271,23 @@ Bun.serve({
     { relayed: (req) => publicHostOf(req, relay.relayKey).relayed },
   ),
 });
+
+function builtPages(): IdeationStore {
+  ideations ??= new IdeationStore(mountsDir);
+  return ideations;
+}
+
+/**
+ * The people a page here belongs to. A household's site is all its members'.
+ * What is mounted is asked by the server it is mounted from.
+ */
+function ownersOf(url: URL): PageOwner {
+  const [, kind, id = ""] = url.pathname.split("/");
+  if (kind === "shelf") return shelfOwner(shelfDir, id);
+  if (kind === "i") return builtPages().get(id)?.sessionKey;
+  const { site } = placeOf(url);
+  return site && getAccount(site.id)?.members;
+}
 
 /**
  * Whose a path is. The shelf, a built page and a mount come first, and a path

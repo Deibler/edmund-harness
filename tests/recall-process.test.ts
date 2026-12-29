@@ -108,7 +108,9 @@ describe("when the recall process dies", () => {
   });
 
   test("one that stopped answering is replaced", async () => {
-    start({ recallMs: 60 });
+    // Up first: on a busy machine a start alone can take the 60 ms.
+    const up = start({ recallMs: 60 }) as unknown as { ready: boolean };
+    expect(await until(() => up.ready)).toBe(true);
     const { pid } = await ask("x");
     for (let i = 0; i < 3; i++) await expect(ask("say nothing")).rejects.toThrow();
     expect(await until(() => gone(pid))).toBe(true);

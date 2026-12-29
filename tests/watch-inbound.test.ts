@@ -317,7 +317,7 @@ describe("the blocklist every server reads", () => {
   test("a server refuses a blocked address before its own code runs", async () => {
     useBlocklist(join(root, "blocked.json"));
     let ran = 0;
-    const serve = withAccessLog("test", () => {
+    const serve = withAccessLog({ name: "test", closed: () => false }, () => {
       ran++;
       return new Response("page");
     });

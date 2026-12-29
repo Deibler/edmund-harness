@@ -20,6 +20,7 @@ import {
   webFetch,
 } from "../src/web/fetch.ts";
 import { safariReader } from "../src/web/safari-reader.ts";
+import { SiteRoutes } from "../src/web/site-routes.ts";
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -385,6 +386,77 @@ describe("Safari's engine as a reader", () => {
   });
 });
 
+describe("what each site needs is remembered", () => {
+  const dir = mkdtempSync(join(tmpdir(), "site-routes-"));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  const DAY = 86_400_000;
+  let now = Date.parse("2026-12-25T12:00:00Z");
+  const routes = () => new SiteRoutes(dir, () => now);
+  const browser = (page: ReadPage | null, asked: string[]): PageReader => ({
+    ...reader("safari", page, asked),
+    browser: true,
+  });
+
+  test("a site that needed the browser is opened there at once, by any conversation", async () => {
+    const plain = site(wall);
+    const opened: string[] = [];
+    const ladder = [browser({ markdown: LONG }, opened)];
+    await webFetch("https://example.com/one", { ladder, routes: routes() });
+    expect([plain.length, opened.length]).toEqual([1, 1]);
+    const again = await webFetch("https://example.com/two", { ladder, routes: routes() });
+    expect(again.via).toBe("safari");
+    expect(again.tried).toEqual([]);
+    expect([plain.length, opened.length]).toEqual([1, 2]);
+  });
+
+  test("a file is still asked for plainly there", async () => {
+    const plain = site(
+      () => new Response("{}", { headers: { "content-type": "application/json" } }),
+    );
+    const r = await webFetch("https://example.com/data.json", {
+      ladder: [browser({ markdown: LONG }, [])],
+      routes: routes(),
+    });
+    expect([r.via, plain.length]).toEqual(["site", 1]);
+    expect(routes().needsBrowser(new URL("https://example.com/one"))).toBe(true);
+  });
+
+  test("when the browser fails there, the site is asked, and what worked is kept", async () => {
+    site(() => html("Open again", LONG));
+    const r = await webFetch("https://example.com/three", {
+      ladder: [browser(null, [])],
+      routes: routes(),
+    });
+    expect([r.via, r.tried]).toEqual(["site", ["safari: nothing"]]);
+    expect(routes().needsBrowser(new URL("https://example.com/three"))).toBe(false);
+  });
+
+  test("two weeks on, the site is asked plainly again", () => {
+    routes().learn(new URL("https://example.com/"), "browser");
+    now += 13 * DAY;
+    expect(routes().needsBrowser(new URL("https://example.com/"))).toBe(true);
+    now += 2 * DAY;
+    expect(routes().needsBrowser(new URL("https://example.com/"))).toBe(false);
+  });
+
+  test("a private address is refused before the browser is started", async () => {
+    routes().learn(new URL("http://127.0.0.1/"), "browser");
+    const opened: string[] = [];
+    await expect(
+      webFetch("http://127.0.0.1/admin", {
+        ladder: [browser({ markdown: LONG }, opened)],
+        routes: routes(),
+      }),
+    ).rejects.toThrow(/private/i);
+    expect(opened).toEqual([]);
+  });
+
+  test("a damaged file is the same as none", () => {
+    writeFileSync(join(dir, "state", "web-routes.json"), "{not json");
+    expect(routes().needsBrowser(new URL("https://example.com/"))).toBe(false);
+  });
+});
+
 describe("a PDF", () => {
   test.skipIf(!Bun.which("pdftotext"))("comes back as its text", async () => {
     // The smallest PDF with one line of text on it.
@@ -409,11 +481,9 @@ describe("one tool to search and one to read", () => {
   const prompt = readFileSync(join(import.meta.dir, "..", "src/model/system-prompt.ts"), "utf8");
   const tool = readFileSync(join(import.meta.dir, "..", "src/mcp/tools/web.ts"), "utf8");
 
-  test("the usual order ends with Safari's engine and the archive, never the unguarded browser", () => {
+  test("three ways to a page: the site, the browser here, a stored copy", () => {
     const fetchSource = readFileSync(join(import.meta.dir, "..", "src/web/fetch.ts"), "utf8");
-    expect(fetchSource).toContain(
-      "if (await pageReaderBinary()) return [...given, safariReader(), archiveReader()];",
-    );
+    expect(fetchSource).toContain("[safariReader(), archiveReader(), ...(opts.readers ?? [])]");
   });
 
   test("the prompt sends no one to a second reading tool", () => {
@@ -423,9 +493,10 @@ describe("one tool to search and one to read", () => {
     expect(prompt).toContain("never retry the same address with another tool");
   });
 
-  test("web_fetch is handed the deployment's readers, inline and in the background", () => {
-    expect(tool).toContain("readers: pageReaders(ctx.config)");
+  test("the tool and its background form read through the same door", () => {
+    expect(tool).toContain("await readPage(ctx.config, args.url");
     const bg = readFileSync(join(import.meta.dir, "..", "src/background/registry.ts"), "utf8");
-    expect(bg).toContain("readers: pageReaders(ctx.config)");
+    expect(bg).toContain("await readPage(ctx.config, url");
+    expect(tool + bg).not.toContain("webFetch(");
   });
 });

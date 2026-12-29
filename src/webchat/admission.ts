@@ -2,14 +2,16 @@ import type { Config } from "../config/config.ts";
 import { isAllowlistedDm } from "../gating/allowlist.ts";
 import { tierForSessionKey } from "../security/policy.ts";
 import { isLockedDown } from "../security/watch/state.ts";
+import { isBlocked } from "../sessions/blocked.ts";
 import { chatIdFromKey, isDmSession } from "../sessions/key.ts";
 
 /**
  * Why a conversation may not be opened on the website. `off` is the site and
  * not the person: it may be back in a minute, so nobody's sign-ins end for it.
- * The other two end them.
+ * Nor for `blocked`, which takes nothing away that an unblock would have to
+ * give back. The other two end them.
  */
-export type Refusal = "off" | "lockdown" | "person";
+export type Refusal = "off" | "blocked" | "lockdown" | "person";
 
 /**
  * Whether a conversation may be opened on the website, and if not, why: an
@@ -25,6 +27,7 @@ export function websiteRefusal(config: Config, sessionKey: string): Refusal | nu
   if (!config.webchat?.enabled) return "off";
   const dataDir = config.paths?.data_dir;
   if (dataDir && isLockedDown(dataDir)) return "lockdown";
+  if (isBlocked(sessionKey)) return "blocked";
   if (!isDmSession(sessionKey) || !sessionKey.startsWith("imessage:dm:")) return "person";
   if (!isAllowlistedDm(chatIdFromKey(sessionKey), config)) return "person";
   const tier = tierForSessionKey(config, sessionKey);

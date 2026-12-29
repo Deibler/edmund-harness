@@ -961,8 +961,6 @@ export const ConfigSchema = z.object({
     }),
   /** `[cloudflare]` — owned by integrations/cloudflare-browser/config.ts. */
   cloudflare: z.unknown().optional(),
-  /** `[fishing]` — owned by integrations/fishing/config.ts. */
-  fishing: z.unknown().optional(),
   /** `[kitchen]` — owned by integrations/kitchen/config.ts. */
   kitchen: z.unknown().optional(),
   /** `[printer]` — owned by integrations/printer/config.ts. */
@@ -1813,7 +1811,7 @@ export function loadConfig(path = "./config.toml"): Config {
 
 /** A path from the config file, absolute: `~` is home, anything else
  *  relative is taken from the config file's folder. */
-function resolveConfigPath(p: string, baseDir: string): string {
+export function resolveConfigPath(p: string, baseDir: string): string {
   return p.startsWith("~") ? expandHome(p) : resolve(baseDir, p);
 }
 

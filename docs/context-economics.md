@@ -56,6 +56,17 @@ cost of never compacting. Compacting early looks absurd and is correct control.
 The lever that does work is shrinking fixed overhead, which is the whole
 content of the section above.
 
+There are two compactions, though, and the argument is about one of them. The
+threshold in `[claude.auto_compact]` is the size a conversation rests at: the
+harness acts on it between turns, when nobody is waiting. The CLI has a limit
+of its own and acts on it in the middle of a reply. That one is a last resort,
+so it is worked out from the threshold (half as much again) and not set beside
+it. When the two were set separately they drifted to within a few percent of
+each other, the CLI got there first nearly every time, and each time a person
+waited about a minute for it. Letting a reply finish costs little, because
+reading a cached prefix is cheap at any length and the harness compacts as soon
+as the turn is over.
+
 ## Wrong lever 2: assuming prompt caching makes the prefix free
 
 Prompt caching skips re-tokenizing. It does not skip re-uploading.

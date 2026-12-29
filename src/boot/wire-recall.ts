@@ -82,6 +82,8 @@ export function wireRecall(args: {
 }): {
   /** Have the embedding model loaded before a message's recall needs it. */
   warm: () => void;
+  /** Start on the search a message that is still being held will need. */
+  prepare: (queryText: string) => void;
   /** Memory is short: let the embedding model go. */
   trim: () => void;
   close: () => void;
@@ -100,7 +102,13 @@ export function wireRecall(args: {
   const cfg = config.memory_recall;
   if (!cfg.enabled || cfg.provider === "none") {
     const nothing = () => {};
-    return { warm: nothing, trim: nothing, close: nothing, autoRecallClosure: undefined };
+    return {
+      warm: nothing,
+      prepare: nothing,
+      trim: nothing,
+      close: nothing,
+      autoRecallClosure: undefined,
+    };
   }
   const index = new RecallClient({
     script: new URL("./recall-process.ts", import.meta.url),
@@ -274,6 +282,9 @@ export function wireRecall(args: {
 
   return {
     warm: () => index.warm(),
+    prepare: (queryText) => {
+      if (cfg.auto_recall_enabled) index.prepare(queryText);
+    },
     trim: () => index.trim(),
     close: () => {
       clearInterval(interval);

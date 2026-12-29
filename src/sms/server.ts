@@ -1,3 +1,4 @@
+import { nobodysPages } from "../sessions/blocked.ts";
 import { withAccessLog } from "../util/access-log.ts";
 import { log } from "../util/log.ts";
 import { publicUrlFor, validateTwilioSignature } from "./signature.ts";
@@ -31,11 +32,16 @@ export type SmsServerOpts = {
   onStatus?: (params: Record<string, string>) => void;
 };
 
+const door = {
+  name: "sms",
+  closed: nobodysPages("Twilio calls here; who wrote is asked where a message becomes a turn"),
+};
+
 export function startSmsServer(opts: SmsServerOpts): { stop: () => void; port: number } {
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: opts.port,
-    fetch: withAccessLog("sms", async (req: Request) => {
+    fetch: withAccessLog(door, async (req: Request) => {
       const url = new URL(req.url);
       if (req.method === "GET" && url.pathname === "/sms/health") {
         return new Response("ok", { status: 200 });

@@ -13,7 +13,7 @@ measure your own.
 | Maintainer, consolidator, ghost, curator, evals | Same subscription, smaller models by default | How often each runs; all are configurable and most are off in the example config |
 | Image, video, audio generation | OpenRouter, or the person's own wallet if credits are on | Per generation; capped per model by `[openrouter]` |
 | Transcription, video understanding | OpenRouter | Per voice memo or video |
-| Web search | Brave | Per search |
+| Web search | Brave | Per search, whatever the count. The operator is texted at 80% of the monthly allowance and when it is spent. Page text from the index is paid by the call from credit |
 | SMS | Twilio | Per segment, both directions |
 | Tunnels | Cloudflare | Free tier covers a personal deployment |
 
@@ -36,7 +36,8 @@ read prices. In one measurement the turn after a compaction cost about two and
 a half times a normal one. The threshold in `[claude.auto_compact]` is
 therefore cost control. Raising it to keep more context in play makes every
 turn in the larger bucket cost more, for the whole time the conversation
-stays large.
+stays large. The CLI's own limit, which acts in the middle of a reply, is
+worked out from it and needs no setting.
 
 ## Levers, in order of effect
 

@@ -10,6 +10,7 @@ import {
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { cliCompactWindow } from "../claude/auto-compact.ts";
 import type { Config } from "../config/config.ts";
 import { allowsPrivateHosts, appNameOf, mayConnect } from "../connections/policy.ts";
 import { SERVER_PREFIX } from "../connections/remote.ts";
@@ -371,9 +372,12 @@ export function toolEnv(
     // auto-compact stopped firing until sessions were already past 400k.
     // Pinning them in absolute terms keeps the 1M window available for the
     // rare turn that needs it while restoring the deferral this file's
-    // header assumes and capping the routine turn's re-read.
+    // header assumes and capping the routine turn's re-read. The second is
+    // worked out from the harness's own threshold, which has to come first.
     ENABLE_TOOL_SEARCH: "auto:1",
-    CLAUDE_CODE_AUTO_COMPACT_WINDOW: "250000",
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(
+      cliCompactWindow(config.claude.auto_compact?.threshold_tokens),
+    ),
     // After each compaction the CLI drops the transcript's history from before
     // it (the file only, never the conversation: a resume restores the same
     // context). The operator's DM transcript had reached 1.3 GB, of which 4 MB

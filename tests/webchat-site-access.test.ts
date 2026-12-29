@@ -7,6 +7,7 @@ import { browserLabel, hinted } from "../dashboard/server/chat/signin.ts";
 import { admission } from "../dashboard/server/chat/site.ts";
 import type { LibraryItem } from "../dashboard/server/chat/types.ts";
 import { ConfigSchema } from "../src/config/config.ts";
+import { blockForTest } from "../src/sessions/blocked.ts";
 import { type Shell, lockdownOff, lockdownOn } from "../src/watch/lockdown.ts";
 import { mayUseWebsite, siteOrigin } from "../src/webchat/admission.ts";
 import { webChatDbPath } from "../src/webchat/store.ts";
@@ -311,13 +312,12 @@ describe("signing in", () => {
 describe("who is signed out, and who is only refused", () => {
   const status = async (cookie: string) => (await site.ask("/api/start", { cookie })).status;
 
-  test("a blocked person is out for good, whatever else lets them in", async () => {
+  test("a blocked person is refused whatever else lets them in, and has their sign-in back after", async () => {
     const { cookie } = site.world.signIn(PEOPLE.friend.handle);
-    const { allowlist } = site.world.deps.config;
-    allowlist.blocked = [PEOPLE.friend.handle];
+    blockForTest({ blocked: [PEOPLE.friend.handle] });
     expect(await status(cookie)).toBe(401);
-    allowlist.blocked = [];
-    expect(await status(cookie)).toBe(401);
+    blockForTest(null);
+    expect(await status(cookie)).toBe(200);
   });
 
   test("while the site is off, or its config cannot be read, nobody loses their sign-in", async () => {

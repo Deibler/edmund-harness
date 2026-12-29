@@ -19,6 +19,7 @@ import type {
   ProviderEvent,
 } from "../src/calls/types.ts";
 import type { InboundMessage } from "../src/imessage/types.ts";
+import { blockForTest } from "../src/sessions/blocked.ts";
 import {
   CALL_SERVICE,
   anyVoiceLive,
@@ -287,6 +288,21 @@ describe("an incoming call", () => {
     await until(() => events.some((e) => e.text.includes("hung up before you picked up")));
     expect(await binding.deliver("Hey Dana!")).toBe("silent");
     expect(ended).toEqual([]);
+  });
+
+  test("is hung up when the person is blocked, and the call does not say why", async () => {
+    ring(DANA);
+    await until(() => provider.answered.length === 1, 1_000);
+    connect("in_1", DANA);
+    await until(() => provider.listening);
+    blockForTest({ blocked: [DANA] });
+    try {
+      await until(() => ended.length === 1);
+    } finally {
+      blockForTest(null);
+    }
+    expect(store.getCall(ended[0]!.id)!.endReason).toBe("call ended");
+    expect(events.map((e) => e.text).join("\n")).not.toMatch(/block/i);
   });
 
   test("work handed off at ring time is named when the call ends", async () => {

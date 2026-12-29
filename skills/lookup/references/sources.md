@@ -62,9 +62,7 @@ for a game in progress.
 
 | What | Address |
 |---|---|
-| Recent articles on a topic, with dates | `https://news.google.com/rss/search?q=<words>&hl=en-US&gl=US&ceid=US:en` |
-| A second search engine | `https://html.duckduckgo.com/html/?q=<words>` |
-| A third | `https://www.bing.com/search?q=<words>` |
+| Headlines on a topic, with dates | `https://news.google.com/rss/search?q=<words>&hl=en-US&gl=US&ceid=US:en` (its links do not open: search the headline) |
 
 ## Older copies
 

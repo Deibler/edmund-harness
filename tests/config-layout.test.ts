@@ -110,6 +110,17 @@ describe("the formatter moves things and changes nothing", () => {
   });
 });
 
+describe("a file with no value above its first section", () => {
+  test("is the same after any number of saves, notes and all", () => {
+    const tables = { claude: { model: "m" }, keys: { openai: "k" } };
+    const first = formatConfig(tables, ["# This Mac's own note."]);
+    expect(machineNotes(first)).toEqual(["# This Mac's own note."]);
+    expect(formatConfig(tables, machineNotes(first))).toBe(first);
+    const bare = formatConfig(tables);
+    expect(formatConfig(tables, machineNotes(bare))).toBe(bare);
+  });
+});
+
 describe("the example and the dashboard follow the same layout", () => {
   test("config.example.toml lists its sections in layout order", () => {
     const text = readFileSync(join(root, "config.example.toml"), "utf8");

@@ -28,6 +28,7 @@ import {
 } from "../src/guests/access.ts";
 import { BUFFER_KEEP_PER_HANDLE, GuestStore } from "../src/guests/store.ts";
 import type { InboundMessage } from "../src/imessage/types.ts";
+import { blockForTest } from "../src/sessions/blocked.ts";
 import { SpendLedger, getSpendLedger, localDay } from "../src/spend/ledger.ts";
 
 const GUEST = "+15559990000";
@@ -139,10 +140,12 @@ describe("key scanning and activation", () => {
 
   test("a key is no way round being blocked", () => {
     const c = cfg({});
-    c.allowlist.blocked = [GUEST];
+    blockForTest({ blocked: [GUEST] });
     const gate = gateInbound(msg({ text: "opensesame2026" }), c, { store, nowMs: NOW });
-    expect(gate).toEqual({ allow: false, reason: "not-allowlisted" });
-    expect(resolveDmTier(GUEST, c, store, NOW)).toBe("unknown");
+    const tier = resolveDmTier(GUEST, c, store, NOW);
+    blockForTest(null);
+    expect(gate).toEqual({ allow: false, reason: "blocked" });
+    expect(tier).toBe("unknown");
   });
 
   test("key in the FIRST message activates and admits that same turn", () => {

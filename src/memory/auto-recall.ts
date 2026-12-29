@@ -80,7 +80,35 @@ export function recallVisibilityRef(ref: string, text: string): string {
   return isLiveProfileChunk(ref) ? `${ref}:${Bun.hash(text)}` : ref;
 }
 
+/** The part of a recall that needs only the message's text (query-ahead.ts). */
+export type PreparedQuery = { text: string; vec: Float32Array; words: string[] | undefined };
+
+/** Null when the text has nothing to look up. Throws when it cannot be embedded. */
+export async function prepareQuery(
+  query: string,
+  provider: EmbedProvider,
+  store: VectorStore,
+  selfNames?: readonly string[],
+): Promise<PreparedQuery | null> {
+  const text = query.trim();
+  if (!hasRetrievableIntent(text, selfNames)) return null;
+  const { vectors } = await embedQuery(provider, [text]);
+  if (vectors.length === 0) return null;
+  return { text, vec: normalize(vectors[0]!), words: wordsOf(store, text) };
+}
+
+/** One BM25 lookup for every leg: they all search this same text. */
+function wordsOf(store: VectorStore, text: string): string[] | undefined {
+  try {
+    return store.sparseCandidates(text);
+  } catch {
+    return undefined;
+  }
+}
+
 export type AutoRecallOptions = {
+  /** What was worked out for this very text beforehand, when it was. */
+  prepared?: PreparedQuery | null;
   profile?: ProfileChunks;
   /** Chat guid for scope filter. */
   chatGuid: string;
@@ -262,11 +290,15 @@ export async function autoRecall(
   if (!hasRetrievableIntent(text, opts.selfNames)) return EMPTY;
 
   const embedStart = Date.now();
+  const prepared = opts.prepared?.text === text ? opts.prepared : null;
   let qvec: Float32Array;
   try {
-    const r = await embedQuery(provider, [text]);
-    if (r.vectors.length === 0) return EMPTY;
-    qvec = normalize(r.vectors[0]!);
+    if (prepared) qvec = prepared.vec;
+    else {
+      const r = await embedQuery(provider, [text]);
+      if (r.vectors.length === 0) return EMPTY;
+      qvec = normalize(r.vectors[0]!);
+    }
   } catch (error) {
     return {
       ...EMPTY,
@@ -285,13 +317,7 @@ export async function autoRecall(
   if (!(await store.whenWarm(opts.warmWaitMs ?? RECALL_WARM_WAIT_MS))) {
     return { ...EMPTY, embedMs, searchMs: Date.now() - searchStart, warming: true };
   }
-  // One BM25 lookup for every leg below: they all search this same text.
-  let sparse: string[] | undefined;
-  try {
-    sparse = store.sparseCandidates(text);
-  } catch {
-    sparse = undefined;
-  }
+  const sparse = prepared ? prepared.words : wordsOf(store, text);
 
   const now = opts.nowMs ?? Date.now();
   const excludeCutoff =

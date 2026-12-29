@@ -1,6 +1,7 @@
 import { Context } from "hono";
 import type { Config } from "../../../src/config/config.ts";
 import { loadPortalSecret } from "../../../src/portal/token.ts";
+import { nobodysPages } from "../../../src/sessions/blocked.ts";
 import { TopicStore } from "../../../src/topics/store.ts";
 import { withAccessLog } from "../../../src/util/access-log.ts";
 import { withCrowdLimit } from "../../../src/web/crowd.ts";
@@ -13,6 +14,11 @@ import { getConfig } from "../config.ts";
 import { chatApp } from "./app.ts";
 import type { ChatDeps } from "./deps.ts";
 import { deviceOf } from "./guard.ts";
+
+const door = {
+  name: "webchat",
+  closed: nobodysPages("who may use it is asked at every request (webchat/admission.ts)"),
+};
 
 /**
  * Start the website on a port of its own, on loopback: the only way in from
@@ -52,7 +58,7 @@ export function startChatSite(
     hostname: "127.0.0.1",
     port: webchat.port,
     maxRequestBodySize: (webchat.max_upload_mb + 1) * 1024 * 1024,
-    fetch: withCrowdLimit("webchat", withAccessLog("webchat", app.fetch), {
+    fetch: withCrowdLimit("webchat", withAccessLog(door, app.fetch), {
       evenSo: (req) => deviceOf(new Context(req), deps) !== null,
     }),
     idleTimeout: 0,

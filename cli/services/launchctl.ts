@@ -7,12 +7,12 @@ import { spawn, spawnSync } from "node:child_process";
 import { closeSync, existsSync, openSync, readFileSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { DASHBOARD_LABEL, FISHING_LABEL, HARNESS_LABEL, REPO, SERVICE_SH } from "./paths.ts";
+import { DASHBOARD_LABEL, HARNESS_LABEL, REPO, SERVICE_SH } from "./paths.ts";
 
-export type Svc = "harness" | "dashboard" | "fishing";
+export type Svc = "harness" | "dashboard";
 
 /**
- * What start, stop and restart act on: the three services, and the kitchen
+ * What start, stop and restart act on: the two services, and the kitchen
  * host (kitchen sites and the shelf, behind the one named tunnel) on a machine
  * where it is installed.
  */
@@ -30,7 +30,6 @@ const KITCHEN_HOST_LABEL = "com.edmund-harness.kitchen-host";
 
 function labelFor(unit: Unit): string {
   if (unit === "harness") return HARNESS_LABEL;
-  if (unit === "fishing") return FISHING_LABEL;
   if (unit === "kitchen-host") return KITCHEN_HOST_LABEL;
   return DASHBOARD_LABEL;
 }
@@ -75,12 +74,7 @@ export function installed(unit: Unit): boolean {
 }
 
 export function localPids(svc: Svc): number[] {
-  const pattern =
-    svc === "harness"
-      ? "bun run.*src/main.ts"
-      : svc === "fishing"
-        ? "fishctl serve"
-        : "bun.*dashboard/server/main.ts";
+  const pattern = svc === "harness" ? "bun run.*src/main.ts" : "bun.*dashboard/server/main.ts";
   const r = spawnSync("pgrep", ["-f", pattern], { encoding: "utf8" });
   if (r.status !== 0) return [];
   return r.stdout

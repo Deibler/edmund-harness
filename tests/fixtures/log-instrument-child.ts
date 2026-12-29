@@ -17,7 +17,7 @@ installLogSink(dataDir, "", "daemon.log", { echo: false });
 const server = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
-  fetch: withAccessLog("test-server", (req) => {
+  fetch: withAccessLog({ name: "test-server", closed: () => false }, (req) => {
     const path = new URL(req.url).pathname;
     if (path === "/private") return new Response("no", { status: 403 });
     return new Response("ok");

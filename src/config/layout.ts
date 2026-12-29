@@ -25,7 +25,7 @@ export const CONFIG_LAYOUT: LayoutTier[] = [
     sections: [
       {
         name: "claude",
-        note: "The main model and how hard it thinks. agent_model runs subagents; background_effort runs memory upkeep.",
+        note: "The main model and how hard it thinks. agent_model runs subagents; background_model does small jobs (searching history, planning research, catching up). How long a conversation may get is set further down, under claude.auto_compact.",
       },
       {
         name: "brown_nose",
@@ -86,7 +86,10 @@ export const CONFIG_LAYOUT: LayoutTier[] = [
         note: "Permanent links for what Edmund hands people, served by the kitchen host.",
       },
       { name: "mirror", note: "The smart mirror: its own model, voice and connection." },
-      { name: "sms", note: "The SMS line (Twilio)." },
+      {
+        name: "sms",
+        note: "The SMS line (Twilio). How much history it sees is history_messages under behavior.",
+      },
       {
         name: "topics",
         note: "What each conversation has been about, kept for Edmund and for the website.",
@@ -97,21 +100,26 @@ export const CONFIG_LAYOUT: LayoutTier[] = [
       },
       {
         name: "grok",
-        note: "Talk to Edmund from Grok, the car's voice assistant, over a tunnelled MCP connector.",
+        note: "Talk to Edmund from Grok, the car's voice assistant, over a tunnelled MCP connector. He answers on the main model.",
       },
       {
         name: "facetime",
-        note: "FaceTime calls: who Edmund may call and answer, and his voice on a call.",
+        note: "FaceTime calls: who Edmund may call and answer, and his voice on a call. A voice picked in the voice lab wins over kokoro_voice.",
       },
       {
         name: "voice_lab",
         note: "A web page on the local network for talking to Edmund the way a call does.",
       },
-      { name: "fishing", note: "The fishing data service." },
       { name: "radaromega", note: "The RadarOmega weather app Edmund drives." },
       { name: "dashboard", note: "The operator dashboard." },
-      { name: "instant_share", note: "Quick share pages." },
-      { name: "tools", note: "Image, speech and voice providers for the built-in tools." },
+      {
+        name: "instant_share",
+        note: "Quick share pages. How long one lasts is chosen for each share, not here.",
+      },
+      {
+        name: "tools",
+        note: "Turning speech into text: the local Whisper model first, then stt_model. Making images, video and audio is under openrouter.",
+      },
       {
         name: "openrouter",
         note: "Generation (images, video, audio): default models and price ceilings.",
@@ -141,7 +149,7 @@ export const CONFIG_LAYOUT: LayoutTier[] = [
       },
       {
         name: "security",
-        note: "Trust policy: what the model may touch on this Mac and what contacts get.",
+        note: "Trust policy: what the model may touch on this Mac, and in contact_tier what everyone but the operator gets. With an open allowlist, that is anyone who writes.",
       },
       {
         name: "watch",
@@ -149,7 +157,7 @@ export const CONFIG_LAYOUT: LayoutTier[] = [
       },
       {
         name: "allowlist",
-        note: "Who may DM Edmund and which groups it joins (see [security] for open allowlists).",
+        note: "Who may DM Edmund and which groups it joins. An empty list means everyone when the security section leaves it open, and nobody otherwise.",
       },
       {
         name: "outbound",
@@ -161,7 +169,7 @@ export const CONFIG_LAYOUT: LayoutTier[] = [
     title: "Secrets",
     intro:
       "API keys. They live only in this file; never paste them into config.example.toml or a message.",
-    sections: [{ name: "keys", note: "Provider keys." }],
+    sections: [{ name: "keys", note: "Provider keys. stripe_publishable is not used today." }],
   },
   {
     title: "Leave alone unless we have talked it through",
@@ -170,7 +178,7 @@ export const CONFIG_LAYOUT: LayoutTier[] = [
     sections: [
       {
         name: "claude.auto_compact",
-        note: "When long conversations are compacted. Raising the threshold multiplies the cost of every later turn (CLAUDE.md, Part 3).",
+        note: "How long a conversation may get, in tokens, before it is summarised. threshold_tokens acts between replies. The limit inside a reply is worked out from it: half as much again, at most 300000, so a threshold over 240000 puts the summarising back inside replies. A higher threshold costs more on every later turn (CLAUDE.md, Part 3).",
       },
       {
         name: "claude.pool",
@@ -190,13 +198,19 @@ export const CONFIG_LAYOUT: LayoutTier[] = [
       },
       { name: "imessage_watcher", note: "How new messages are noticed." },
       { name: "recovery", note: "The stuck-conversation healer and its fallback notice." },
-      { name: "resources", note: "Memory limits that restart the daemon." },
+      {
+        name: "resources",
+        note: "Memory limits: at the soft one idle workers are let go, at the hard one the daemon restarts.",
+      },
       {
         name: "logs",
         note: "How long logs are kept, how large they may grow, and how often resources are sampled.",
       },
       { name: "paths", note: "Where Messages' database and Edmund's data live." },
-      { name: "codex", note: "Used only when [claude] model names a gpt-* model." },
+      {
+        name: "codex",
+        note: "For conversations on a gpt-* model only. While [claude] model is a Claude one, effort and threshold_tokens here do nothing.",
+      },
       { name: "evals", note: "Reply-quality probes and the weekly review." },
       { name: "skill_curator", note: "Curating the skills Edmund writes for itself." },
       { name: "skills_marketplace", note: "Where installable skills may come from." },
@@ -279,14 +293,16 @@ export function machineNotes(raw: string): string[] {
   const lead: string[] = [];
   for (const line of raw.split("\n")) {
     const t = line.trim();
-    if (t === "" || t.startsWith("#")) lead.push(line);
-    else break;
+    // The first tier's banner ends the notes. Without this only a value at the
+    // top level did, and a file with none gained a copy of the banner and the
+    // first section's note at every save.
+    if ((t !== "" && !t.startsWith("#")) || /^#\s*═/.test(t)) break;
+    lead.push(line);
   }
   const mark = lead.indexOf(NOTES_MARK);
   const notes = mark >= 0 ? lead.slice(mark + 1) : lead[0]?.startsWith(HEADER[0]!) ? [] : lead;
   // A section's own note sits just above its header; leave it to the formatter.
-  while (notes.length && (notes.at(-1)!.trim() === "" || /^#\s*[═]/.test(notes.at(-1)!)))
-    notes.pop();
+  while (notes.length && notes.at(-1)!.trim() === "") notes.pop();
   return notes.filter((l, i, a) => !(l.trim() === "" && a[i - 1]?.trim() === ""));
 }
 

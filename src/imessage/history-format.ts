@@ -1,3 +1,4 @@
+import { LEFT_ALONE, wasBlockedWhen } from "../sessions/blocked-before.ts";
 import type { ContactBook } from "../sessions/contacts.ts";
 import { historyStamp } from "../util/clock.ts";
 import type { HistoryLine } from "./history.ts";
@@ -44,7 +45,8 @@ export function formatHistoryLines(
           ? ` (reacting to ${contacts.label(l.tapbackTargetHandle) ?? l.tapbackTargetHandle}'s message, not yours)`
           : ""
       : "";
-    out.push(`  [${who} · ${historyStamp(l.timestampMs)}] ${l.text}${aimed}`);
+    const left = !l.fromMe && wasBlockedWhen(l.fromHandle, l.timestampMs) ? LEFT_ALONE : "";
+    out.push(`  [${who} · ${historyStamp(l.timestampMs)}] ${l.text}${aimed}${left}`);
   }
   return out;
 }

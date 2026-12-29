@@ -9,7 +9,7 @@ import type { Indexer } from "./indexer.ts";
 import type { OutageEvent } from "./outage.ts";
 
 /** Everything that can be sent: naming people is the asker's own work. */
-export type RecallOptions = Omit<AutoRecallOptions, "speakerLabel">;
+export type RecallOptions = Omit<AutoRecallOptions, "speakerLabel" | "prepared">;
 export type IndexTick = Awaited<ReturnType<Indexer["tick"]>>;
 
 /** What the daemon asks for, by name, with its answer. */
@@ -26,7 +26,9 @@ export type ToRecall =
   | RecallQuestion
   /** Have the embedding model loaded; let it go, because memory is short. */
   | { what: "warm" }
-  | { what: "trim" };
+  | { what: "trim" }
+  /** A message that will be asked about shortly (query-ahead.ts). */
+  | { what: "prepare"; text: string };
 
 export type FromRecall =
   | { ready: true }

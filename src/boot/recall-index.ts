@@ -6,9 +6,10 @@
 import { basename, resolve } from "node:path";
 import type { Config } from "../config/config.ts";
 import { ChatDb } from "../imessage/db.ts";
-import { type AutoRecallResult, autoRecall } from "../memory/auto-recall.ts";
+import { type AutoRecallResult, autoRecall, prepareQuery } from "../memory/auto-recall.ts";
 import { type EmbedProvider, embedQuery, makeProvider } from "../memory/embed-provider.ts";
 import { Indexer } from "../memory/indexer.ts";
+import { QueryAhead } from "../memory/query-ahead.ts";
 import type { IndexTick, RecallOptions } from "../memory/recall-asks.ts";
 import type { ToolSearch, ToolSearchAnswer } from "../memory/recall-socket.ts";
 import { recallSnapshotPath } from "../memory/vector-snapshot.ts";
@@ -27,6 +28,8 @@ import { WebChatStore } from "../webchat/store.ts";
 
 export type RecallIndex = {
   recall(text: string, opts: RecallOptions): Promise<AutoRecallResult>;
+  /** Start on a message before its recall is asked for. */
+  prepare(text: string): void;
   search(ask: ToolSearch): Promise<ToolSearchAnswer>;
   tick(): Promise<IndexTick>;
   warm(): void;
@@ -52,14 +55,24 @@ export function openRecallIndex(config: Config, provider = providerFor(config)):
   }
   void loadCache(store);
   void checkShadow(store);
+  const keeping = setInterval(() => store.keepSnapshotFresh(), 3_600_000);
+  keeping.unref();
   const chatDb = new ChatDb(config.paths.chat_db);
   const indexer = indexerFor(config, chatDb, store, provider);
+  const ahead = new QueryAhead((text) =>
+    prepareQuery(text, provider, store, config.identity.names),
+  );
   return {
-    recall: (text, opts) => autoRecall(text, provider, store, opts),
+    prepare: (text) => ahead.start(text),
+    recall: async (text, opts) =>
+      autoRecall(text, provider, store, { ...opts, prepared: await ahead.take(text) }),
     search: (ask) => searchForTool(store, provider, ask),
     tick: () => indexer.tick(),
     warm: () => provider.warm?.(),
-    close: () => store.close(),
+    close: () => {
+      clearInterval(keeping);
+      store.close();
+    },
   };
 }
 

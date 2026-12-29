@@ -13,6 +13,7 @@
 import type { HostAccess } from "../security/policy.ts";
 import { envAllowedWhenSandboxed } from "../security/policy.ts";
 import { mergeSettings, readWatchAddress, watchHookSettings } from "../security/watch/address.ts";
+import { scratchDir } from "../util/scratch-dir.ts";
 
 const ALWAYS_STRIPPED = new Set(["ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS"]);
 
@@ -125,5 +126,10 @@ export function directClaudeEnv(
   const inherited = Object.entries(process.env as Record<string, string>).filter(
     ([key]) => !ALWAYS_STRIPPED.has(key) && (access === "full" || envAllowedWhenSandboxed(key)),
   );
-  return Object.fromEntries([...inherited, ...Object.entries(overrides)]);
+  const scratch = scratchDir();
+  return Object.fromEntries([
+    ...inherited,
+    ...(scratch ? [["TMPDIR", scratch]] : []),
+    ...Object.entries(overrides),
+  ]);
 }

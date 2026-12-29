@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { openDb } from "../db/open.ts";
+import { isBlocked } from "../sessions/blocked.ts";
 import { inThreads, threadsOf } from "../sessions/key.ts";
 import { type AgentHandoff, parseHandoff } from "../util/agent-handoff.ts";
 import { genId } from "../util/ids.ts";
@@ -199,11 +200,12 @@ export class DataTriggerStore {
     return row ? fromRow(row) : null;
   }
 
+  /** What the watcher checks. A blocked person's stay armed and are not checked. */
   listArmed(): DataTrigger[] {
     const rows = this.db
       .query("SELECT * FROM triggers WHERE status = 'armed' ORDER BY created_at ASC")
       .all() as Row[];
-    return rows.map(fromRow);
+    return rows.map(fromRow).filter((t) => !isBlocked(t.sessionKey));
   }
 
   listBySession(sessionKey: string, limit = 30): DataTrigger[] {

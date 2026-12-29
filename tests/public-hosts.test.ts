@@ -146,7 +146,7 @@ describe("handing over", () => {
       hostname: "127.0.0.1",
       port: 0,
       fetch: withAccessLog(
-        "router",
+        { name: "router", closed: () => false },
         async (req: Request) => {
           seen = {
             ...publicHostOf(req, announced.relayKey),
@@ -161,7 +161,7 @@ describe("handing over", () => {
     announced = announceRouter(dir, router.port ?? 0);
 
     // The portal's listener, as dashboard/server/main.ts wraps it.
-    const door = withAccessLog("portal", (req: Request) =>
+    const door = withAccessLog({ name: "portal", closed: () => false }, (req: Request) =>
       relayToRouter(req, readRouterAddress(dir)!),
     );
     const res = await door(

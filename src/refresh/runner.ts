@@ -74,6 +74,8 @@ type RefreshApplyResult = { ok: true; summary: string } | { ok: false; error: st
 
 export type RefreshWatcherOpts = {
   store: RefreshScriptStore;
+  /** Whose scripts wait, still armed. Handed in: sessions/ is no layer below this one. */
+  isBlocked: (sessionKey: string) => boolean;
   /** Loop tick; each script also has its own interval (+ backoff) gate. */
   intervalMs: number;
   /** Apply a script's returned value (dispatches on script.applyKind). */
@@ -106,6 +108,7 @@ export class RefreshWatcher {
     this.ticking = true;
     try {
       for (const s of this.opts.store.listArmed()) {
+        if (this.opts.isBlocked(s.sessionKey)) continue;
         if (nowMs - s.lastRunMs < effectiveRefreshIntervalMs(s)) continue;
         try {
           await this.refresh(s, nowMs);

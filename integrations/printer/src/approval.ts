@@ -1,6 +1,7 @@
 import type { ChatDb } from "../../../src/imessage/db.ts";
 import { decodeMessageText } from "../../../src/imessage/decode.ts";
 import type { HistoryLine } from "../../../src/imessage/history.ts";
+import { isBlocked } from "../../../src/sessions/blocked.ts";
 import { normalizeHandle } from "../../../src/sessions/key.ts";
 import type { SmsStore } from "../../../src/sms/store.ts";
 import type { ApprovalAction } from "./store.ts";
@@ -178,7 +179,8 @@ type Ask = {
 };
 
 /**
- * The first decision an approver made on this ask, or null. Tapbacks count
+ * The first decision an approver made on this ask, or null. This reads the
+ * record itself, past the gate, so it leaves out who is blocked. Tapbacks count
  * only on the ask itself (or, when its guid was never found, on a message
  * Edmund sent at or after the ask).
  *
@@ -189,9 +191,10 @@ type Ask = {
 export function findDecision(
   chatDb: ChatDb,
   ask: Ask,
-  approvers: string[],
+  named: string[],
   opts: { sms?: SmsRecord | null; names?: string[] } = {},
 ): Decision | null {
+  const approvers = named.filter((handle) => !isBlocked(handle));
   if (isSmsChat(ask.chatGuid)) return findSmsDecision(opts.sms ?? null, ask, approvers, opts.names);
   // The same conversation goes on on the website, and the ask is shown there too.
   const website = (chatDb.side?.before(ask.chatGuid, Number.MAX_SAFE_INTEGER, 200) ?? []).filter(

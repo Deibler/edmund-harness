@@ -2,7 +2,8 @@
  * The subject text a conversation's prompt carries is held still while the
  * cache is alive (`src/model/subject-freeze.ts`): inside the hour the prompt
  * does not change though the file does, what was added reaches the model
- * once through the envelope, and a correction refreshes it at once.
+ * once through the envelope, and so does what was replaced (the rest of that
+ * is in `subject-changes.test.ts`).
  */
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -96,7 +97,7 @@ describe("the subject text while the cache is alive", () => {
     expect(c.turn(T0 + 4 * MIN).notesBlock).toBeNull();
   });
 
-  test("a retracted line is neither frozen nor evidence, an ordinary move remains evidence", () => {
+  test("a retracted line is told and is not evidence, an ordinary move remains evidence", () => {
     const c = conversation();
     const old = "- **2026-12-01** — uses the west door";
     const valid = "- **2026-12-02** — prefers morning deliveries";
@@ -107,8 +108,9 @@ describe("the subject text while the cache is alive", () => {
     archiveSupersededLines(c.livePath, body, [old]);
     c.edit(FILE);
     const next = c.turn(T0 + MIN, { warm: true });
-    expect(next.reason).toBe("removed");
-    expect(next.text).not.toContain(old);
+    expect(next.mode).toBe("frozen");
+    expect(next.notesBlock).toContain(`No longer holds:\n${old}`);
+    expect(next.notesBlock).not.toContain(valid);
     expect(archivedObservationsSince(c.livePath, null, 8192)).toEqual([valid]);
   });
 
@@ -155,7 +157,7 @@ describe("the subject text while the cache is alive", () => {
     expect(c.turn(T0 + 2 * MIN, { personaChanged: true })).toMatchObject({ reason: "persona" });
   });
 
-  test("a line the model was shown that is gone from the file refreshes it at once, warm or not", () => {
+  test("a line that went without a record of why (forget that) refreshes it at once, unsaid", () => {
     const c = conversation();
     const first = c.turn(T0);
     c.edit(FILE.replace("- a teacher", "- a nurse"));
@@ -164,6 +166,7 @@ describe("the subject text while the cache is alive", () => {
     expect(next.hash).not.toBe(first.hash);
     expect(next.text).toContain("- a nurse");
     expect(next.text).not.toContain("- a teacher");
+    expect(next.notesBlock).toBeNull();
   });
 
   test("a later retraction wins over an earlier move of the very same bullet", () => {
@@ -176,7 +179,7 @@ describe("the subject text while the cache is alive", () => {
     expect(archiveSupersededLines(c.livePath, body, [old])).toBe(1);
     expect(archiveSupersededLines(c.livePath, body, [old])).toBe(0);
     c.edit(FILE);
-    expect(c.turn(T0 + MIN).reason).toBe("removed");
+    expect(c.turn(T0 + MIN).notesBlock).toContain(`No longer holds:\n${old}`);
     expect(archivedObservationsSince(c.livePath, null, 8192)).toEqual([]);
   });
 

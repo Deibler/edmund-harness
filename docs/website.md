@@ -45,7 +45,8 @@ a restart.
 
 | | |
 |---|---|
-| Off the allowlist, out of `tiers`, or on `[allowlist] blocked` | Signed out everywhere at their next request, and their links are void. `blocked` works beside an open allowlist, and stops their direct messages too. List every number and address they write from |
+| Off the allowlist, or out of `tiers` | Signed out everywhere at their next request, and their links are void. |
+| On `[allowlist] blocked` | Refused at their next request, and still signed in when the block is lifted. It works beside an open allowlist and covers everything else too ([operations](operations.md#blocking-somebody)) |
 | `LOCKDOWN` | Everybody is signed out, the operator too, every link is void, and nobody gets in until it is off. Then each browser needs a new link |
 | The site turned off, or a config that cannot be read | Nobody gets in, and nobody loses their sign-in |
 

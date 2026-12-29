@@ -144,6 +144,7 @@ const systemPrompt = [
   ``,
   "Instructions:",
   "- Do the task in as few steps as possible. Use skills when relevant (call list_skills).",
+  "- Read web pages with web_fetch, not curl or a script: when a site turns it away it tries other readers, and a script stops there. A page it could not read is not to be forced: use another source.",
   "- The send_message and send_attachment tools will not reach the user from here; don't call them. Produce your output as your final assistant text. It will be written to your result file and returned to the parent.",
   `- Be concise. Your final text IS the deliverable. If the task is "summarize X", reply with the summary. If it's "research X and list sources", reply with the list.`,
   "- If the task is impossible or needs clarification, say so in your final text. Don't loop on dead ends.",

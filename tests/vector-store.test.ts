@@ -19,6 +19,7 @@ import { join } from "node:path";
 import { HashEmbedProvider } from "../src/memory/embed-provider.ts";
 import { readVectorSnapshot, writeVectorSnapshot } from "../src/memory/vector-snapshot.ts";
 import { type IndexRow, VectorStore, normalize } from "../src/memory/vector-store.ts";
+import { VectorTable } from "../src/memory/vector-table.ts";
 
 function tempStore(): { store: VectorStore; path: string; cleanup: () => void } {
   const dir = mkdtempSync(join(tmpdir(), "recall-test-"));
@@ -680,7 +681,6 @@ describe("the cache snapshot", () => {
           sender: null,
           ts: 5.5,
           rowid: 9,
-          dim: 64,
           vec: await embed("one"),
         },
         {
@@ -690,35 +690,41 @@ describe("the cache snapshot", () => {
           sender: "me",
           ts: 7,
           rowid: 12,
-          dim: 64,
           vec: await embed("two"),
         },
-        // Another width: left out, for the loader to fetch from the index.
+        // Deleted before the file was written: an empty slot is not a row.
         {
-          ref: "msg:odd",
+          ref: "msg:gone",
           kind: "message",
           chatGuid: null,
           sender: null,
           ts: 1,
           rowid: 3,
-          dim: 8,
-          vec: new Float32Array(8),
+          vec: await embed("gone"),
         },
       ];
-      const wrote = await writeVectorSnapshot(file, rows, {
-        dim: 64,
-        maxRowid: 12,
-        createdAtMs: 1_000,
-      });
+      const table = new VectorTable(64);
+      for (const r of rows) table.set(r);
+      table.delete("msg:gone");
+      const wrote = await writeVectorSnapshot(file, table, { maxRowid: 12, createdAtMs: 1_000 });
       expect(wrote.rows).toBe(2);
       expect(statSync(file).size).toBe(wrote.bytes);
       const read = await readVectorSnapshot(file);
       if (!read.ok) throw new Error(read.reason);
       expect(read.maxRowid).toBe(12);
       expect(read.createdAtMs).toBe(1_000);
-      expect(read.rows.map((r) => ({ ...r, vec: [...r.vec] }))).toEqual(
-        rows.slice(0, 2).map((r) => ({ ...r, vec: [...r.vec] })),
-      );
+      const plain = (t: VectorTable) =>
+        ["msg:é1", "artifact:/a/b.md#0"].map((ref) => {
+          const slot = t.slotOf(ref);
+          return { ...t.fields(slot), rowid: t.rowid(slot), vec: [...t.vector(slot)] };
+        });
+      expect(plain(read.table)).toEqual(plain(table));
+      expect(plain(read.table)[0]).toMatchObject({
+        chatGuid: "chat;-;+1555",
+        sender: null,
+        ts: 5.5,
+      });
+      expect(read.table.size).toBe(2);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -825,6 +831,13 @@ describe("the cache snapshot", () => {
       expect(
         await loadWith(new TextEncoder().encode("not a snapshot at all ".repeat(20))),
       ).toMatchObject({ source: "index", snapshotSkipped: "not a snapshot" });
+      // As version 1 wrote it: 32-bit vectors under the same name.
+      const older = new Uint8Array(good);
+      older[4] = 1;
+      expect(await loadWith(older)).toMatchObject({
+        source: "index",
+        snapshotSkipped: "another format version",
+      });
       expect(await loadWith(good, -1)).toMatchObject({
         source: "index",
         snapshotSkipped: "too old",
@@ -917,6 +930,95 @@ describe("the cache snapshot", () => {
       expect(cacheOf(store).has("msg:9")).toBe(false);
       expect(picture(store)).toEqual(await fromIndex(path));
       store.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a row added into a freed place while the snapshot loads is kept, and nothing deleted returns", async () => {
+    const { dir, path, snap } = await indexOf(40);
+    try {
+      await leaveSnapshot(path, snap);
+      const store = new VectorStore(path, 0, { snapshot: { path: snap, sliceRefs: 5 } });
+      const warming = store.warmCache();
+      // Until the file is read and its rows are being held against the index.
+      const filling = () => (store as unknown as { filling: unknown }).filling;
+      for (let i = 0; i < 500 && !filling(); i++) await new Promise((r) => setTimeout(r, 0));
+      const caught = filling() !== null;
+      store.deleteRefs(["msg:9", "msg:12"]);
+      store.upsert([row("msg:late", "said just now", await embed("said just now"), { ts: 9_000 })]);
+      await warming;
+      expect(caught).toBe(true);
+      // Kept as the file's load, not made good by reading the index whole.
+      expect(store.lastWarm?.source).toBe("snapshot");
+      expect(cacheOf(store).get("msg:late")!.ts).toBe(9_000);
+      expect(cacheOf(store).has("msg:9")).toBe(false);
+      expect(picture(store)).toEqual(await fromIndex(path));
+      store.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a snapshot is written again when it is a day old, long before it is too old", async () => {
+    const { dir, path, snap } = await indexOf(20);
+    const DAY = 86_400_000;
+    const madeAt = async () => {
+      const read = await readVectorSnapshot(snap);
+      return read.ok ? read.createdAtMs : null;
+    };
+    const aged = async (days: number) => {
+      const read = await readVectorSnapshot(snap);
+      if (!read.ok) throw new Error(read.reason);
+      const createdAtMs = Date.now() - days * DAY;
+      await writeVectorSnapshot(snap, read.table, { maxRowid: read.maxRowid, createdAtMs });
+      return createdAtMs;
+    };
+    const until = async (ok: () => Promise<boolean>) => {
+      for (let i = 0; i < 200 && !(await ok()); i++) await new Promise((r) => setTimeout(r, 5));
+      return ok();
+    };
+    const holder = async () => {
+      const store = new VectorStore(path, 0, { snapshot: { path: snap, write: true } });
+      await store.warmCache();
+      expect(store.lastWarm?.source).toBe("snapshot");
+      return store;
+    };
+    try {
+      await leaveSnapshot(path, snap);
+      // At a start.
+      const old = await aged(3);
+      const first = await holder();
+      expect(await until(async () => ((await madeAt()) ?? 0) > old + DAY)).toBe(true);
+      first.close();
+      // A recent one is left alone, until it is a day old under one process.
+      const recent = await aged(0.5);
+      const second = await holder();
+      second.keepSnapshotFresh();
+      await new Promise((r) => setTimeout(r, 50));
+      expect(await madeAt()).toBe(recent);
+      second.keepSnapshotFresh(recent + DAY);
+      expect(await until(async () => ((await madeAt()) ?? 0) > recent)).toBe(true);
+      second.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("the snapshot is written while the index goes on changing", async () => {
+    const { dir, path, snap } = await indexOf(40);
+    try {
+      const daemon = new VectorStore(path, 0, { snapshot: { path: snap, write: true } });
+      await daemon.warmCache();
+      daemon.deleteRefs(["msg:1", "msg:39"]);
+      daemon.upsert([row("msg:40", "the latest", await embed("the latest"))]);
+      await untilWritten(snap);
+      daemon.close();
+      const next = new VectorStore(path, 0, { snapshot: { path: snap } });
+      await next.warmCache();
+      expect(next.lastWarm?.source).toBe("snapshot");
+      expect(picture(next)).toEqual(await fromIndex(path));
+      next.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

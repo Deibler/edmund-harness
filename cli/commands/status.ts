@@ -10,9 +10,9 @@ import { loadConfig } from "../../src/config/config.ts";
 import type { Parsed } from "../args.ts";
 import * as ctl from "../services/launchctl.ts";
 import type { Svc } from "../services/launchctl.ts";
-import { DAEMON_LOG, DASHBOARD_LOG, FISHING_LOG, REPO } from "../services/paths.ts";
+import { DAEMON_LOG, DASHBOARD_LOG, REPO } from "../services/paths.ts";
 import { classifyHolders, findPortPids } from "../services/ports.ts";
-import { servicePort, serviceSignature } from "../services/preflight.ts";
+import { DASHBOARD_SIGNATURE, servicePort } from "../services/preflight.ts";
 import { prettyName, resolveTargets } from "../services/target.ts";
 import { badge, color, kv, print, section } from "../ui.ts";
 
@@ -102,7 +102,7 @@ function showSvc(svc: Svc): void {
   const cfg0 = svc !== "harness" ? loadConfig() : null;
   const port = cfg0 ? servicePort(svc, cfg0) : null;
   if (port !== null) {
-    const signature = serviceSignature(svc);
+    const signature = DASHBOARD_SIGNATURE;
     const ownPids = [st.pid, ...local].filter((n): n is number => typeof n === "number");
     const classified = classifyHolders(findPortPids(port), ownPids, signature);
     const strays = classified.filter((h) => h.ownership === "stray");
@@ -143,7 +143,7 @@ function showSvc(svc: Svc): void {
     );
   }
 
-  const logPath = svc === "harness" ? DAEMON_LOG : svc === "fishing" ? FISHING_LOG : DASHBOARD_LOG;
+  const logPath = svc === "harness" ? DAEMON_LOG : DASHBOARD_LOG;
   if (existsSync(logPath)) {
     const s = statSync(logPath);
     kv("log", `${color.dim(logPath)}  ${color.dim(formatSize(s.size))}`);

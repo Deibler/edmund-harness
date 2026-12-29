@@ -75,6 +75,10 @@ where every allowlisted contact was the operator.
   throttles login attempts, refuses cross origin mutations, limits request
   bodies before reading them, serves files by real path so a symlink cannot
   escape the sandbox, and never returns exception text to a client.
+- **A block covers everything.** `[allowlist] blocked` is asked where every
+  message, turn, job, send, call and page passes, not in each feature, and a
+  test fails for a server that does not say whose its pages are
+  (`src/sessions/blocked.ts`).
 - **Portal links are per conversation and revocable.** The link is a signed
   token; `edmund portal revoke <handle>` invalidates every link issued so far
   for that person and the next message carries a new one. Erasing a

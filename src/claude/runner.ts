@@ -547,6 +547,7 @@ export async function runClaude(
       subject: subject.mode,
       ...(subject.reason ? { reason: subject.reason } : {}),
       age_min: subject.ageMin,
+      ...(subject.changesTold > 0 ? { changes_told: subject.changesTold } : {}),
       ...(subject.notesBlock ? { new_notes_bytes: Buffer.byteLength(subject.notesBlock) } : {}),
     });
   }

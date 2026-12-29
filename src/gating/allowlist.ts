@@ -3,6 +3,8 @@ import type { GuestCampaign, GuestTier } from "../guests/access.ts";
 import { resolveDmTier, scanForCampaignKey } from "../guests/access.ts";
 import type { GuestStore } from "../guests/store.ts";
 import type { InboundMessage } from "../imessage/types.ts";
+import { wasBlockedWhen } from "../sessions/blocked-before.ts";
+import { isBlocked } from "../sessions/blocked.ts";
 import { normalizeHandle } from "../sessions/key.ts";
 
 export type Gate =
@@ -23,6 +25,8 @@ export type Gate =
         | "group-not-registered"
         | "not-mentioned"
         | "self"
+        // Named in [allowlist] blocked (sessions/blocked.ts).
+        | "blocked"
         // Unknown DM sender under guest access: buffered + key-scanned, no
         // match — stay silent, never reach the model.
         | "guest-pending";
@@ -46,10 +50,10 @@ const listed = (handles: string[] | undefined, handle: string): boolean =>
 
 /** Whether someone may write to the assistant without being a guest. An empty
  *  list admits everyone only when [security].open_dm_allowlist is set, and
- *  nobody on `blocked`. */
+ *  nobody who is blocked. */
 export function isAllowlistedDm(handle: string, config: Config): boolean {
-  const { dm, blocked } = config.allowlist;
-  if (listed(blocked, handle)) return false;
+  if (isBlocked(handle)) return false;
+  const { dm } = config.allowlist;
   return (dm.length === 0 && config.security?.open_dm_allowlist === true) || listed(dm, handle);
 }
 
@@ -67,6 +71,12 @@ export function isAllowlistedDm(handle: string, config: Config): boolean {
  */
 export function gateInbound(msg: InboundMessage, config: Config, guests?: GuestGateContext): Gate {
   if (msg.fromMe) return { allow: false, reason: "self" };
+  // Before anything that could let them in: a group they are in, an open
+  // allowlist, a guest key. The group goes on for everybody else. What they
+  // wrote while blocked stays unanswered when a catch-up comes to it later.
+  if (isBlocked(msg.fromHandle) || wasBlockedWhen(msg.fromHandle, msg.timestampMs)) {
+    return { allow: false, reason: "blocked" };
+  }
 
   if (msg.isGroup) {
     // An empty list is only "every group" when [security].open_group_allowlist
@@ -85,9 +95,7 @@ export function gateInbound(msg: InboundMessage, config: Config, guests?: GuestG
   // Same rule for DMs: an empty allowlist admits everyone only when
   // [security].open_dm_allowlist is set. Guest access below is unaffected.
   if (isAllowlistedDm(msg.fromHandle, config)) return { allow: true };
-  // A guest key is no way round being blocked.
-  const blocked = listed(config.allowlist.blocked, msg.fromHandle);
-  if (guests && config.guest_access.enabled && msg.fromHandle && !blocked) {
+  if (guests && config.guest_access.enabled && msg.fromHandle) {
     return gateGuestDm(msg, config, guests);
   }
   return { allow: false, reason: "not-allowlisted" };

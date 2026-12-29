@@ -32,6 +32,7 @@ import { planModelName } from "../model/roles.ts";
 import { compactConfigFor, reanchorCodexIfNeeded, runModel } from "../model/runner.ts";
 import { ensureSandbox } from "../persona/sandbox.ts";
 import { parseInboundDepth } from "../relay/relay.ts";
+import { isBlocked } from "../sessions/blocked.ts";
 import { voiceBindingFor } from "../sessions/call-binding.ts";
 import type { EchoCache } from "../sessions/echo-cache.ts";
 import { chatIdFromKey, conversationKey, isGroupSession, isSmsSession } from "../sessions/key.ts";
@@ -136,6 +137,13 @@ export async function fireJob(
     dispatchAgent?: (args: Parameters<typeof dispatchHandoff>[0]) => Promise<DispatchResult>;
   } = {},
 ): Promise<void> {
+  // Blocked since this fire was handed on: back on the schedule, which holds it.
+  if (isBlocked(job.sessionKey)) {
+    const kept = crons.deferMidFire(job.id, job.nextFireMs);
+    log.info("blocked", "job held", { job: job.id, session: job.sessionKey, kept });
+    return;
+  }
+
   const showToRunningTurn = opts.showToRunningTurn ?? injectIntoRunningTurnAndConfirm;
   // A finished result for a chat whose turn is still running joins that turn
   // at its next tool step instead of waiting for the lock: sub-agent results

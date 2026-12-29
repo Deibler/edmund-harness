@@ -386,6 +386,17 @@ export class ConnectionStore {
     return state;
   }
 
+  /** Whose sign-in a callback belongs to. It is left where it is. */
+  flowOwner(state: string): string | null {
+    const r = this.db
+      .query(
+        `SELECT c.session_key AS owner FROM oauth_flows f
+           JOIN connections c ON c.id = f.connection_id WHERE f.state = ?`,
+      )
+      .get(state) as { owner: string } | null;
+    return r?.owner ?? null;
+  }
+
   /** The sign-in a callback belongs to. It is taken, so a code is spent once. */
   takeFlow(state: string, now = Date.now()): OAuthFlow | null {
     const r = this.db

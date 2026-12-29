@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { openDb } from "../db/open.ts";
+import { isBlocked } from "./blocked.ts";
 import {
   type SessionKey,
   inThreads,
@@ -709,7 +710,8 @@ export class StateStore {
    * outbound (we owe a reply) and that inbound landed before `before`.
    * This is the recovery sweeper's candidate set — querying it directly
    * (instead of scanning every session every sweep) keeps the sweep O(stuck)
-   * not O(all sessions). Backed by `idx_sessions_unanswered`.
+   * not O(all sessions). Backed by `idx_sessions_unanswered`. Nobody blocked
+   * is owed a reply while they are.
    */
   listSessionsNeedingRecovery(before: number): SessionRecord[] {
     const rows = this.q(
@@ -717,7 +719,7 @@ export class StateStore {
          WHERE last_inbound_ms > last_outbound_ms AND last_inbound_ms < ?
          ORDER BY last_inbound_ms DESC`,
     ).all(before);
-    return (rows as SessionRecord[]).filter(isConversation);
+    return (rows as SessionRecord[]).filter((s) => isConversation(s) && !isBlocked(s.sessionKey));
   }
 
   /**
@@ -843,7 +845,8 @@ export class StateStore {
   }
 
   /**
-   * Every queued reply, oldest first — the drainer's work list.
+   * Every queued reply that may go out, oldest first — the drainer's work
+   * list. One for somebody blocked stays queued and is not listed.
    *
    * A queued reply used to leave only when a turn ran for its session, so it
    * waited on the user writing again (or the 60s recovery sweep) and then
@@ -860,7 +863,7 @@ export class StateStore {
     firstFailedMs: number;
     attemptCount: number;
   }> {
-    return this.q(
+    const queued = this.q(
       `SELECT session_key      AS sessionKey,
               reply_text       AS replyText,
               chat_guid        AS chatGuid,
@@ -879,6 +882,7 @@ export class StateStore {
       firstFailedMs: number;
       attemptCount: number;
     }>;
+    return queued.filter((entry) => !isBlocked(entry.sessionKey));
   }
 
   /**

@@ -32,6 +32,10 @@
  *
  * And an address the security watch has blocked is answered 403 here,
  * before the server's handler runs, and recorded with `blocked`.
+ *
+ * A page that belongs to somebody the operator has blocked is answered 404
+ * here in the same way, and recorded with `closed`. Every server says whose
+ * its pages are (`Door.closed`), so one that is added cannot leave it out.
  */
 import { blockedReason } from "./blocklist.ts";
 import { classifyClient, threatSignals } from "./inbound-signals.ts";
@@ -313,13 +317,25 @@ function watchClient(o: Observed, w: Watched, now: number): void {
   }
 }
 
+/** A server, as the wrapper has to know it. */
+export type Door = {
+  /** What its requests are filed under. */
+  name: string;
+  /**
+   * Whether what an address asks for is switched off for now, because of whose
+   * it is: `closedToBlocked` with the owner of a page, or `nobodysPages` with
+   * why there is none (both in sessions/blocked.ts).
+   */
+  closed: (url: URL) => boolean;
+};
+
 /**
  * Wrap a `Bun.serve` fetch handler so each request leaves a record. The
  * handler's answer, including "no response, the socket was upgraded", passes
  * through unchanged.
  */
 export function withAccessLog<S, R extends Response | undefined>(
-  server: string,
+  { name: server, closed: isClosed }: Door,
   handler: (req: Request, srv: S) => MaybePromise<R>,
   options: {
     /**
@@ -335,6 +351,7 @@ export function withAccessLog<S, R extends Response | undefined>(
     let status = 500;
     let failure: string | undefined;
     let blocked = false;
+    let closed = false;
     try {
       // An address the security watch blocked is refused here, before the
       // server's own code reads anything it sent (util/blocklist.ts). A
@@ -346,6 +363,12 @@ export function withAccessLog<S, R extends Response | undefined>(
           status = 403;
           return new Response("Forbidden", { status: 403 }) as R;
         }
+      }
+      // The same answer as a link that never was.
+      if (isClosed(new URL(req.url))) {
+        closed = true;
+        status = 404;
+        return new Response("Not found", { status: 404 }) as R;
       }
       const response = await handler.call(this, req, srv);
       // No response from a fetch handler means the connection became a WebSocket.
@@ -384,6 +407,7 @@ export function withAccessLog<S, R extends Response | undefined>(
         ...(probes.length > 0 ? { probes } : {}),
         ...(relayed ? { relayed: true } : {}),
         ...(blocked ? { blocked: true } : {}),
+        ...(closed ? { closed: true } : {}),
         ...(failure ? { err: failure } : {}),
       };
       const line = `${server} ${req.method} ${path} ${status}`;
@@ -413,7 +437,8 @@ export function withAccessLog<S, R extends Response | undefined>(
       // returning here would replace the handler's answer.)
       // A blocked address was refused by rule, not by the server: its
       // refusals are not a login being guessed at, and are not counted as one.
-      if (!relayed && !blocked) {
+      // Nor is somebody's own link that is closed for now a search for others.
+      if (!relayed && !blocked && !closed) {
         if (refused && (known || tried ? recorded : mayAdd("copies", now))) {
           log.event("security", "net-in", `${line} denied`, fields);
         }

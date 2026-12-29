@@ -10,22 +10,34 @@
  *
  * So each conversation keeps the text its prompt was built with
  * (`data/state/subject-snapshots/`), and a start reuses it unless:
- *   - a line the model was shown is gone from the file and was not moved to
- *     the archive: a correction, refreshed at once, warm worker or not;
+ *   - a line the model was shown is gone and nothing says why ("forget
+ *     that", a hand edit), or more changed than can be told: refreshed at
+ *     once, warm worker or not;
+ *   - something it was shown was replaced, and the harness has just compacted
+ *     the conversation: most of the cache is written again anyway;
  *   - no warm worker is left and the cache is cold anyway: the conversation
  *     was idle 55 minutes, the text is six hours old, or the shared persona
  *     changed.
- * What was added to the file since goes into the turn's envelope instead,
- * each line once, at most 1 KB. A warm worker gets it the same way, so a
+ * What was replaced since is told in the turn's envelope, once
+ * (`subject-changes.ts`), and again after every compaction
+ * (`src/persona/after-compaction.ts`). What was added goes there too, each
+ * line once, at most 1 KB. A warm worker gets it the same way, so a
  * note written from another chat reaches it without a restart.
  *
  * The kept text's hash is part of the worker's rebind key: a refresh is the
  * one change that has to replace a warm worker.
  */
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { archiveProvenance } from "./archive-lines.ts";
+import {
+  type Line,
+  canBeTold,
+  changesBlock,
+  contentLines,
+  promptChanges,
+} from "./subject-changes.ts";
 import { renderSubject } from "./subject.ts";
 
 export const FREEZE_IDLE_MS = 55 * 60_000;
@@ -46,6 +58,10 @@ type Snapshot = {
   shown: string[];
   /** Only the additions that actually fit in an envelope. */
   enveloped?: string[];
+  /** What has been told of the changes: which part of the prompt, and as what. */
+  told?: { id: string; text: string }[];
+  /** The harness compacted the conversation since its last turn. */
+  compacted?: boolean;
 };
 
 export type SubjectForTurn = {
@@ -53,10 +69,21 @@ export type SubjectForTurn = {
   hash: string;
   mode: "frozen" | "rendered";
   /** Why it was rendered; null when frozen. */
-  reason: "first" | "populated" | "removed" | "idle" | "age" | "persona" | "budget" | null;
+  reason:
+    | "first"
+    | "populated"
+    | "removed"
+    | "compacted"
+    | "idle"
+    | "age"
+    | "persona"
+    | "budget"
+    | null;
   ageMin: number;
   /** For the top of the turn's envelope, or null. */
   notesBlock: string | null;
+  /** How many changes to what the prompt says are in that block. */
+  changesTold: number;
   /** For recall previews, what an earlier envelope still contributes. */
   previousNotes?: string[];
 };
@@ -81,13 +108,18 @@ export function subjectForTurn(opts: {
   const now = opts.now ?? Date.now();
   const snap = readSnapshot(opts.snapshotPath);
   const live = contentLines(opts.liveBody);
-  const liveSet = new Set(live.map((l) => l.text));
+  const { unexplained, changes } = changesFor(snap, live, opts.livePath);
+  const told = new Map(snap?.told?.map((t) => [t.id, t.text]));
+  // Told that something was replaced, and now the old wording is back.
+  const ids = new Set(changes.map((c) => hashOf(c.id)));
+  const undone = [...told.keys()].some((id) => !ids.has(id));
 
   let reason: SubjectForTurn["reason"] = null;
   if (!snap) reason = "first";
   else if (!snap.text && opts.liveBody) reason = "populated";
   else if (snap.budget !== opts.budgetBytes) reason = "budget";
-  else if (removedSince(snap.text, liveSet, opts.livePath)) reason = "removed";
+  else if (unexplained || undone || !canBeTold(changes)) reason = "removed";
+  else if (snap.compacted && changes.length > 0) reason = "compacted";
   else if (!opts.warm && now - snap.lastTurnMs >= FREEZE_IDLE_MS) reason = "idle";
   else if (!opts.warm && now - snap.takenAtMs >= FREEZE_MAX_AGE_MS) reason = "age";
   else if (!opts.warm && opts.personaChanged) reason = "persona";
@@ -105,12 +137,23 @@ export function subjectForTurn(opts: {
       shown: [],
     };
     if (!opts.preview) writeSnapshot(opts.snapshotPath, next);
-    return { text, hash: next.hash, mode: "rendered", reason, ageMin: 0, notesBlock: null };
+    return {
+      text,
+      hash: next.hash,
+      mode: "rendered",
+      reason,
+      ageMin: 0,
+      notesBlock: null,
+      changesTold: 0,
+    };
   }
 
+  const news = changes.filter((c) => told.get(hashOf(c.id)) !== hashOf(c.text));
+  const inChanges = new Set(changes.flatMap((c) => c.lines));
   const known = new Set([...snap.fileLines, ...snap.shown]);
-  const added = live.filter((l) => !known.has(hashOf(l.text)));
-  const notesBlock = added.length > 0 ? notesBlockFor(added, opts.readHint) : null;
+  const added = live.filter((l) => !known.has(hashOf(l.text)) && !inChanges.has(l.text));
+  const additions = added.length > 0 ? notesBlockFor(added, opts.readHint) : null;
+  const notesBlock = [changesBlock(news), additions].filter(Boolean).join("\n\n") || null;
   // A removed addition can be reinstated later. Do not treat its old
   // envelope as evidence that the current decision has already been seen.
   const liveHashes = new Set(live.map((line) => hashOf(line.text)));
@@ -121,15 +164,17 @@ export function subjectForTurn(opts: {
       : undefined;
   if (!opts.preview) {
     const included = new Set(notesBlock?.split("\n"));
-    for (const line of added) if (included.has(line.text)) prior.add(hashOf(line.text));
+    for (const line of live) if (included.has(line.text)) prior.add(hashOf(line.text));
+    const { compacted: _, ...kept } = snap;
     writeSnapshot(opts.snapshotPath, {
-      ...snap,
+      ...kept,
       lastTurnMs: now,
       shown: [
         ...snap.shown.filter((hash) => liveHashes.has(hash)),
-        ...new Set(added.map((l) => hashOf(l.text))),
+        ...new Set([...added.map((l) => l.text), ...inChanges].map(hashOf)),
       ],
       enveloped: [...prior],
+      told: changes.map((c) => ({ id: hashOf(c.id), text: hashOf(c.text) })),
     });
   }
   return {
@@ -140,25 +185,41 @@ export function subjectForTurn(opts: {
     reason: null,
     ageMin: Math.round((now - snap.takenAtMs) / 60_000),
     notesBlock,
+    changesTold: news.length,
   };
 }
 
+/** The harness has compacted this conversation between two turns: if the
+ *  prompt's text is out of date, its next turn is the cheap time to write it again. */
+export function markSubjectCompacted(snapshotPath: string): void {
+  const snap = readSnapshot(snapshotPath);
+  if (snap) writeSnapshot(snapshotPath, { ...snap, compacted: true });
+}
+
 /**
- * The lines added to the file since the conversation's prompt was written,
- * whether or not an envelope has shown them, oldest first. Each was shown
+ * What the file says that the conversation's prompt does not: what was
+ * replaced, and the lines added since, whether or not an envelope has shown
+ * them, oldest first. Each was shown
  * once, in a turn's envelope, and a compaction takes that turn away: until
  * 2026-12-14 a note written during a long working session was in view for
  * one turn and then only in whatever the summary kept of it. Null when the
  * conversation has no kept text yet.
  */
-export function addedSincePrompt(
+export function sincePrompt(
   snapshotPath: string,
   liveBody: string,
-): { text: string; section: string }[] | null {
+  livePath: string,
+): { changed: string | null; added: Line[] } | null {
   const snap = readSnapshot(snapshotPath);
   if (!snap) return null;
+  const live = contentLines(liveBody);
   const known = new Set(snap.fileLines);
-  return contentLines(liveBody).filter((l) => !known.has(hashOf(l.text)));
+  const { changes } = changesFor(snap, live, livePath);
+  const inChanges = new Set(changes.flatMap((c) => c.lines));
+  return {
+    changed: canBeTold(changes) ? changesBlock(changes) : null,
+    added: live.filter((l) => !known.has(hashOf(l.text)) && !inChanges.has(l.text)),
+  };
 }
 
 /** Exact lines visible in the conversation's kept prompt or its additions.
@@ -195,49 +256,15 @@ export function archivePathOf(livePath: string): string {
   return join(dirname(livePath), "archive", basename(livePath));
 }
 
-type Line = { text: string; section: string };
-
-/** The lines that say something: no blanks, headings or the renderer's own notes. */
-function contentLines(body: string): Line[] {
-  const out: Line[] = [];
-  let section = "";
-  for (const raw of body.split("\n")) {
-    const text = raw.trim();
-    if (!text) continue;
-    if (/^##\s/.test(text)) {
-      section = text.replace(/^#+\s*/, "");
-      continue;
-    }
-    if (/^#/.test(text) || isRendererNote(text)) continue;
-    out.push({ text, section });
-  }
-  return out;
+function changesFor(snap: Snapshot | null, live: Line[], livePath: string | null) {
+  return promptChanges(snap?.text ?? "", live, () => archiveOf(livePath));
 }
 
-function isRendererNote(text: string): boolean {
-  return (
-    /^\(\d+ (older entries|older entry|more) not shown\)$/.test(text) ||
-    text.startsWith("_These notes are cut to fit")
-  );
-}
-
-/** A line the model was shown that is gone from the file and not in its archive. */
-function removedSince(shownText: string, live: Set<string>, livePath: string | null): boolean {
-  const gone = contentLines(shownText)
-    .map((l) => l.text)
-    .filter((t) => !live.has(t));
-  if (gone.length === 0) return false;
-  const archived = livePath ? archiveLines(livePath) : new Set<string>();
-  return gone.some((t) => !archived.has(t));
-}
-
-function archiveLines(livePath: string): Set<string> {
-  const path = archivePathOf(livePath);
-  if (!existsSync(path)) return new Set();
+function archiveOf(livePath: string | null): { kept: Set<string>; revoked: Set<string> } {
   try {
-    return archiveProvenance(readFileSync(path, "utf8")).kept;
+    return archiveProvenance(readFileSync(archivePathOf(livePath ?? ""), "utf8"));
   } catch {
-    return new Set();
+    return { kept: new Set(), revoked: new Set() };
   }
 }
 

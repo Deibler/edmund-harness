@@ -29,7 +29,10 @@ const records = (channel: "net-in" | "security"): ChannelRecord[] =>
 /** A server that finds nothing, limited to 5 a minute from one caller and 8 in all. */
 function door(evenSo: (req: Request) => boolean = () => false) {
   let now = 1_000_000;
-  const answer = withAccessLog("site", async () => new Response("no", { status: 404 }));
+  const answer = withAccessLog(
+    { name: "site", closed: () => false },
+    async () => new Response("no", { status: 404 }),
+  );
   const limited = withCrowdLimit("site", answer, {
     evenSo,
     perCaller: 5,
@@ -162,6 +165,8 @@ test("and a signed-in browser is let in there while strangers fill it", async ()
 
 test("so does the portal, which never turns a payment away for strangers", async () => {
   const main = await Bun.file(join(import.meta.dir, "../dashboard/server/main.ts")).text();
-  expect(main).toMatch(/fetch: withCrowdLimit\(\s*"portal",\s*withAccessLog\("portal"/);
+  expect(main).toMatch(
+    /fetch: withCrowdLimit\(\s*"portal",\s*withAccessLog\(\{ name: "portal", closed \}/,
+  );
   expect(main).toMatch(/evenSo: \(req\) => new URL\(req\.url\)\.pathname\.startsWith\("\/pay\/"\)/);
 });

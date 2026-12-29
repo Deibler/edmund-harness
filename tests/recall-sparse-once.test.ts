@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { autoRecall } from "../src/memory/auto-recall.ts";
 import { HashEmbedProvider } from "../src/memory/embed-provider.ts";
 import { VectorStore, normalize } from "../src/memory/vector-store.ts";
+import type { WordSearch } from "../src/memory/word-search.ts";
 
 describe("auto-recall's BM25 lookup", () => {
   test("runs once per recall, whatever the number of legs", async () => {
@@ -36,10 +37,10 @@ describe("auto-recall's BM25 lookup", () => {
           model: "hash",
         })),
       );
-      const s = store as unknown as { sparseRefs: (q: string, n: number) => string[] };
-      const real = s.sparseRefs.bind(store);
+      const { words } = store as unknown as { words: WordSearch };
+      const real = words.best.bind(words);
       let lookups = 0;
-      s.sparseRefs = (q, n) => {
+      words.best = (q, n) => {
         lookups++;
         return real(q, n);
       };

@@ -4,6 +4,8 @@ import { type RunInput, type RunResult, evictWarmWorker, runClaude } from "../cl
 import { runCodex } from "../codex/runner.ts";
 import type { Config } from "../config/config.ts";
 import { pausedReason } from "../security/watch/state.ts";
+import { leaveItNote } from "../sessions/blocked-before.ts";
+import { isBlocked } from "../sessions/blocked.ts";
 import type { SessionKey } from "../sessions/key.ts";
 import { endScreenHold, screenLockPath } from "../sessions/screen-lock.ts";
 import type { StateStore } from "../sessions/store.ts";
@@ -307,6 +309,16 @@ export async function runModel(
   config: Config,
   store: StateStore,
 ): Promise<ModelRunResult> {
+  // Nobody blocked is worked for, whatever asked for the turn. Worded, like
+  // the refusal below, so that no caller alerts on it or tries it again.
+  if (isBlocked(rawInput.sessionKey)) {
+    log.info("blocked", "turn not started", { session: rawInput.sessionKey });
+    return {
+      ok: false,
+      error: "This person is blocked ([allowlist] blocked), so nothing runs for them.",
+    } as ModelRunResult;
+  }
+
   // A chat the security watch paused starts no turn until the operator
   // answers the alert (OK or UNDO) or runs `edmund watch resume`. Worded so
   // that no caller reads it as an outage to alert on or a failure to retry.
@@ -341,6 +353,8 @@ export async function runModel(
   // else in its first turn back.
   const missed = showWhatThreadMissed(input, store);
   input = missed.input;
+  const leaveIt = leaveItNote(rawInput.sessionKey);
+  if (leaveIt) input = { ...input, envelope: `${leaveIt}\n\n${input.envelope}` };
 
   noteScreenTurn(config, rawInput.sessionKey, rawInput.cronJob ?? null);
   // The relay tools read this when the model calls them (relay/relay.ts).

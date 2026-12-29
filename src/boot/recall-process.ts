@@ -23,6 +23,7 @@ function reply(message: FromRecall): void {
 function hear(index: RecallIndex, asked: ToRecall): void {
   if (asked.what === "warm") index.warm();
   else if (asked.what === "trim") trimTransformerEmbeddingWorkers();
+  else if (asked.what === "prepare") index.prepare(asked.text);
   else void answer(index, asked);
 }
 

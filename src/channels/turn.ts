@@ -1,5 +1,6 @@
 import { isOperatorActionable, isRetryable } from "../alerts/operator-alert.ts";
 import { watchPlanAllowance } from "../alerts/plan-allowance.ts";
+import { watchSearchAllowance } from "../alerts/search-allowance.ts";
 import { type Offer, confirmDelivery, pickOffer } from "../announce/offer.ts";
 import {
   COMPACT_QUIET_MS,
@@ -48,6 +49,7 @@ import {
   enterModelThread,
   runModel,
 } from "../model/runner.ts";
+import { markSubjectCompacted, snapshotPathFor } from "../model/subject-freeze.ts";
 import { copyReceivedAttachments } from "../persona/copy-received.ts";
 import { ensurePersonFile } from "../persona/ensure.ts";
 import { ensureGroupFile } from "../persona/groups.ts";
@@ -420,6 +422,7 @@ function scheduleDeferredCompact(key: SessionKey, deps: Deps): void {
         const compactResult = await compactWarmSession(key, controller.signal);
         if (compactResult?.ok) {
           state.markCompacted(key);
+          markSubjectCompacted(snapshotPathFor(config.paths.data_dir, key));
           recordCompaction(config.paths.data_dir, key, "applied");
           log.info("auto-compact", "applied in-place; session continues", {
             session: shortSession(key),
@@ -1074,10 +1077,7 @@ async function handleBatchInner(
 
     // Names to strip / re-gate against.
     const sessionNames = config.identity.names;
-    const cleaned: InboundMessage[] = messages.map((m) => ({
-      ...m,
-      text: sanitizeInbound(isGroup ? stripMention(m.text, sessionNames) : m.text),
-    }));
+    const cleaned = cleanInbound(messages, isGroup, sessionNames);
 
     // Per-turn enrichment fan-out: copy attachments, transcribe audio, and
     // prefetch URLs are all independent and all I/O-bound. Run them
@@ -1640,6 +1640,7 @@ async function handleBatchInner(
       alert: deps.alert,
       readMeter: readCodexMeter,
     });
+    void watchSearchAllowance(config.paths.data_dir, deps.alert);
     if (result.ok) {
       for (const c of result.compactions ?? []) {
         if (c.trigger === "auto") recordCompaction(config.paths.data_dir, key, "auto");
@@ -1942,6 +1943,29 @@ function scheduleInboundRetry(
   } catch (err) {
     console.error(`[claude] failed to schedule inbound retry: ${String(err).slice(0, 200)}`);
   }
+}
+
+/** What a turn reads of its messages: no mention of the assistant's own name in
+ *  a group, nothing that could pass for the harness's own markup. */
+function cleanInbound(
+  messages: readonly InboundMessage[],
+  isGroup: boolean,
+  names: readonly string[],
+): InboundMessage[] {
+  return messages.map((m) => ({
+    ...m,
+    text: sanitizeInbound(isGroup ? stripMention(m.text, [...names]) : m.text),
+  }));
+}
+
+/** The text a turn on these messages will look up, as far as it is known
+ *  before the turn: a recording nobody has transcribed yet is not in it. */
+export function queryTextAhead(
+  messages: readonly InboundMessage[],
+  names: readonly string[],
+): string {
+  const isGroup = messages[0]?.isGroup ?? false;
+  return inboundQueryText(cleanInbound(messages, isGroup, names), new Map());
 }
 
 /** Use the same caption and one transcript per attachment across all lookups. */

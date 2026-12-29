@@ -2,6 +2,7 @@ import type { Config } from "../config/config.ts";
 import type { CronStore } from "../cron/store.ts";
 import type { ChatDb } from "../imessage/db.ts";
 import { dmChatGuid, getGroupParticipants, handleExists } from "../imessage/participants.ts";
+import { NOT_WHY, isBlocked } from "../sessions/blocked.ts";
 import type { ContactBook } from "../sessions/contacts.ts";
 import { type SessionKey, normalizeHandle } from "../sessions/key.ts";
 import type { StateStore } from "../sessions/store.ts";
@@ -145,6 +146,10 @@ export function relay(input: RelayInput, deps: RelayDeps): RelayResult {
     const r = resolveDmTarget(input, deps);
     if (!r.ok) return r;
     targetSessionKey = r.sessionKey;
+  }
+  // Said now: the job would be held, and "relayed" would not be true.
+  if (isBlocked(targetSessionKey)) {
+    return { ok: false, error: `nothing was sent: that person is blocked. ${NOT_WHY}` };
   }
 
   // Stage any attached media into the recipient's sandbox BEFORE building

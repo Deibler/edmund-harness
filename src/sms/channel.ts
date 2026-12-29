@@ -2,6 +2,7 @@ import { join } from "node:path";
 import type { SessionPipeline } from "../channels/pipeline.ts";
 import type { Config } from "../config/config.ts";
 import type { InboundMessage } from "../imessage/types.ts";
+import { isBlocked } from "../sessions/blocked.ts";
 import { normalizeHandle } from "../sessions/key.ts";
 import { log } from "../util/log.ts";
 import { admitSmsSender } from "./admission.ts";
@@ -178,7 +179,9 @@ export function createSmsChannel(opts: {
     if (stopped) return;
     let nextCheckMs: number | null;
     try {
-      const look = dueHeldNotices(store.held(), now, store.lastHeldNoticeMs());
+      // A blocked stranger's texts are kept, and the operator is not told of them.
+      const held = store.held().filter((t) => !isBlocked(t.handle));
+      const look = dueHeldNotices(held, now, store.lastHeldNoticeMs());
       nextCheckMs = look.nextCheckMs;
       if (look.due.length > 0) reportHeld(look.due, now);
     } catch (err) {

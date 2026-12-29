@@ -19,7 +19,7 @@ messages through a gating → debounce → session-pipeline → Claude Code work
 pool, and delivers replies via AppleScript or an IMCore dylib bridge. The
 daemon also runs a cron scheduler, a semantic-memory embedding pipeline, a
 proactive-outreach ghost, a multi-healer recovery loop, and optional subsystems
-for weather radar, a smart mirror, and fishing data.
+for weather radar and a smart mirror.
 Everything is TypeScript, Bun-native SQLite for state, and Claude Code
 (headless CLI) for inference — no API keys for the chat brain.
 
@@ -268,8 +268,7 @@ Everything is TypeScript, Bun-native SQLite for state, and Claude Code
   by each Claude worker. Exposes ~27 tools organized by domain:
   messaging (send_message, send_attachment), contacts, memory/recall
   (semantic_search, save_memory, list_memories), cron (schedule_task,
-  list_tasks), persona (update_persona_file, list_persona_files), fishing
-  (fishing_query, fishing_viz), missions (start_mission, list_missions, cancel_mission),
+  list_tasks), persona (update_persona_file, list_persona_files), missions (start_mission, list_missions, cancel_mission),
   web, voice, video, image generation, typing, triggers,
   skills marketplace, agents/teams, background jobs, mirror, brown-nose,
   cloudflare browser.
@@ -316,9 +315,6 @@ Everything is TypeScript, Bun-native SQLite for state, and Claude Code
 - **Cloudflare** (`src/web/cloudflare.ts`): Cloudflare API client for
   dashboard tunnel management (operator types "harness" in DM → quicktunnel).
   Also used for browser sandbox via chrome-devtools-mcp.
-- **Fishing** (`integrations/fishing/`): client for local FastAPI at
-  http://127.0.0.1:8087/api/v1. Eligible sessions get `fishing_query` and
-  `fishing_viz` directly; `skills/fishing` holds the endpoint playbook.
 - **Skills marketplace** (`src/skills/`): fetches and installs skills from
   GitHub repos (`anthropics/skills`, `edmund-harness/edmund-skills`). Manages
   installed-skills.json. Approval required for scripts by default.

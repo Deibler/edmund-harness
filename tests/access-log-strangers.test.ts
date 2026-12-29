@@ -52,7 +52,7 @@ const loopback = { requestIP: () => ({ address: "127.0.0.1" }) };
 const asked = (ip: string, path: string, method = "GET") =>
   new Request(`http://chat.example.com${path}`, { method, headers: { "cf-connecting-ip": ip } });
 const answering = (status: number) =>
-  withAccessLog(server, () => new Response("", { status: status }));
+  withAccessLog({ name: server, closed: () => false }, () => new Response("", { status: status }));
 const recorded = (channel: "net-in" | "security" = "net-in"): ChannelRecord[] =>
   readChannel(dir, channel, 0).filter((r) => r.fields?.server === server);
 
@@ -77,7 +77,7 @@ describe("one client", () => {
   });
 
   test("past its share, what it does signed in and its tries to sign in are still written", async () => {
-    const serve = withAccessLog(server, (req: Request) => {
+    const serve = withAccessLog({ name: server, closed: () => false }, (req: Request) => {
       const { pathname } = new URL(req.url);
       if (pathname === "/api/open") return new Response("", { status: 403 });
       if (pathname === "/api/messages") fromSomeoneSignedIn(req);
@@ -104,7 +104,7 @@ describe("a whole day", () => {
 
   test("full: strangers are no longer written down, people and sign-ins are, and it is said once", async () => {
     const tail = fill();
-    const serve = withAccessLog(server, (req: Request) => {
+    const serve = withAccessLog({ name: server, closed: () => false }, (req: Request) => {
       const { pathname } = new URL(req.url);
       if (pathname === "/api/messages") fromSomeoneSignedIn(req);
       return new Response("", { status: pathname === "/api/open" ? 403 : 200 });

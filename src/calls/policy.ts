@@ -4,7 +4,8 @@
  *
  *  - Empty `allow` admits nobody. A config that names no one is not a config
  *    that means everyone (the same fail-closed rule as [security]).
- *  - `deny` wins over everything.
+ *  - Somebody blocked (sessions/blocked.ts) is never called or answered.
+ *  - `deny` wins over everything else.
  *  - "operator" means the [security] operator handles.
  *  - "contacts" means anyone his contacts name (config contacts or the macOS
  *    address book) — "any of his contacts", made explicit.
@@ -17,6 +18,7 @@
 
 import type { Config } from "../config/config.ts";
 import { operatorHandles, tierForSessionKey } from "../security/policy.ts";
+import { NOT_WHY, isBlocked } from "../sessions/blocked.ts";
 import type { ContactBook } from "../sessions/contacts.ts";
 import type { SessionKey } from "../sessions/key.ts";
 
@@ -68,6 +70,9 @@ export class CallPolicy {
         : { allowed: false, reason: "group is not on the FaceTime allow list" };
     }
     const handle = this.contacts.canon(target.handle);
+    if (isBlocked(target.handle) || isBlocked(handle)) {
+      return { allowed: false, reason: `person is blocked. ${NOT_WHY}` };
+    }
     const isContact = this.contacts.displayName(handle) !== null;
     if (this.deny.handles.has(handle) || (this.deny.contacts && isContact)) {
       return { allowed: false, reason: "person is denied" };

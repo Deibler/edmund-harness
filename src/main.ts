@@ -18,6 +18,7 @@ import { AlertStore } from "./alerts/store.ts";
 import { UndeliveredAlert } from "./alerts/undelivered.ts";
 import { BgJobStore } from "./background/store.ts";
 import { banner, highWaterMark } from "./boot/banner.ts";
+import { watchBlocked } from "./boot/blocked-watch.ts";
 import { daemonBusy } from "./boot/busy.ts";
 import { type CatchUp, runCatchUp } from "./boot/catchup.ts";
 import { ExposureWatch } from "./boot/exposure.ts";
@@ -48,10 +49,10 @@ import {
 } from "./channels/deliver.ts";
 import type { Deps } from "./channels/deps.ts";
 import { wakeThread } from "./channels/history.ts";
-import { type BatchHandler, SessionPipeline } from "./channels/pipeline.ts";
+import { type BatchHandler, SessionPipeline, leftUnanswered } from "./channels/pipeline.ts";
 import { sanitizeOutbound } from "./channels/sanitize-outbound.ts";
 import { toPendingEntry, writePending } from "./channels/session-queue.ts";
-import { handleBatch, shouldAccept } from "./channels/turn.ts";
+import { handleBatch, queryTextAhead, shouldAccept } from "./channels/turn.ts";
 import { startCliWatch } from "./claude/cli-canary.ts";
 import { showToRunningTurn } from "./claude/mid-turn.ts";
 import {
@@ -108,7 +109,8 @@ import { replayCutOffFires } from "./scheduler/replay.ts";
 import { Scheduler } from "./scheduler/scheduler.ts";
 import { hostAccess } from "./security/policy.ts";
 import { AddressBook } from "./sessions/address-book.ts";
-import { anyVoiceLive } from "./sessions/call-binding.ts";
+import { isBlocked } from "./sessions/blocked.ts";
+import { anyVoiceLive, voiceBindingFor } from "./sessions/call-binding.ts";
 import { ContactBook } from "./sessions/contacts.ts";
 import { EchoCache } from "./sessions/echo-cache.ts";
 import {
@@ -293,8 +295,9 @@ async function main() {
   // A DM session whose handle resolves to a guest tier (or to nothing at
   // all) is excluded from proactive machinery — ghost outreach, enrollment.
   // The allowlist wins: a vouched handle that is ALSO allowlisted stays a
-  // full operator session.
-  const isGuestExcludedSession = (key: SessionKey): boolean => {
+  // full operator session. Somebody blocked is left alone as well.
+  const isLeftAlone = (key: SessionKey): boolean => {
+    if (isBlocked(key)) return true;
     if (!config.guest_access.enabled || !isDmSession(key)) return false;
     return resolveDmTier(chatIdFromKey(key), config, guests) !== "operator";
   };
@@ -313,7 +316,7 @@ async function main() {
           isGroup: s.isGroup === 1,
         }))
         // Guest/vouched DMs never enroll in proactive outreach.
-        .filter((s) => !isGuestExcludedSession(s.sessionKey)),
+        .filter((s) => !isLeftAlone(s.sessionKey)),
       {
         dmEnabled: config.brown_nose.dms_enabled_by_default,
         groupEnabled: config.brown_nose.groups_enabled_by_default,
@@ -357,7 +360,7 @@ async function main() {
     prefs: ghostPrefs,
     crons,
     state,
-    isExcludedSession: isGuestExcludedSession,
+    isExcludedSession: isLeftAlone,
   };
   const ghostObserver = new GhostObserver(ghostDeps);
   ghostObserver.start();
@@ -386,7 +389,7 @@ async function main() {
     chatDb,
     contacts,
     crons,
-    isExcludedSession: isGuestExcludedSession,
+    isExcludedSession: isLeftAlone,
   };
   const personMaintainer = new PersonMaintainer(maintenanceDeps);
   // Pages built unasked for an interest someone keeps coming back to
@@ -402,7 +405,7 @@ async function main() {
         // Its own handle on the transcript: the channel's store is made
         // further down, and this only reads.
         sms: config.sms.enabled ? new SmsStore(config.paths.data_dir) : null,
-        isExcludedSession: isGuestExcludedSession,
+        isExcludedSession: isLeftAlone,
       })
     : undefined;
   // Cross-conversation skill curation. Unlike the person maintainer this is
@@ -889,6 +892,12 @@ async function main() {
       (key, batch) => runTurn(key, batch).finally(() => topics?.said(key)),
       () => grokRelay,
     ),
+    // The person may still be typing; the search their message will need
+    // starts now, in the recall process.
+    // Not on a call: a call's turns do not recall (`wantsAutoRecall`).
+    onHeld: (key, held) => {
+      if (!voiceBindingFor(key)) recall.prepare(queryTextAhead(held, config.identity.names));
+    },
     locks,
   });
   deps.pipeline = pipeline;
@@ -1081,6 +1090,9 @@ async function main() {
         },
       ),
   });
+  // First, so that whoever was let back in while the daemon was down is known
+  // before their jobs run and their backlog is read.
+  const blockedWatch = watchBlocked(config.paths.data_dir, turnControllers);
   // Before anything new can fire: whatever is still on record as in flight
   // was cut off by the last stop.
   replayCutOffFires({ store: crons, relaunch: (job, context) => scheduler.relaunch(job, context) });
@@ -1220,6 +1232,7 @@ async function main() {
   const refreshStore = new RefreshScriptStore(config.paths.data_dir);
   const refreshWatcher = new RefreshWatcher({
     store: refreshStore,
+    isBlocked,
     intervalMs: 60_000,
     apply: async (script, value) => {
       if (script.applyKind === "mirror_content") {
@@ -1423,6 +1436,7 @@ async function main() {
    * text would: mid-turn showing, barge-in and coalescing included.
    */
   const deliverToSession = (key: SessionKey, msg: InboundMessage): void => {
+    if (leftUnanswered(key, msg)) return;
     if (activeSessions.has(key)) {
       const bargeIn = isBargeIn(msg.text);
       // Shown to the running turn at its next tool step, so the model can
@@ -1691,6 +1705,7 @@ async function main() {
     scheduler.stop();
     restartWatch?.stop();
     clearInterval(externalPoke);
+    blockedWatch.stop();
     clearInterval(outcomeSweep);
     clearInterval(poolStatsTimer);
     resourceGovernor.stop();

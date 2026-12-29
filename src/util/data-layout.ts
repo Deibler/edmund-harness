@@ -155,6 +155,16 @@ export const DATA_LAYOUT: DataEntry[] = [
     "src/boot/resource-governor.ts",
     "The latest memory sample, for the dashboard.",
   ),
+  state(
+    "state/blocked-periods.json",
+    "src/sessions/blocked-before.ts",
+    "When each person was blocked, so what they wrote meanwhile is left alone afterwards.",
+  ),
+  state(
+    "run/blocked-sandboxes.json",
+    "src/boot/blocked-watch.ts",
+    "The folders of the people who are blocked, which the quick-share servers keep closed.",
+  ),
   state("run/*.kick", "cli/", "A request for the daemon to do something now; consumed at once."),
   state(
     "run/daemon-ready.json",
@@ -317,6 +327,16 @@ export const DATA_LAYOUT: DataEntry[] = [
     "state/plan-allowance.json",
     "src/alerts/plan-allowance.ts",
     "Which marks of a plan's allowance the operator has been told of in this window.",
+  ),
+  state(
+    "state/search-standing.json",
+    "src/web/search.ts",
+    "What the last web search said about the search account, for the daemon to alert on.",
+  ),
+  state(
+    "state/web-routes.json",
+    "src/web/site-routes.ts",
+    "Sites that gave a page only to a browser, so the next read starts there.",
   ),
   state(
     "state/browser-sticky.json",

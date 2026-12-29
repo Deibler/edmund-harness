@@ -13,6 +13,7 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Config } from "../../../src/config/config.ts";
 import { ChatDb } from "../../../src/imessage/db.ts";
+import { closedToBlocked, isBlocked } from "../../../src/sessions/blocked.ts";
 import { isDmSession } from "../../../src/sessions/key.ts";
 import { SmsStore } from "../../../src/sms/store.ts";
 import { withAccessLog } from "../../../src/util/access-log.ts";
@@ -197,7 +198,17 @@ export class PrinterRuntime {
       // A page request can wait on a still from a cold camera; Bun's default
       // of 10 s would drop it.
       idleTimeout: 30,
-      fetch: withAccessLog("printer", (req: Request) => this.handle(req)),
+      fetch: withAccessLog(
+        {
+          name: "printer",
+          closed: closedToBlocked(
+            ({ pathname }) =>
+              pathname.startsWith("/print/") &&
+              this.store.jobByToken(pathname.split("/")[2] ?? "")?.originSession,
+          ),
+        },
+        (req: Request) => this.handle(req),
+      ),
     });
     const port = this.server.port ?? 0;
     mkdirSync(printerDir(this.dataDir), { recursive: true });
@@ -563,7 +574,8 @@ export class PrinterRuntime {
   publishLiveTokens(): void {
     const live = this.store
       .jobs({ limit: 20 })
-      .filter((j) => !["draft", "declined"].includes(j.status) && this.pageStatus(j).live);
+      .filter((j) => !["draft", "declined"].includes(j.status) && this.pageStatus(j).live)
+      .filter((j) => !isBlocked(j.originSession));
     // Have the 3D view ready before anyone opens it.
     for (const j of live) this.ensureViewer(j);
     const tokens = live.map((j) => j.token);

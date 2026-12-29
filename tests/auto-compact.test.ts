@@ -10,10 +10,13 @@ import { join } from "node:path";
 import {
   COMPACT_QUIET_MS,
   QuietCompactions,
+  cliCompactWindow,
   compactNowOrQuiet,
   contextTokens,
   shouldCompact,
 } from "../src/claude/auto-compact.ts";
+import { loadConfig } from "../src/config/config.ts";
+import { toolEnv } from "../src/model/mcp-config.ts";
 import { StateStore } from "../src/sessions/store.ts";
 
 const CFG_ON = {
@@ -248,6 +251,28 @@ describe("a tripped compaction waits for a quiet moment", () => {
     expect(compactNowOrQuiet(200_000, 200_000)).toBe("quiet");
     expect(compactNowOrQuiet(249_999, 200_000)).toBe("quiet");
     expect(compactNowOrQuiet(250_000, 200_000)).toBe("now");
+  });
+
+  test("the CLI's own compaction comes after the harness has stopped waiting, whatever the threshold", () => {
+    // The CLI compacts 33,000 under the window it is given (measured).
+    const cliAt = (threshold?: number) => cliCompactWindow(threshold) - 33_000;
+    expect(cliAt(200_000)).toBe(300_000);
+    for (const threshold of [80_000, 120_000, 150_000, 200_000]) {
+      expect(compactNowOrQuiet(cliAt(threshold), threshold)).toBe("now");
+      expect(compactNowOrQuiet(cliAt(threshold) - 20_000, threshold)).toBe("now");
+    }
+    // Bounded where the harness's threshold is high or not set, and never
+    // under what the CLI accepts.
+    expect(cliAt(800_000)).toBe(300_000);
+    expect(cliAt()).toBe(300_000);
+    expect(cliCompactWindow(10_000)).toBe(100_000);
+  });
+
+  test("a worker is started with the window worked out from its threshold", () => {
+    const config = loadConfig(join(import.meta.dir, "..", "config.example.toml"));
+    config.claude.auto_compact.threshold_tokens = 160_000;
+    const env = toolEnv(config, "imessage:dm:+15550100051", "/tmp/sandbox");
+    expect(env.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe(String(160_000 * 1.5 + 33_000));
   });
 
   test("the turn cancels a wait when it begins and waits only below the forcing size", () => {

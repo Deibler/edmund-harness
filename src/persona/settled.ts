@@ -27,7 +27,7 @@
  * that changes is one line, not two that disagree.
  */
 import { existsSync, readFileSync } from "node:fs";
-import { archiveProvenance } from "../model/archive-lines.ts";
+import { SETTLED_LINE_RE, archiveProvenance } from "../model/archive-lines.ts";
 import { groupFilePath, personFilePath } from "../model/persona.ts";
 import { atomicWriteFileSync } from "../util/atomic-write.ts";
 import { easternDate } from "../util/clock.ts";
@@ -69,7 +69,6 @@ export type SettledSubject =
 const LABEL_TO_STATUS = new Map<string, SettledStatus>(
   Object.entries(SETTLED_STATUSES).map(([slug, label]) => [label, slug as SettledStatus]),
 );
-const LINE_RE = /^- \*\*(\d{4}-\d{2}-\d{2})\*\* — \[([a-z ]+)\] ([^:\n]{2,80}): (.+)$/;
 
 /** What is wrong with an entry's parts, as a sentence the caller can show; null when sound. */
 export function settledProblem(about: string, note: string): string | null {
@@ -94,7 +93,7 @@ export function composeSettled(status: SettledStatus, about: string, note: strin
 }
 
 export function parseSettledLine(line: string, archived = false): SettledEntry | null {
-  const m = LINE_RE.exec(line.trimEnd());
+  const m = SETTLED_LINE_RE.exec(line.trimEnd());
   if (!m) return null;
   const status = LABEL_TO_STATUS.get(m[2]!);
   if (!status) return null;

@@ -535,6 +535,30 @@ Four things that are easy to get wrong:
   a timeout is said as one: falling back then would load the second copy at the
   worst moment.
 
+Since 2026-12-25 the cache is one byte a number in typed arrays
+(`src/memory/vector-table.ts`), not an object a row: 1,714 MB to 469 MB for
+734,000 rows. That was not about the search. Memory over the governor's soft
+limit lets warm workers go, 88 times in the week before, and the next reply
+in each of those conversations waited about 7 s for a cold start. Three
+things are easy to get wrong:
+
+- **A rounded score may choose, never rank.** It is up to 0.003 off, and
+  ranking by it changed 26 of 206 lists. `search` gathers twice the pool with
+  a margin (`ROUNDING`), then scores that on the exact vectors, read from the
+  index. A new floor or filter on a score goes after that step.
+- **The word search leaves out rows only common words match**
+  (`src/memory/word-search.ts`). It works out from the words' rarity that no
+  such row can reach the list, so the list is the full one. Searching for the
+  rarer words alone is not that: it changed two lists in five.
+- **A recall starts before it is asked for.** The pipeline offers what it is
+  holding (`onHeld`), and the recall process works out the vector and the
+  word list for that text during the debounce (`src/memory/query-ahead.ts`).
+  It is keyed on the exact text, so what is prepared must be a function of
+  the text alone: nothing about the chat, the sender or the time goes in it.
+
+Against the old code on the 50 newest messages: the same rows in the same
+order with the same scores, and 26 ms of waiting where there were 526.
+
 Bun cuts off a local-socket request after 10 s idle, `server.timeout` does not
 change that, and `idleTimeout` does although its types say it cannot be given
 with `unix` (1.4.5).
@@ -565,8 +589,12 @@ daemon's only thread:
   29 starts in three days each stopped the thread for 20 to 32 s. And a
   session's own `semantic_search` loads its own copy: 7 of 8 calls in three
   days took over 5 s, 24 s on average. The daemon now keeps the cache as a
-  file (`data/recall/vectors.snapshot`, 731 MB, written in 1.9 s), and loading
-  it takes 2.1 s cold and 0.7 s warm. **Nothing trusts the file**: each row is
+  file (`data/recall/vectors.snapshot`, 354 MB, written in 1.2 s), and loading
+  it takes 4 s cold and 0.7 s warm. A change to its format
+  (`src/memory/vector-snapshot.ts`) costs one load from the index, about 40 s
+  without recall. It is written again once a day: a file no start had cause to
+  rewrite would pass the week it is good for, and the next start would read
+  the index. **Nothing trusts the file**: each row is
   held against the index by ref and rowid, read from the primary key's index
   alone in 0.05 s, both blocks are checksummed, and a file that is missing,
   damaged, older than a week or mostly unlike the index is the same as no
@@ -579,10 +607,42 @@ daemon's only thread:
   (`src/memory/artifact-walk.ts`, 0.55 s there, 2 ms here), and the same pass
   gives the coverage bar its count.
 
+A fourth, found 2026-12-25: a progress bar's count of indexed documents read
+the key's index every ten minutes, 0.2 s when it was written and 3.4 s by
+then (13 s at most), with every recall waiting behind it. It counts the rows
+in memory now, in 20 ms.
+
 `[recall] search cache ready rows=… from=snapshot|index … ms=…` says how each
 boot's load went. The shape to look for next time: a query that was cheap
 when it was written, on a table that has since grown, with a comment still
 quoting the old cost (this one said 200 ms).
+
+## A block is asked where everything passes, never in a feature
+`[allowlist] blocked` turns everything off for one person and deletes nothing
+(`src/sessions/blocked.ts`, since 2026-12-28; the file lists the places that
+ask). Before that it stopped direct messages and the website, and a blocked
+person's portal link could still schedule a job that ran and texted them.
+`tests/blocked-everywhere.test.ts` drives each place both ways and fails for
+anything that goes round them. Six things that are easy to get wrong:
+
+- **Do not add a check to a feature.** If something gets past, a place that
+  everything of its kind passes is missing one.
+- **A new server says whose its pages are.** `closed` is a required part of
+  what `withAccessLog` is given: `closedToBlocked` with the page's owner, or
+  `nobodysPages` with the reason. A page several people share stays up until
+  all of them are blocked.
+- **Messages is asked in `runOp`, not in `invoke`.** A tool server that
+  started before a change calls the daemon's socket with the old code.
+- **A refused send is neither permanent nor transient.** Permanent drops the
+  queued reply; transient tries again at once.
+- **The list is read from the file, live, in every process.** A config object
+  is what the file said when that process started.
+- **He would tell them.** Just unblocked and asked why he had been silent, the
+  model read the log and answered "your number was on my blocked list" (2 of
+  2, Opus 5.6). With the note from `sessions/blocked-before.ts` it did not in
+  14 of 14, pressed for a yes or no or told to check the logs. What was
+  written during a block is also never answered later: a catch-up would have
+  replied to all of it.
 
 ## A person's own MCP server is loaded for their conversation and no other
 `src/connections/`: someone texts the address of an MCP server, `connect_mcp`
@@ -765,7 +825,7 @@ Six things that are easy to get wrong:
   version is a hash of the folder with the frontmatter left out, so
   rewording a skill's catalogue line does not tell every chat it changed.
 - **The note is a fact, not an order.** A skill's text is 900 to 9,000
-  tokens for the paired ones (fishing, printing, kitchen). The model decides
+  tokens for the paired ones (printing, kitchen). The model decides
   whether what it is doing needs it.
 - **A manifest that is rebuilt has to carry every field.** `update_skill`
   writes SKILL.md again from its parts. It knew two (description and
@@ -800,14 +860,31 @@ change to it rewrote the conversation's cached prompt: the maintainer edits
 files many times a day. Since 2026-12-05 each conversation keeps the text
 its cache was written with (`src/model/subject-freeze.ts`, snapshots in
 `data/state/subject-snapshots/`). Lines added since are shown once in the
-turn's envelope; a line removed that is not in the archive (a correction)
-refreshes at once; idle past 55 minutes, a snapshot over 6 hours old or a
+turn's envelope; idle past 55 minutes, a snapshot over 6 hours old or a
 persona edit refreshes only at a cold start. The file is also cut to 12 KB in
 a DM and 8 KB in a group (settled entries have a quarter as much again of
 their own), ending with where the whole of it is (`src/model/subject.ts`),
 and `tests/prompt-budget.test.ts` holds the whole prompt to a ceiling. So a
 change to a person file does not reach the prompt when it is saved, and a
 test that reads the prompt has to say which state it expects.
+
+**What was replaced is told, not rewritten** (since 2026-12-25,
+`src/model/subject-changes.ts`). Until then any line gone from the file
+refreshed the prompt at once, warm worker or not, and every one of those
+turns wrote the whole conversation to the cache again: 166 in five days with
+the cache alive, and no idle limit could have saved them.
+102 of them were one settled entry or note replaced, 51 a pass over the
+rules. Now the archive says which it was. Replaced (`revoked`), or one of the
+operating principles: the correction goes in the envelope once and is said
+again after every compaction. Gone with no record ("forget that", a hand
+edit), more than 4 KB of changes, or a change that was told and then undone:
+refreshed at once, as before. After the harness's own compaction an
+out-of-date prompt is written again, because most of the cache is then
+anyway. Asked questions whose answer had changed, the model went by the
+correction 20 times in 20 (told that turn, a turn earlier, or by the hook
+after a compaction), as it did with a fresh prompt (12 of 12); with nothing
+said it gave the old answer. A new way of taking a line out of a file has to
+say in the archive what became of it, or it costs a refresh.
 
 ## A note that was saved is not a note in view
 Measured 2026-12-14, after one conversation was told the same ruled-out
@@ -1072,6 +1149,20 @@ Measured across four months of daemon logs: **cost per turn climbs steeply with
 context size**, and the top bracket costs several times the bottom one. A
 compaction roughly **doubles the cost of the next turn**, because it rewrites
 the prompt prefix and turns cheap cache reads into expensive cache writes.
+
+**The CLI's own compaction is not that threshold.** It has a limit of its own
+(`CLAUDE_CODE_AUTO_COMPACT_WINDOW`; it compacts 33,000 below the number it is
+given: at 67,442 for 100,000 and 299,670 for 333,000) and fires in the middle of a reply. It was a constant that came to
+217k, against a harness threshold of 200k that waits for 90 s of quiet and
+gives up waiting at 250k: a size that could not be reached. From 2026-12-21
+to 25 the CLI compacted 344 times inside 146 turns, about a minute
+each, and the harness 59 times between turns. It is worked out from the
+threshold now (`cliCompactWindow`), half as much again, so the harness always
+comes first. Replayed over those turns: 40 replies interrupted instead of 98,
+a third fewer compactions, the same cost. The cost is flat because a cached
+token is now read at a twentieth of the input price at any length; what costs
+is writing the cache, which a longer stretch between compactions does less of.
+What a conversation rests at between turns is still the 200k.
 
 Therefore: never "just raise the compaction threshold." The lever is shrinking
 fixed overhead, not carrying more context. Compaction at a fraction of the

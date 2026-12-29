@@ -26,8 +26,6 @@ timeout_seconds = 180
 # Thinking effort: low | medium | high | xhigh | max. Codex maps `max` to
 # its highest supported `xhigh` setting.
 effort = "high"
-# Optional explicit context window passed to Codex. Omit to trust model metadata.
-# context_window_tokens = 272000
 # Claude Code plugins (directories holding .claude-plugin/plugin.json) loaded
 # into every Claude worker and sub-agent with a shell. Relative to this file.
 # Each plugin's skill descriptions ride along on every turn. Codex: none.
@@ -400,8 +398,7 @@ carrier_handles_keywords = true
 # outside the guest-tier machinery, so this is the door, closed by default.
 allowlist = []
 allow_unknown_senders = false
-# Lines of SMS transcript shown on a cold start (chat.db knows nothing here).
-history_messages = 20
+# Lines of transcript shown on a cold start: [behavior] history_messages.
 
 # Topics: what each direct conversation has been about (the ferry, the shed
 # roof), sorted out of its messages ten minutes after a talk goes quiet.
@@ -549,13 +546,6 @@ enabled = false
 port = 4850
 host = "0.0.0.0"
 
-# Mid-Atlantic fishing data platform. Eligible model sessions get the direct
-# `fishing_query` and `fishing_viz` tools plus the `fishing` skill.
-# Requires ~/fishing-data-platform serving on api_url.
-[fishing]
-# enabled = false
-# api_url = "http://127.0.0.1:8087/api/v1"
-
 [radaromega]
 enabled = false
 package_path = "./vendor/radaromega-mcp"
@@ -591,7 +581,6 @@ port = 4747
 # keep it in the gitignored live config.toml only.
 # [instant_share]
 # admin_password = ""        # REQUIRED for /admin login; blank = admin disabled
-# expire_minutes = 120       # default tunnel lifetime for share.sh
 
 # Tool defaults.
 [tools]
@@ -756,10 +745,13 @@ max_share_days = 30     # a share or tunnel expires within this
 # If empty, DMs from anyone are accepted (not recommended).
 [allowlist]
 dm = ["+15557654321", "friend@icloud.com"]
-# Handles that are never answered in a DM and are signed out of the website
-# within seconds, whatever else would let them in: the list above, an open
-# allowlist ([security].open_dm_allowlist) or a guest key. A person with a
-# number and an address needs both here. Groups they are in still work.
+# People for whom everything is off, whatever else would let them in. Nothing
+# they write is answered, in a DM, a group, a text or a call; nothing is sent
+# to them; their jobs wait; their portal, pages, links and website are closed.
+# Nothing is deleted: take the line out and it all works again. Either way it
+# takes seconds and no restart. They are not told, and the assistant will not
+# say why. One handle is enough for a person listed under [[contacts]];
+# otherwise list each number and address. Groups go on for everybody else.
 blocked = []                            # e.g. ["+15550100009"]
 
 # Cross-session relay (the `send_message` MCP tool). Lets a bot in one
@@ -785,7 +777,15 @@ blocked = []                            # e.g. ["+15550100009"]
 openai = ""
 gemini = ""
 elevenlabs = ""
-brave = ""     # Brave Search API key — enables web_search tool (https://brave.com/search/api/)
+# Brave Search API key: enables web_search (https://brave.com/search/api/).
+# A search is one request whatever its count or kind. The rate per second and
+# the monthly allowance are read from Brave's answers, so changing plans needs
+# no setting here. The operator is texted at 80% of the allowance and when it
+# is spent. Page text from Brave's index (web_search kind "pages", and the
+# last resort of web_fetch) is paid by the call from the account's credit, half a
+# cent on 2026-12-25, and needs LLM Context switched on for the key. When the
+# allowance is spent, searches fall back to the model's built-in one.
+brave = ""
 # For [credits] (per-person generation wallets). All three are required
 # before enabling it; each fails closed on its own when empty.
 openrouter_provisioning = ""   # OpenRouter MANAGEMENT key (they renamed provisioning → management; same page: openrouter.ai/settings/provisioning-keys). Mints/edits keys, cannot run models

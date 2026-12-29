@@ -17,7 +17,6 @@ on all of them.
 |---|---|---|
 | `--harness` | the daemon | none |
 | `--dashboard` | operator dashboard and user portal | 4747, 4749 |
-| `--fishing` | fishing data platform (a separate repository) | 8087 |
 
 | Command | What it does |
 |---|---|
@@ -39,7 +38,7 @@ login rather than at boot, and it runs as you.
 
 ```
 edmund logs [--follow] [--all] [--debug|--info|--warn|--error] [--session X] [--scope Y] [--grep RE] [-n 200]
-edmund logs --dashboard | --fishing
+edmund logs --dashboard
 edmund logs channels
 edmund logs <channel> [--since 2h] [-f] [--session X] [--grep RE] [--warn|--error] [--json] [-n 200]
 edmund logs errors [--since 2h]

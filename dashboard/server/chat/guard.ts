@@ -144,11 +144,12 @@ export function deviceOf(c: Context, deps: ChatDeps) {
 /**
  * Someone who may no longer be here is signed out everywhere, not only
  * refused. While the site itself is off they are only refused: it may be back
- * in a minute, and that is no reason for everybody to need a new link.
+ * in a minute, and that is no reason for everybody to need a new link. So is
+ * somebody blocked, who has everything back when they are let in again.
  */
 export function stillAdmitted(deps: ChatDeps, sessionKey: string): boolean {
   const why = deps.refuses(sessionKey);
-  if (why !== null && why !== "off") deps.access.signOut(sessionKey);
+  if (why === "person" || why === "lockdown") deps.access.signOut(sessionKey);
   return why === null;
 }
 

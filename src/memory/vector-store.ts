@@ -15,6 +15,8 @@ import { fileURLToPath } from "node:url";
 import { openDb } from "../db/open.ts";
 import { log } from "../util/log.ts";
 import { readVectorSnapshot, writeVectorSnapshot } from "./vector-snapshot.ts";
+import { type TableRow, VectorCache, type VectorTable } from "./vector-table.ts";
+import { WordSearch } from "./word-search.ts";
 
 /** `self-file` is SOUL.md and its archive — Edmund's notes about himself.
  *  Unlike `person-file` it is NOT scoped to a chat: it is relevant in every
@@ -186,27 +188,6 @@ export type SearchHit = {
 };
 
 /**
- * In-memory cache row. Mirrors the SQLite row but with the vec already
- * decoded into a Float32Array — saves a Buffer→Float32Array conversion
- * per query, which was the dominant cost on hot searches. The text stays on
- * disk: it is most of the file, and only the hits a search returns need it
- * (`withText`). Holding it cost 1.6 GB for the 222k-row index on 2026-10-23;
- * without it, 0.7 GB.
- */
-type CacheRow = {
-  ref: string;
-  kind: RowKind;
-  chatGuid: string | null;
-  sender: string | null;
-  ts: number;
-  vec: Float32Array;
-  dim: number;
-  /** The row's rowid in the index. A rewrite gives a row a new one, which is
-   *  how a snapshot's copy of it is told from the current one. */
-  rowid: number;
-};
-
-/**
  * Where a store keeps its cache between runs (memory/vector-snapshot.ts).
  * Every store may read the file; only one that says `write` replaces it.
  */
@@ -215,11 +196,18 @@ export type SnapshotOptions = {
   write?: boolean;
   /** Older than this and the load goes to the index instead. */
   maxAgeMs?: number;
+  /** Refs held against the index between pauses. */
+  sliceRefs?: number;
 };
 
 /** A snapshot is not used past this age: whatever went unnoticed in it is
  *  gone within the week. */
 const SNAPSHOT_MAX_AGE_MS = 7 * 86_400_000;
+/** Written again once it is this old, so that no start finds it past the age
+ *  above. Until 2026-12-25 it was kept through any number of quick starts, and
+ *  the first one a week on would have read the index instead: 40 s without
+ *  recall. */
+const SNAPSHOT_REWRITE_MS = 86_400_000;
 /** Rewrite the snapshot once a load had to fetch or drop this share of it. */
 const SNAPSHOT_STALE_SHARE = 0.05;
 const SNAPSHOT_STALE_ROWS = 5_000;
@@ -228,6 +216,10 @@ const RECONCILE_SLICE = 50_000;
 
 /** Map entries the boot check looks at; fewer than this and it looks at all. */
 const MISFILED_SAMPLE = 256;
+
+/** More than a cosine read from the cache's rounded vectors was ever off:
+ *  0.003 over 50 real messages against the live index (2026-12-25). */
+const ROUNDING = 0.01;
 
 const pauseForOthers = () => new Promise<void>((r) => setTimeout(r, 0));
 
@@ -242,19 +234,19 @@ export class VectorStore {
   private readonly path: string;
   private cacheIdleTimer: ReturnType<typeof setTimeout> | null = null;
   /**
-   * Lazy in-memory cache of all rows. Populated on first search and
-   * kept in sync by `upsert`. Halves search latency on warm queries
-   * (no SQL fetch, no BLOB decode). Memory cost: 384 floats × 4 bytes ≈
-   * 1.5KB per row, and the 222k-row index measured 0.7 GB RSS (2026-10-23).
+   * Every row's vector and fields in memory (`VectorCache`), loaded on the
+   * first search or by `warmCache`. The text stays on disk: it is most of
+   * the file, and only the hits a search returns need it (`withText`).
    *
-   * Cross-process consistency: bg-runner writes to the same SQLite
-   * DB but doesn't share this Map. Before every search we check
-   * `PRAGMA data_version`; if any other connection has written since
-   * our last reload, we pull deltas (rows with rowid above our
-   * watermark) into the cache. Same-process writes go through
-   * `upsert` and update the cache write-through — no extra read.
+   * Other processes write the same index. Before every search we check
+   * `PRAGMA data_version`; if any other connection has written since our
+   * last reload, the rows above our rowid watermark are read into the cache.
+   * This process's own writes go through `upsert` and `deleteRefs`, which
+   * change the cache with the index.
    */
-  private cache: Map<string, CacheRow> | null = null;
+  private cache: VectorCache | null = null;
+  /** A snapshot's rows while they are being held against the index. */
+  private filling: Filling | null = null;
   /** SQLite rowid watermark for the cache. Used for incremental delta loads. */
   private cacheRowidWatermark = 0;
   /** False while a `warmCache` slice-by-slice load is part-way through. */
@@ -266,6 +258,9 @@ export class VectorStore {
   private warming: Promise<void> | null = null;
   private readonly snapshot: SnapshotOptions | null;
   private snapshotWriting = false;
+  /** When the snapshot on disk was made, as far as this store knows. */
+  private snapshotAtMs = 0;
+  private readonly words: WordSearch;
   /** How the last `warmCache` filled the cache, for the log and the tests. */
   lastWarm: {
     source: "snapshot" | "index";
@@ -343,6 +338,8 @@ export class VectorStore {
         fts_rowid INTEGER UNIQUE NOT NULL
       );
     `);
+
+    this.words = new WordSearch(this.db);
 
     // Only the repairing opener checks: a reader could not act on what it
     // found. Measured on a copy of the live index (2026-09-24): the rebuild
@@ -483,10 +480,10 @@ export class VectorStore {
    * runner can insert a row from another process, and the very next
    * search in the daemon picks it up.
    */
-  private ensureCache(): Map<string, CacheRow> {
+  private ensureCache(): VectorCache {
     if (!this.cache || !this.cacheComplete) {
       // Cold, or left part-way by warmCache: finish the load now.
-      this.cache ??= new Map();
+      this.cache ??= new VectorCache();
       const version = this.readDataVersion();
       this.refreshCacheFromRowid();
       this.cacheComplete = true;
@@ -527,7 +524,7 @@ export class VectorStore {
     for (const r of rows) {
       read++;
       if (r.rowid > maxRowid) maxRowid = r.rowid;
-      this.cache.set(r.ref, cacheRowOf(r));
+      this.cache.set(tableRowOf(r));
     }
     this.cacheRowidWatermark = maxRowid;
     return read;
@@ -581,7 +578,7 @@ export class VectorStore {
 
   private async loadCache(sliceRows: number): Promise<void> {
     const started = performance.now();
-    this.cache ??= new Map();
+    this.cache ??= new VectorCache();
     let fromSnapshot: { fetched: number; dropped: number } | null = null;
     let snapshotSkipped: string | undefined;
     if (this.snapshot && !this.cacheComplete && this.cacheRowidWatermark === 0) {
@@ -601,7 +598,7 @@ export class VectorStore {
           cached: this.cache.size,
           indexed: inIndex,
         });
-        this.cache = new Map();
+        this.cache = new VectorCache();
         this.cacheRowidWatermark = 0;
         this.cacheComplete = false;
         fromSnapshot = null;
@@ -619,11 +616,16 @@ export class VectorStore {
       ms: Math.round(performance.now() - started),
       ...(snapshotSkipped ? { snapshotSkipped } : {}),
     };
-    if (this.snapshot?.write) {
-      const churn = fetched + (fromSnapshot?.dropped ?? 0);
-      const stale = churn > Math.max(SNAPSHOT_STALE_ROWS, rows * SNAPSHOT_STALE_SHARE);
-      if (!fromSnapshot || stale) void this.writeSnapshot();
-    }
+    const churn = fetched + (fromSnapshot?.dropped ?? 0);
+    const stale = churn > Math.max(SNAPSHOT_STALE_ROWS, rows * SNAPSHOT_STALE_SHARE);
+    if (!fromSnapshot || stale) void this.writeSnapshot();
+    else this.keepSnapshotFresh();
+  }
+
+  /** Write the snapshot again if it is a day old. For whoever holds the cache
+   *  to call now and then: a process can run longer than a snapshot is good. */
+  keepSnapshotFresh(nowMs = Date.now()): void {
+    if (nowMs - this.snapshotAtMs >= SNAPSHOT_REWRITE_MS) void this.writeSnapshot();
   }
 
   /** Read the index from the high-water mark up, a slice at a time, until
@@ -653,10 +655,10 @@ export class VectorStore {
    * ones above the snapshot's high-water rowid by the same range read as
    * every later refresh, the others one by one.
    *
-   * Rows go into the cache only once the index has confirmed them, so a
-   * write or a delete this process makes meanwhile lands on a cache that
-   * holds nothing unconfirmed. And the high-water mark stays at zero until
-   * the end, so a search that will not wait still loads the index whole.
+   * The rows become the cache only once the index has confirmed them, and a
+   * write or a delete this process makes meanwhile is made to them as well
+   * (`filling`). The high-water mark stays at zero until the end, so a search
+   * that will not wait still loads the index whole.
    */
   private async loadFromSnapshot(
     snapshot: SnapshotOptions,
@@ -674,54 +676,59 @@ export class VectorStore {
     if (!this.cache || this.cacheComplete || this.cacheRowidWatermark !== 0) {
       return { skipped: "the cache was loaded meanwhile" };
     }
-    const held = new Map<string, CacheRow>();
-    for (let at = 0; at < read.rows.length; at += RECONCILE_SLICE) {
-      for (const r of read.rows.slice(at, at + RECONCILE_SLICE)) held.set(r.ref, r as CacheRow);
-      await pauseForOthers();
-    }
-
-    const page = this.db.prepare<{ ref: string; rowid: number }, [string, number]>(
-      `SELECT ref, rowid AS rowid FROM rows WHERE ref > ? ORDER BY ref LIMIT ?`,
-    );
-    const stragglers: number[] = [];
-    let after = "";
-    let kept = 0;
-    for (;;) {
-      if (!this.cache || this.cacheComplete || this.cacheRowidWatermark !== 0) {
-        return { skipped: "the cache was loaded meanwhile" };
-      }
-      const pairs = page.all(after, RECONCILE_SLICE);
-      for (const { ref, rowid } of pairs) {
-        const mine = held.get(ref);
-        if (mine && mine.rowid === rowid) {
-          this.cache.set(ref, mine);
-          kept++;
-        } else if (rowid <= read.maxRowid) {
-          stragglers.push(rowid);
+    // Unconfirmed until the index has named them. What this process writes
+    // or deletes meanwhile is done to these rows too.
+    const { table, maxRowid } = read;
+    this.snapshotAtMs = read.createdAtMs;
+    const filling: Filling = { table, confirmed: new Uint8Array(table.end) };
+    this.filling = filling;
+    const slice = snapshot.sliceRefs ?? RECONCILE_SLICE;
+    try {
+      const page = this.db.prepare<{ ref: string; rowid: number }, [string, number]>(
+        `SELECT ref, rowid AS rowid FROM rows WHERE ref > ? ORDER BY ref LIMIT ?`,
+      );
+      const stragglers: number[] = [];
+      let after = "";
+      for (;;) {
+        if (!this.cache || this.cacheComplete || this.cacheRowidWatermark !== 0) {
+          return { skipped: "the cache was loaded meanwhile" };
         }
+        const pairs = page.all(after, slice);
+        for (const { ref, rowid } of pairs) {
+          const slot = table.slotOf(ref);
+          if (slot >= 0 && table.rowid(slot) === rowid) filling.confirmed[slot] = 1;
+          else if (rowid <= maxRowid) stragglers.push(rowid);
+        }
+        if (pairs.length < slice) break;
+        after = pairs[pairs.length - 1]!.ref;
+        await pauseForOthers();
       }
-      if (pairs.length < RECONCILE_SLICE) break;
-      after = pairs[pairs.length - 1]!.ref;
-      await pauseForOthers();
+      // A snapshot that is mostly wrong is of another index: read this one.
+      if (stragglers.length > Math.max(SNAPSHOT_STALE_ROWS, table.size * 0.2)) {
+        return { skipped: "mostly unlike the index" };
+      }
+      let dropped = 0;
+      for (let slot = 0; slot < filling.confirmed.length; slot++) {
+        const ref = table.refAt(slot);
+        if (ref !== null && !filling.confirmed[slot] && table.delete(ref)) dropped++;
+      }
+      this.cache.adopt(table);
+      for (let at = 0; at < stragglers.length; at += 500) {
+        const batch = stragglers.slice(at, at + 500);
+        const rows = this.db
+          .prepare<CacheDbRow, number[]>(
+            `SELECT rowid AS rowid, ref, kind, chat_guid, sender, ts, vec, dim
+               FROM rows WHERE rowid IN (${batch.map(() => "?").join(",")})`,
+          )
+          .all(...batch);
+        for (const r of rows) this.cache.set(tableRowOf(r));
+      }
+      // From here the ordinary slices read everything above the snapshot.
+      this.cacheRowidWatermark = maxRowid;
+      return { fetched: stragglers.length, dropped };
+    } finally {
+      this.filling = null;
     }
-    // A snapshot that is mostly wrong is of another index: read this one.
-    if (stragglers.length > Math.max(SNAPSHOT_STALE_ROWS, held.size * 0.2)) {
-      this.cache = new Map();
-      return { skipped: "mostly unlike the index" };
-    }
-    for (let at = 0; at < stragglers.length; at += 500) {
-      const batch = stragglers.slice(at, at + 500);
-      const rows = this.db
-        .prepare<CacheDbRow, number[]>(
-          `SELECT rowid AS rowid, ref, kind, chat_guid, sender, ts, vec, dim
-             FROM rows WHERE rowid IN (${batch.map(() => "?").join(",")})`,
-        )
-        .all(...batch);
-      for (const r of rows) this.cache.set(r.ref, cacheRowOf(r));
-    }
-    // From here the ordinary slices read everything above the snapshot.
-    this.cacheRowidWatermark = read.maxRowid;
-    return { fetched: stragglers.length, dropped: held.size - kept };
   }
 
   /** Write the cache as the snapshot, a slice at a time. One at a time. */
@@ -731,17 +738,14 @@ export class VectorStore {
     this.snapshotWriting = true;
     const started = performance.now();
     try {
-      // The rows as they are now. A row replaced during the write is a new
-      // object in the cache, so this list stays what the high-water mark says.
-      const rows = [...this.cache.values()];
-      const dims = new Map<number, number>();
-      for (const r of rows) dims.set(r.dim, (dims.get(r.dim) ?? 0) + 1);
-      const dim = [...dims].sort((a, b) => b[1] - a[1])[0]?.[0];
-      if (dim === undefined) return;
-      const wrote = await writeVectorSnapshot(snapshot.path, rows, {
-        dim,
+      const table = this.cache.widest();
+      if (!table) return;
+      const createdAtMs = Date.now();
+      const wrote = await writeVectorSnapshot(snapshot.path, table, {
         maxRowid: this.cacheRowidWatermark,
+        createdAtMs,
       });
+      this.snapshotAtMs = createdAtMs;
       log.info("recall", "search cache snapshot written", {
         rows: wrote.rows,
         mb: Math.round(wrote.bytes / 1_048_576),
@@ -766,7 +770,7 @@ export class VectorStore {
   }
 
   /** A hot semantic-search cache is valuable during an active conversation,
-   * but every resident MCP worker otherwise holds ~150 MB indefinitely. Drop
+   * but a process that searched once would otherwise hold it for good. Drop
    * it after a quiet period; the next search reloads it transparently. */
   private armCacheIdleEviction(): void {
     if (this.cacheIdleMs <= 0) return;
@@ -828,24 +832,13 @@ export class VectorStore {
       }
     });
     insert(rows);
-    // Write-through to the cache so a warm search after upsert sees
-    // the new rows without paying a full reload. Each cache row owns
-    // its own Float32Array copy.
-    if (this.cache) {
-      for (const [i, r] of rows.entries()) {
-        const copy = new Float32Array(r.vec.length);
-        copy.set(r.vec);
-        this.cache.set(r.ref, {
-          ref: r.ref,
-          kind: r.kind,
-          chatGuid: r.chatGuid,
-          sender: r.sender,
-          ts: r.ts,
-          vec: copy,
-          dim: r.vec.length,
-          rowid: rowids[i] ?? 0,
-        });
-      }
+    // Write-through, so a warm search sees the new rows without a reload.
+    if (!this.cache && !this.filling) return;
+    for (const [i, r] of rows.entries()) {
+      const row = { ...r, rowid: rowids[i] ?? 0 };
+      this.cache?.set(row);
+      // Read again from the index if the load has already passed it by.
+      if (this.filling?.table.dim === r.vec.length) this.filling.table.set(row);
     }
   }
 
@@ -861,98 +854,101 @@ export class VectorStore {
   }
 
   /**
-   * Cosine-similarity search. Iterates the in-memory cache (lazy-loaded
-   * + delta-refreshed when other connections write), applies the
-   * SQL-equivalent filters in code, scores via dot product (vectors are
-   * pre-normalized so cosine = dot), optionally reranks with MMR to
-   * diversify hits, and returns the top-N results.
+   * Hybrid search: cosine over the cache (vectors are unit length, so the dot
+   * product is the cosine), the same filters in code that SQL would apply,
+   * fused with the word search when there is a query text, optionally
+   * reranked with MMR, and the best `limit` returned with their text.
    *
-   * The hot path is now O(N) over the cache map — no SQL fetch, no
-   * BLOB decode. For a 20k-row index this completes in 1-3 ms.
+   * One pass over the rows in scope finds the candidates by the cache's
+   * rounded vectors, and only those are scored on the exact ones, read from
+   * the index: what is returned and its order are the exact vectors' doing.
+   * Only a row that would be a candidate becomes an object and meets the
+   * caller's own filter. A search used to build a hit for every row it
+   * scored, 295,000 of them in one chat.
    */
   search(qvec: Float32Array, opts: SearchOptions): SearchHit[] {
     const cache = this.ensureCache();
     this.armCacheIdleEviction();
+    const table = cache.ofWidth(qvec.length);
+    if (!table) return [];
     const limit = opts.limit ?? 20;
     const minScore = opts.minScore ?? Number.NEGATIVE_INFINITY;
-    const useRecency =
-      typeof opts.recencyHalfLifeMs === "number" &&
-      typeof opts.recencyBoost === "number" &&
-      opts.recencyHalfLifeMs > 0;
-    const halfLife = opts.recencyHalfLifeMs ?? 1;
-    const boost = opts.recencyBoost ?? 0;
-    const now = opts.nowMs ?? Date.now();
-    const useContextBoost =
-      typeof opts.contextCutoffMs === "number" &&
-      opts.contextCutoffMs > 0 &&
-      typeof opts.outsideContextBoost === "number" &&
-      opts.outsideContextBoost > 0;
-    const contextCutoff = opts.contextCutoffMs ?? 0;
-    const contextBoost = opts.outsideContextBoost ?? 0;
-    const rowKindSet = opts.rowKinds && opts.rowKinds.length > 0 ? new Set(opts.rowKinds) : null;
+    // Over-fetched, so that MMR has a pool to choose from: plain ranking
+    // would fill the answer with near-duplicates.
+    const poolSize = Math.max(limit * 5, limit + 20, 50);
 
-    // Score every candidate that passes the cheap filters. We over-fetch
-    // (5× the limit, capped at 300) so MMR has a healthy pool to
-    // diversify across; pure cosine ranking would otherwise lock us into
-    // near-duplicates. Rows below minScore are scored but tagged — the
-    // sparse leg of hybrid search may still rescue them.
-    const scored = new Map<string, SearchHit>();
-    for (const r of cache.values()) {
-      if (r.dim !== qvec.length) continue;
-      if (!passesFilters(r, opts, rowKindSet)) continue;
-
-      // Dot product. Vectors are unit-length so dot = cosine.
-      const v = r.vec;
-      let dot = 0;
-      for (let i = 0; i < v.length; i++) dot += qvec[i]! * v[i]!;
-
-      let rankScore = dot;
-      if (useRecency) {
-        const ageMs = Math.max(0, now - r.ts);
-        const recency = Math.exp(-ageMs / halfLife);
-        rankScore = dot * (1 + boost * recency);
-      }
-      if (useContextBoost && r.ts < contextCutoff) {
-        // Outside the model's direct context window — surfacing this
-        // hit is the most valuable thing recall can do.
-        rankScore = rankScore * (1 + contextBoost);
-      }
-      scored.set(r.ref, {
-        ref: r.ref,
-        kind: r.kind,
-        chatGuid: r.chatGuid,
-        sender: r.sender,
-        ts: r.ts,
-        text: "",
-        score: dot,
-        rankScore,
-      });
+    const query = table.query(qvec);
+    const inScope = scopeTest(table, opts);
+    const rank = rankOf(opts);
+    const admits = (slot: number) => opts.includeRow?.(hitFields(table, slot)) ?? true;
+    const nearly = minScore - ROUNDING;
+    const best = new BestRows(poolSize * 2);
+    for (let slot = 0; slot < table.end; slot++) {
+      if (table.refAt(slot) === null || !inScope(slot)) continue;
+      const score = table.score(query, slot);
+      if (score < nearly) continue;
+      const rankScore = rank(score, table.ts(slot));
+      if (best.wants(rankScore) && admits(slot)) best.add(slot, rankScore);
     }
+    // A row the word search found may be under `minScore`: that is what it is
+    // for, unless the caller says otherwise. It must be in scope.
+    const sparse = opts.queryText
+      ? (opts.sparseRefsRanked ?? this.sparseCandidates(opts.queryText))
+          .map((ref) => table.slotOf(ref))
+          .filter((slot) => slot >= 0 && inScope(slot))
+          .filter((slot) => opts.sparseRescue !== false || table.score(query, slot) >= nearly)
+          .filter(admits)
+      : [];
 
-    const dense = [...scored.values()].filter((h) => h.score >= minScore);
-    dense.sort((a, b) => b.rankScore - a.rankScore);
-
-    let pool: SearchHit[];
+    const vectors = this.exactVectors(table, [...best.slots, ...sparse]);
+    const hit = (slot: number): SearchHit => {
+      const score = dot(qvec, vectors.get(slot)!);
+      const rankScore = rank(score, table.ts(slot));
+      return { ...hitFields(table, slot), text: "", score, rankScore };
+    };
+    let pool = best.slots
+      .map(hit)
+      .filter((h) => h.score >= minScore)
+      .sort((a, b) => b.rankScore - a.rankScore);
     if (opts.queryText) {
-      const admissible =
-        opts.sparseRescue === false ? new Map(dense.map((h) => [h.ref, h])) : scored;
-      const sparse = opts.sparseRefsRanked ?? this.sparseCandidates(opts.queryText);
-      pool = fuseWithSparse(dense, admissible, sparse, limit);
-    } else {
-      pool = dense;
+      const found = sparse
+        .map(hit)
+        .filter((h) => opts.sparseRescue !== false || h.score >= minScore);
+      pool = fuseWithSparse(pool, found, limit);
     }
+    pool = pool.slice(0, poolSize);
 
-    const poolSize = Math.min(pool.length, Math.max(limit * 5, limit + 20, 50));
-    const candidates = pool.slice(0, poolSize);
-
-    // No MMR + no dedup → fast path, the existing behavior.
-    const lambda = opts.mmrLambda;
-    const dedupAt = opts.dedupThreshold;
-    if (lambda === undefined && dedupAt === undefined) {
-      return this.withText(candidates.slice(0, limit));
+    if (opts.mmrLambda === undefined && opts.dedupThreshold === undefined) {
+      return this.withText(pool.slice(0, limit));
     }
+    return this.withText(
+      rerankForDiversity(
+        pool.map((h) => ({ hit: h, vec: vectors.get(table.slotOf(h.ref))! })),
+        limit,
+        opts.mmrLambda,
+        opts.dedupThreshold,
+      ),
+    );
+  }
 
-    return this.withText(rerankForDiversity(candidates, cache, qvec, limit, lambda, dedupAt));
+  /** The vectors of these rows as the index has them. For a row another
+   *  process has rewritten or deleted since, the cache's own. */
+  private exactVectors(table: VectorTable, slots: number[]): Map<number, Float32Array> {
+    const vectors = new Map<number, Float32Array>();
+    const wanted = [...new Set(slots)];
+    const read = this.db.query<{ vec: Buffer; dim: number }, [number, string]>(
+      `SELECT vec, dim FROM rows WHERE rowid = ? AND ref = ?`,
+    );
+    for (const slot of wanted) {
+      const row = read.get(table.rowid(slot), table.refAt(slot)!);
+      vectors.set(
+        slot,
+        row?.dim === table.dim
+          ? new Float32Array(row.vec.buffer, row.vec.byteOffset, row.dim)
+          : table.vector(slot),
+      );
+    }
+    return vectors;
   }
 
   /** The hits a search returns, with their text read from disk. A row
@@ -973,35 +969,10 @@ export class VectorStore {
     return new Map(rows.map((r) => [r.ref, r.text]));
   }
 
-  /**
-   * BM25 candidates from the FTS5 shadow, best first. The MATCH query is
-   * built from bare word tokens OR-ed together (quoted), so user text
-   * can never inject FTS5 syntax. Returns refs only — filtering and
-   * fusion happen against the scored cache rows.
-   */
-  /** The BM25 candidates search() fuses for this text. */
+  /** The BM25 candidates search() fuses for this text, best first. Refs only:
+   *  filtering and fusion happen against the cache. */
   sparseCandidates(queryText: string): string[] {
-    return this.sparseRefs(queryText, 200);
-  }
-
-  private sparseRefs(queryText: string, limit: number): string[] {
-    const tokens = [
-      ...new Set((queryText.toLowerCase().match(/[a-z0-9]{2,}/g) ?? []).slice(0, 12)),
-    ];
-    if (tokens.length === 0) return [];
-    const match = tokens.map((t) => `"${t}"`).join(" OR ");
-    try {
-      const rows = this.db
-        .prepare<{ ref: string }, [string, number]>(
-          `SELECT ref FROM rows_fts WHERE rows_fts MATCH ? ORDER BY bm25(rows_fts) LIMIT ?`,
-        )
-        .all(match, limit);
-      return rows.map((r) => r.ref);
-    } catch {
-      // A pathological token slipping past the sanitizer must degrade to
-      // dense-only, not break search.
-      return [];
-    }
+    return this.words.best(queryText, 200);
   }
 
   /**
@@ -1079,7 +1050,10 @@ export class VectorStore {
       }
     });
     run(refs);
-    if (this.cache) for (const ref of refs) this.cache.delete(ref);
+    for (const ref of refs) {
+      this.cache?.delete(ref);
+      this.filling?.table.delete(ref);
+    }
   }
 
   getWatermark(key: string): number {
@@ -1135,8 +1109,15 @@ export class VectorStore {
    * (1,893 times since 2026-10-29, median 15.6 s). Nothing else ran while it
    * did; on a FaceTime call that was 22 s of Edmund neither hearing nor
    * speaking. The same count over the key's index took 0.2 s.
+   *
+   * By December that was 3.4 s at the median and up to 13 s, in the process
+   * every recall waits on (454 times in the three days to 2026-12-25), so
+   * a store that has every row in memory counts them there, brought up to
+   * date as for a search. As in a search, a row another process deleted is
+   * still among them until the next start.
    */
   countDocsByKind(kind: RowKind): number {
+    if (this.cache && this.cacheComplete) return this.ensureCache().documents(kind);
     const prefixes = REF_PREFIXES[kind];
     if (prefixes) {
       // The prefixes are a claim about how refs are written elsewhere. It is
@@ -1246,21 +1227,21 @@ const prefixRange = (prefix: string): [string, string] => [prefix, `${prefix}\u{
 /** The columns the cache is made of: everything but the text. */
 type CacheDbRow = Omit<DbRow, "text" | "model"> & { rowid: number };
 
-/** A row of the index as the cache holds it: a vector of its own, no text. */
-function cacheRowOf(r: CacheDbRow): CacheRow {
-  const vec = new Float32Array(r.dim);
-  vec.set(new Float32Array(r.vec.buffer, r.vec.byteOffset, r.dim));
+/** A row of the index in the form the cache takes, its vector not copied. */
+function tableRowOf(r: CacheDbRow): TableRow {
   return {
     ref: r.ref,
-    kind: r.kind as RowKind,
+    kind: r.kind,
     chatGuid: r.chat_guid,
     sender: r.sender,
     ts: r.ts,
-    vec,
-    dim: r.dim,
+    vec: new Float32Array(r.vec.buffer, r.vec.byteOffset, r.dim),
     rowid: r.rowid,
   };
 }
+
+/** A snapshot's rows, and which of its slots the index has confirmed. */
+type Filling = { table: VectorTable; confirmed: Uint8Array };
 
 type DbRow = {
   ref: string;
@@ -1302,25 +1283,19 @@ function rowToIndexRow(r: DbRow): IndexRow {
  * the "kill near-duplicates" knob — useful even with lambda close to 1.
  *
  * Both knobs are optional. The caller passes neither for the legacy
- * pure-cosine ranking. Pure function except for the cache lookup
- * (vectors live in the cache; candidates carry only the ref).
+ * pure-cosine ranking.
  */
 function rerankForDiversity(
-  candidates: SearchHit[],
-  cache: Map<string, CacheRow>,
-  _qvec: Float32Array,
+  pool: { hit: SearchHit; vec: Float32Array }[],
   limit: number,
   lambda: number | undefined,
   dedupThreshold: number | undefined,
 ): SearchHit[] {
+  const candidates = pool.map((c) => c.hit);
   if (candidates.length <= 1) return candidates.slice(0, limit);
   const lam = lambda === undefined ? 1 : Math.max(0, Math.min(1, lambda));
   const dedupAt = dedupThreshold ?? 1.01; // > 1 = never trips (cosine ≤ 1)
-
-  // Pull vectors for all candidates once.
-  const candVecs: Float32Array[] = candidates.map(
-    (c) => cache.get(c.ref)?.vec ?? new Float32Array(0),
-  );
+  const candVecs = pool.map((c) => c.vec);
 
   // MMR weighs relevance against similarity, so both must be on the same
   // scale. Similarity is cosine (0–1); relevance arrives as whatever ranked
@@ -1351,14 +1326,11 @@ function rerankForDiversity(
       const i = remaining[rp]!;
       const cand = candidates[i]!;
       const candVec = candVecs[i]!;
-      if (candVec.length === 0) continue;
 
       // Pairwise cosine to the most similar already-picked.
       let maxSim = 0;
       for (const pv of pickedVecs) {
-        let dot = 0;
-        for (let k = 0; k < candVec.length; k++) dot += candVec[k]! * pv[k]!;
-        if (dot > maxSim) maxSim = dot;
+        maxSim = Math.max(maxSim, dot(candVec, pv));
       }
       // Hard dedup: drop near-duplicates outright.
       if (maxSim >= dedupAt) {
@@ -1382,81 +1354,127 @@ function rerankForDiversity(
   return picked;
 }
 
-/** Shared row filtering for dense + sparse legs (scope, kinds, sender, time). */
-function passesFilters(r: CacheRow, opts: SearchOptions, rowKindSet: Set<RowKind> | null): boolean {
-  switch (opts.scope.kind) {
-    case "this-chat":
-      if (
-        r.chatGuid !== opts.scope.chatGuid &&
-        !(r.chatGuid !== null && opts.scope.also?.includes(r.chatGuid)) &&
-        !(
-          r.kind === "person-file" &&
-          opts.scope.ownProfileRefs?.has(r.ref) &&
-          (r.chatGuid === null ||
-            (r.ref.startsWith("group:") &&
-              r.chatGuid.startsWith("CH") &&
-              opts.scope.chatGuid === `sms:${r.chatGuid}`))
-        )
-      ) {
-        return false;
-      }
-      break;
-    case "person":
-      if (r.sender !== opts.scope.sender) return false;
-      break;
-    case "kind":
-      if (r.kind !== opts.scope.rowKind) return false;
-      break;
-    // "global": no scope filter
+/** The highest-ranked slots seen, highest first; of two alike, the one seen
+ *  first. */
+class BestRows {
+  readonly slots: number[] = [];
+  private readonly ranks: number[] = [];
+  constructor(private readonly most: number) {}
+
+  wants(rank: number): boolean {
+    return this.slots.length < this.most || rank > this.ranks[this.ranks.length - 1]!;
   }
-  if (rowKindSet && !rowKindSet.has(r.kind)) return false;
-  if (opts.senderFilter && r.sender !== opts.senderFilter) return false;
-  if (typeof opts.sinceMs === "number" && r.ts < opts.sinceMs) return false;
-  if (typeof opts.untilMs === "number" && r.ts >= opts.untilMs) return false;
-  return opts.includeRow?.(r) ?? true;
+
+  add(slot: number, rank: number): void {
+    let at = this.ranks.length;
+    while (at > 0 && this.ranks[at - 1]! < rank) at--;
+    this.slots.splice(at, 0, slot);
+    this.ranks.splice(at, 0, rank);
+    if (this.slots.length > this.most) {
+      this.slots.pop();
+      this.ranks.pop();
+    }
+  }
+}
+
+function hitFields(table: VectorTable, slot: number) {
+  const fields = table.fields(slot);
+  return { ...fields, kind: fields.kind as RowKind };
+}
+
+/** What a row is ranked by: its cosine, lifted for being recent, and for
+ *  being older than what the model can still see. */
+function rankOf(opts: SearchOptions): (score: number, ts: number) => number {
+  const halfLife = opts.recencyHalfLifeMs ?? 0;
+  const recencyBoost = halfLife > 0 ? (opts.recencyBoost ?? 0) : 0;
+  const cutoff = opts.contextCutoffMs ?? 0;
+  const contextBoost = cutoff > 0 ? Math.max(0, opts.outsideContextBoost ?? 0) : 0;
+  const now = opts.nowMs ?? Date.now();
+  return (score, ts) => {
+    const recency = recencyBoost ? Math.exp(-Math.max(0, now - ts) / halfLife) : 0;
+    const outside = ts < cutoff ? contextBoost : 0;
+    return score * (1 + recencyBoost * recency) * (1 + outside);
+  };
+}
+
+/** The filters of a search that a row's columns answer (scope, kinds, sender,
+ *  time), with every name looked up once. */
+function scopeTest(table: VectorTable, opts: SearchOptions): (slot: number) => boolean {
+  const { scope } = opts;
+  const kinds = opts.rowKinds?.length
+    ? new Set(opts.rowKinds.map((k) => table.kinds.idOf(k)))
+    : null;
+  const sender = opts.senderFilter ? table.senders.idOf(opts.senderFilter) : null;
+  const since = opts.sinceMs ?? Number.NEGATIVE_INFINITY;
+  const until = opts.untilMs ?? Number.POSITIVE_INFINITY;
+
+  let inScope: (slot: number) => boolean = () => true;
+  if (scope.kind === "this-chat") {
+    const chats = new Set([scope.chatGuid, ...(scope.also ?? [])].map((c) => table.chats.idOf(c)));
+    const own = ownProfileSlots(table, scope);
+    inScope = (slot) => chats.has(table.chatId(slot)) || own.has(slot);
+  } else if (scope.kind === "person") {
+    const id = table.senders.idOf(scope.sender);
+    inScope = (slot) => table.senderId(slot) === id;
+  } else if (scope.kind === "kind") {
+    const id = table.kinds.idOf(scope.rowKind);
+    inScope = (slot) => table.kindId(slot) === id;
+  }
+  return (slot) => {
+    if (!inScope(slot)) return false;
+    if (kinds && !kinds.has(table.kindId(slot))) return false;
+    if (sender !== null && table.senderId(slot) !== sender) return false;
+    const ts = table.ts(slot);
+    return ts >= since && ts < until;
+  };
+}
+
+/** This conversation's own profile chunks that are filed under no chat, or
+ *  under an older text-message group's bare id. */
+function ownProfileSlots(
+  table: VectorTable,
+  scope: Extract<SearchScope, { kind: "this-chat" }>,
+): Set<number> {
+  const slots = new Set<number>();
+  for (const ref of scope.ownProfileRefs ?? []) {
+    const slot = table.slotOf(ref);
+    if (slot < 0) continue;
+    const { kind, chatGuid } = table.fields(slot);
+    const sameGroup =
+      ref.startsWith("group:") &&
+      chatGuid?.startsWith("CH") &&
+      scope.chatGuid === `sms:${chatGuid}`;
+    if (kind === "person-file" && (chatGuid === null || sameGroup)) slots.add(slot);
+  }
+  return slots;
 }
 
 /** Reciprocal Rank Fusion constant (Cormack et al. 2009 default). */
 const RRF_K = 60;
 
 /**
- * Fuse the dense ranking with the sparse (BM25) ref list via RRF.
+ * Fuse the dense ranking with the sparse (BM25) one via RRF.
  *
  * Each leg contributes 1/(RRF_K + rank) per ref; refs on both legs sum.
- * Sparse refs are admitted even when their cosine fell below minScore
- * (that's the point — BM25 rescues exact-term hits dense can't see),
- * but only if they passed the scope/kind/time filters (i.e. they exist
- * in `scored`). rankScore on the fused hits becomes the RRF score;
- * the raw cosine stays in `score` for floors/labels downstream.
+ * rankScore on the fused hits becomes the RRF score; the raw cosine stays in
+ * `score` for floors/labels downstream.
  */
-function fuseWithSparse(
-  dense: SearchHit[],
-  scored: Map<string, SearchHit>,
-  sparseRefsRanked: string[],
-  limit: number,
-): SearchHit[] {
+function fuseWithSparse(dense: SearchHit[], sparse: SearchHit[], limit: number): SearchHit[] {
   const legDepth = Math.max(limit * 5, 50);
-  const rrf = new Map<string, number>();
-  const denseTop = dense.slice(0, legDepth);
-  for (let i = 0; i < denseTop.length; i++) {
-    rrf.set(denseTop[i]!.ref, 1 / (RRF_K + i + 1));
+  const fused = new Map<string, SearchHit>();
+  for (const leg of [dense, sparse]) {
+    for (const [i, hit] of leg.slice(0, legDepth).entries()) {
+      const before = fused.get(hit.ref)?.rankScore ?? 0;
+      fused.set(hit.ref, { ...hit, rankScore: before + 1 / (RRF_K + i + 1) });
+    }
   }
-  let sparseRank = 0;
-  for (const ref of sparseRefsRanked) {
-    const hit = scored.get(ref);
-    if (!hit) continue; // failed filters, or not in this dim/model
-    sparseRank++;
-    if (sparseRank > legDepth) break;
-    rrf.set(ref, (rrf.get(ref) ?? 0) + 1 / (RRF_K + sparseRank));
-  }
-  const fused: SearchHit[] = [];
-  for (const [ref, score] of rrf) {
-    const hit = scored.get(ref);
-    if (!hit) continue;
-    fused.push({ ...hit, rankScore: score });
-  }
-  fused.sort((a, b) => b.rankScore - a.rankScore);
-  return fused;
+  return [...fused.values()].sort((a, b) => b.rankScore - a.rankScore);
+}
+
+function dot(a: Float32Array, b: Float32Array): number {
+  let sum = 0;
+  for (let i = 0; i < a.length; i++) sum += a[i]! * b[i]!;
+  return sum;
 }
 
 /** Normalize a vector in-place to unit length. */
