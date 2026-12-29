@@ -135,9 +135,14 @@ another conversation's file"). `settle` says what it replaced.
 ## Compaction
 
 The CLI's own compactions now get the same instructions as the harness's
-`/compact`, through a `PreCompact` hook under the `auto` matcher, and the
-instructions ask for every verdict with its reason. After any compaction two
-`SessionStart` hooks add back the thread and the notes.
+`/compact`, through a `PreCompact` hook, and the instructions ask for every
+verdict with its reason. After any compaction two `SessionStart` hooks add back
+the thread and the notes.
+
+Since 2026-12-29 the same hook, before either kind, writes the stretch about to
+be summarised to `.record/` in the conversation's folder, and the notes say
+where it is. A conversation without file tools has `search_work_record`
+instead. Records are kept for 30 days.
 
 ## What was checked before it went in
 

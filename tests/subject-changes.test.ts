@@ -248,12 +248,13 @@ describe("after a compaction", () => {
 
 describe("where it is wired", () => {
   test("the harness's own compaction marks the conversation's kept text, only when it worked", () => {
-    const turn = readFileSync(join(import.meta.dir, "..", "src", "channels", "turn.ts"), "utf8");
-    const applied = turn.slice(
-      turn.indexOf("if (compactResult?.ok) {"),
-      turn.indexOf("} else if (compactResult) {"),
+    const src = readFileSync(
+      join(import.meta.dir, "..", "src", "channels", "compaction.ts"),
+      "utf8",
     );
-    expect(applied).toContain("markSubjectCompacted(snapshotPathFor(config.paths.data_dir, key));");
-    expect(turn.split("markSubjectCompacted(").length).toBe(2);
+    const from = src.indexOf("if (done.ok) {");
+    const applied = src.slice(from, src.indexOf("return;", from));
+    expect(applied).toContain("markSubjectCompacted(snapshotPathFor(dataDir, key));");
+    expect(src.split("markSubjectCompacted(").length).toBe(2);
   });
 });

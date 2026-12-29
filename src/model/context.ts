@@ -2,12 +2,15 @@ import type { Config } from "../config/config.ts";
 import { collectIntegrationInstructions } from "../integrations/host.ts";
 import * as intSettings from "../integrations/settings.ts";
 import { hostAccess, isOperatorDm } from "../security/policy.ts";
+import { AddressBook } from "../sessions/address-book.ts";
+import { ContactBook } from "../sessions/contacts.ts";
 import {
   type SessionKey,
   isGroupSession,
   isMirrorSession,
   profileIdFromKey,
 } from "../sessions/key.ts";
+import { LearnedNames } from "../sessions/learned-names.ts";
 import { groupFilePath, loadPersona, readOptional } from "./persona.ts";
 import { type SubjectForTurn, snapshotPathFor, subjectForTurn } from "./subject-freeze.ts";
 import { GROUP_READ_HINT, PERSON_READ_HINT, buildSystemPrompt } from "./system-prompt.ts";
@@ -44,13 +47,39 @@ export function profileHandle(
   return id && id !== input.sessionKey ? id : input.senderHandle;
 }
 
+let names: { config: Config; book: ContactBook } | null = null;
+
+/**
+ * What the prompt calls the person this conversation is with: worked out from
+ * their handle, never taken from whoever started the turn.
+ *
+ * A message named them ("Riley"), a scheduled job had only the number, and the
+ * recovery sweep passed the number as if it were a name. Each change of who
+ * was asking changed two lines near the top of the prompt, and everything
+ * after them, the whole conversation, was written to the cache again: 56 of
+ * 63 such resumes in eight days, against 60 of 203 where the name held
+ * (2026-12-29).
+ */
+function conversationLabel(
+  input: Pick<PromptInput, "senderLabel" | "senderHandle">,
+  handle: string | null,
+  config: Config,
+): string {
+  if (!handle) return input.senderLabel;
+  if (names?.config !== config) {
+    const learned = new LearnedNames(config.paths.data_dir);
+    names = { config, book: new ContactBook(config.contacts, new AddressBook(), learned) };
+  }
+  return names.book.label(handle) ?? handle;
+}
+
 /** Build the provider-neutral prompt shared by Claude Code and Codex. */
 export function buildRunSystemPrompt(input: PromptInput, config: Config): string {
   const isGroup = isGroupSession(input.sessionKey);
   const isGuest = input.guest != null && input.guest.loadout !== "allowlisted";
   const handle = profileHandle(input);
   return buildSystemPrompt({
-    senderLabel: input.senderHandle ? input.senderLabel : (handle ?? input.senderLabel),
+    senderLabel: conversationLabel(input, handle, config),
     senderHandle: handle,
     ownerName: config.owner.name,
     operatorAccess:
@@ -65,7 +94,11 @@ export function buildRunSystemPrompt(input: PromptInput, config: Config): string
     integrationInstructions: isGuest
       ? []
       : collectIntegrationInstructions(
-          { sessionKey: input.sessionKey, handle: input.senderHandle },
+          // Whose conversation it is, not who started the turn: a block kept
+          // to one person's DM was gone from it in every scheduled turn, and
+          // each change wrote the conversation to the cache again. The tools
+          // are still decided by the sender (mcp/server.ts).
+          { sessionKey: input.sessionKey, handle: handle ?? input.senderHandle },
           config,
         ),
     radarOmegaEnabled: intSettings.radaromega(config).enabled,

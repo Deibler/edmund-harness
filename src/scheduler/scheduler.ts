@@ -6,7 +6,17 @@ import { humanMs, log } from "../util/log.ts";
 export type FireContext = {
   /** Its turn had already begun once, and a restart cut it off (scheduler/replay.ts). */
   cutOff: boolean;
+  /**
+   * Take the session's fires still waiting behind this one that `accept`
+   * wants. They are not run on their own, and stay on the store's record of
+   * fires in flight until this one ends, so a restart loses none of them.
+   * One that a restart had cut off is never offered: what it was in the
+   * middle of has to be said to it alone.
+   */
+  takeWaiting?: (accept: (job: CronJob) => boolean) => CronJob[];
 };
+
+type Waiting = { job: CronJob; context: FireContext };
 
 export type SchedulerOptions = {
   store: Pick<CronStore, "nextDue" | "claimFire" | "endFire">;
@@ -56,6 +66,8 @@ export class Scheduler {
   private firing = false;
   /** Each session's chain of fires, while any is queued or running. */
   private chains = new Map<string, Promise<void>>();
+  /** Fires handed on and not begun, by session, in order. */
+  private waiting = new Map<string, Waiting[]>();
 
   constructor(opts: SchedulerOptions) {
     this.store = opts.store;
@@ -167,26 +179,46 @@ export class Scheduler {
    *  another session's. */
   private launch(job: CronJob, context: FireContext): void {
     const prev = this.chains.get(job.sessionKey) ?? Promise.resolve();
+    const line = this.waiting.get(job.sessionKey) ?? [];
+    this.waiting.set(job.sessionKey, line);
+    const entry: Waiting = { job, context };
+    line.push(entry);
+    /** Fires this one took in: they end when it does. */
+    const took: CronJob[] = [];
+    const takeWaiting = (accept: (job: CronJob) => boolean): CronJob[] => {
+      const theirs = line.filter((w) => !w.context.cutOff && accept(w.job));
+      for (const w of theirs) line.splice(line.indexOf(w), 1);
+      took.push(...theirs.map((w) => w.job));
+      return theirs.map((w) => w.job);
+    };
     const run = async (): Promise<void> => {
+      const at = line.indexOf(entry);
+      // Taken in by an earlier fire, which ended it as well.
+      if (at < 0) return;
       // Queued behind another fire when the daemon began to stop: not
       // started now, and still on record for the next start.
       if (this.stopped) return;
+      line.splice(at, 1);
       try {
-        await this.onFire(job, context);
+        await this.onFire(job, { ...context, takeWaiting });
       } catch (err) {
         this.onError?.(err);
       }
       if (this.stopped) return;
-      try {
-        this.store.endFire(fireIdOf(job));
-      } catch (err) {
-        this.onError?.(err);
+      for (const done of [job, ...took]) {
+        try {
+          this.store.endFire(fireIdOf(done));
+        } catch (err) {
+          this.onError?.(err);
+        }
       }
     };
     const next = prev.then(run);
     this.chains.set(job.sessionKey, next);
     void next.then(() => {
-      if (this.chains.get(job.sessionKey) === next) this.chains.delete(job.sessionKey);
+      if (this.chains.get(job.sessionKey) !== next) return;
+      this.chains.delete(job.sessionKey);
+      this.waiting.delete(job.sessionKey);
     });
   }
 }

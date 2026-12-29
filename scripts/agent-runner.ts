@@ -69,7 +69,12 @@ import type { AgentEngineRun } from "../src/integrations/contracts.ts";
 import { loadEngine } from "../src/integrations/engines.ts";
 import { initRegistryFromConfig } from "../src/integrations/registry.ts";
 import { backendForModel } from "../src/model/backend.ts";
-import { directClaudeEnv, isolatedSettingsArgs, workerSettings } from "../src/model/direct-env.ts";
+import {
+  SHORT_CACHE_ENV,
+  directClaudeEnv,
+  isolatedSettingsArgs,
+  workerSettings,
+} from "../src/model/direct-env.ts";
 import type { ModelEffort } from "../src/model/profile.ts";
 import {
   type HostAccess,
@@ -336,7 +341,7 @@ function runCli(cliArgs: string[], prompt: string): Promise<number | null> {
         stdio: ["pipe", "pipe", "pipe"],
         env: engineRun
           ? engineRun.env(process.env, sessionEnv)
-          : { ...directClaudeEnv(), ...sessionEnv },
+          : { ...directClaudeEnv(), ...SHORT_CACHE_ENV, ...sessionEnv },
         cwd,
       },
     );

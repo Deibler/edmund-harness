@@ -1,3 +1,4 @@
+import { compactionWanted, startIfWanted, turnBegan } from "../channels/compaction.ts";
 import { deliverReply } from "../channels/deliver.ts";
 import type { Config } from "../config/config.ts";
 import { deliverySettles } from "../cron/retry-marker.ts";
@@ -176,6 +177,7 @@ export async function runRecoveryTurn(
 
   const result = await deps.locks.withLock(sessionKey, async () => {
     const started = Date.now();
+    turnBegan(sessionKey);
     const run = await (deps.run ?? runModel)(
       {
         sessionKey,
@@ -213,6 +215,7 @@ export async function runRecoveryTurn(
       sessionKey,
     );
     const persistedSessionId = reanchored ? null : run.claudeSessionId;
+    startIfWanted(sessionKey, compactionWanted(sessionKey, run, deps), deps);
 
     if (!run.reply?.trim()) {
       // Silenced: the model received the recovery context and chose not to

@@ -53,6 +53,10 @@ export type Agent = {
    *  shutdown, a stop. The next daemon resumes it. */
   interruptedAt: number | null;
   engine: AgentEngine;
+  /** Set while it waits for a place to run (agents/capacity.ts). Its status is
+   *  `pending` meanwhile, so everything that asks whether work is still coming
+   *  is right about it. */
+  queuedAt: number | null;
 };
 
 /** When the daemon's reaper stops an agent. */
@@ -81,4 +85,6 @@ export type AgentInput = {
    *  than start a new one: an earlier agent being given its next direction.
    *  Recorded as the row's cli_session_id. */
   continueSession?: string;
+  /** On record, but not started: too many are running. */
+  waiting?: boolean;
 };

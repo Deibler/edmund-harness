@@ -1,8 +1,11 @@
 import { existsSync, readFileSync } from "node:fs";
 import { z } from "zod";
+import { isWaiting } from "../../agents/capacity.ts";
 import { cancelAgent, spawnAgent, spawnTeam } from "../../agents/spawn.ts";
 import { AgentStore } from "../../agents/store.ts";
 import { TaskTitle } from "../../agents/title.ts";
+import type { Agent } from "../../agents/types.ts";
+import { listWork } from "../../background/work.ts";
 import { isWithin, threadOf } from "../../sessions/key.ts";
 import type { ToolContext } from "../context.ts";
 import type { ToolDef } from "./types.ts";
@@ -62,9 +65,9 @@ const SpawnInput = z.object({
 
 const ListInput = z.object({
   status: z
-    .enum(["pending", "running", "done", "failed", "canceled"])
+    .enum(["waiting", "running", "done", "failed", "canceled"])
     .optional()
-    .describe("Filter by status. Omit to list all agents for this conversation."),
+    .describe("Only work in this state. Omit for everything from this conversation."),
 });
 
 const IdInput = z.object({
@@ -139,6 +142,7 @@ export function agentTools(ctx: ToolContext): ToolDef[] {
         return text(
           [
             `handoff spawned: ${agent.id}`,
+            ...(waitingLine([agent]) ? [waitingLine([agent])!] : []),
             `continuing: ${args.work_remaining.slice(0, 120)}`,
             ``,
             `Next: use send_message() to ack any queued follow-up, then end your turn.`,
@@ -162,7 +166,7 @@ export function agentTools(ctx: ToolContext): ToolDef[] {
         return text(
           [
             `spawned ${agent.id}`,
-            `status: ${agent.status}`,
+            waitingLine([agent]) ?? `status: ${agent.status}`,
             `task: ${agent.task}`,
             `result file: ${agent.resultPath}`,
             ``,
@@ -174,19 +178,19 @@ export function agentTools(ctx: ToolContext): ToolDef[] {
     {
       name: "list_agents",
       description:
-        "List sub-agents spawned in THIS conversation (most recent first). Shows id, status, task, role, age. Call at the start of a turn when the user asks 'is it done yet?' or you suspect prior work completed.",
+        "Everything you have running or finished in the background for THIS conversation, newest first: sub-agents and async tool jobs (images, video, audio, long fetches). Shows id, state, what it is for and age. Call when the user asks 'what are you working on?' or 'is it done yet?', or you suspect prior work completed.",
       inputSchema: ListInput,
       handler: async (args) => {
-        const agents = getStore().list({
-          within: threadOf(ctx),
-          status: args.status,
-        });
-        if (agents.length === 0) return text("no sub-agents for this conversation");
-        const lines = agents.slice(0, 20).map((a) => {
-          const age = humanAge(Date.now() - a.spawnedAt);
-          const role = a.role ? ` role=${a.role}` : "";
-          const team = a.teamId ? ` team=${a.teamId}` : "";
-          return `• ${a.id} [${a.status}]${role}${team} ${age} ago — ${a.task.slice(0, 80)}`;
+        const items = listWork(
+          { agents: getStore(), jobs: ctx.bgJobs },
+          { within: threadOf(ctx), state: args.status, limit: 20 },
+        );
+        if (items.length === 0) return text("nothing in the background for this conversation");
+        const lines = items.map((w) => {
+          const role = w.role ? ` role=${w.role}` : "";
+          const team = w.teamId ? ` team=${w.teamId}` : "";
+          const kind = w.kind === "tool" ? " tool job" : "";
+          return `• ${w.id} [${w.state}]${kind}${role}${team} ${humanAge(Date.now() - w.startedAt)} ago — ${w.what.slice(0, 80)}`;
         });
         return text(lines.join("\n"));
       },
@@ -207,16 +211,18 @@ export function agentTools(ctx: ToolContext): ToolDef[] {
         return text(
           [
             `id: ${agent.id}`,
-            `status: ${agent.status}${agent.exitCode !== null ? ` exit=${agent.exitCode}` : ""}`,
+            `status: ${isWaiting(agent) ? "waiting for a place to run" : agent.status}${agent.exitCode !== null ? ` exit=${agent.exitCode}` : ""}`,
             `task: ${agent.task}`,
             `age: ${age}`,
             agent.finishedAt
               ? `finished: ${humanAge(Date.now() - agent.finishedAt)} ago${agent.stopReason ? ` (${agent.stopReason})` : ""}`
-              : `running (pid ${agent.pid ?? "?"}), last output ${humanAge(Date.now() - (agent.heartbeatAt ?? agent.resumedAt ?? agent.spawnedAt))} ago${
-                  agent.resumedAt
-                    ? `. A restart cut this run off; it was started again ${humanAge(Date.now() - agent.resumedAt)} ago in the same conversation and is carrying on. Do not start it over`
-                    : ""
-                }`,
+              : isWaiting(agent)
+                ? "not started yet: it starts by itself when one of the running agents finishes"
+                : `running (pid ${agent.pid ?? "?"}), last output ${humanAge(Date.now() - (agent.heartbeatAt ?? agent.resumedAt ?? agent.spawnedAt))} ago${
+                    agent.resumedAt
+                      ? `. A restart cut this run off; it was started again ${humanAge(Date.now() - agent.resumedAt)} ago in the same conversation and is carrying on. Do not start it over`
+                      : ""
+                  }`,
             ``,
             `--- log tail ---`,
             tail,
@@ -282,6 +288,7 @@ export function agentTools(ctx: ToolContext): ToolDef[] {
           ...result.agents.map((a) => `  - ${a.role ?? "member"} → ${a.id}`),
           ``,
           `shared scratch: ${result.sharedDir}`,
+          ...(waitingLine(result.agents) ? [waitingLine(result.agents)!] : []),
           ``,
           `Do NOT poll — when all members settle you'll be woken with ONE team-done event. End your turn; read results then with read_team_results. list_team is only for when the user asks for a progress peek.`,
         ];
@@ -302,7 +309,7 @@ export function agentTools(ctx: ToolContext): ToolDef[] {
         const lines = members.map((m) => {
           const age = humanAge(Date.now() - m.spawnedAt);
           const exit = m.exitCode !== null ? ` exit=${m.exitCode}` : "";
-          return `  ${m.role ?? "member"} [${m.status}${exit}] ${age} — ${m.task.slice(0, 80)}`;
+          return `  ${m.role ?? "member"} [${isWaiting(m) ? "waiting" : m.status}${exit}] ${age} — ${m.task.slice(0, 80)}`;
         });
         return text([`team ${args.team_id}:`, ...lines].join("\n"));
       },
@@ -370,4 +377,12 @@ function humanAge(ms: number): string {
   if (ms < 3_600_000) return `${Math.round(ms / 60_000)}m`;
   if (ms < 86_400_000) return `${Math.round(ms / 3_600_000)}h`;
   return `${Math.round(ms / 86_400_000)}d`;
+}
+
+/** What the model is told when some of what it asked for has not started. */
+function waitingLine(agents: Agent[]): string | null {
+  const n = agents.filter(isWaiting).length;
+  if (n === 0) return null;
+  const who = agents.length === 1 ? "it is" : `${n} of ${agents.length} are`;
+  return `waiting: as many agents as may run at once are running, so ${who} in line and will start by ${agents.length === 1 ? "itself" : "themselves"}. Do not spawn again.`;
 }

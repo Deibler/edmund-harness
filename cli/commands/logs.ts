@@ -479,7 +479,7 @@ function splitEventFromFields(text: string): { event: string; fields: string } {
  */
 const SCOPE_FAMILIES: Array<[RegExp, (s: string) => string]> = [
   [
-    /^(claude|claude-worker|claude-pool|session-lock|auto-compact|loadout|spend|session)$/,
+    /^(claude|claude-worker|claude-pool|session-lock|compaction|loadout|spend|session)$/,
     color.cyan,
   ],
   [

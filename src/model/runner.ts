@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import { shouldCompact } from "../claude/auto-compact.ts";
+import { compactTrigger, shouldCompact } from "../claude/auto-compact.ts";
 import { type RunInput, type RunResult, evictWarmWorker, runClaude } from "../claude/runner.ts";
 import { runCodex } from "../codex/runner.ts";
 import type { Config } from "../config/config.ts";
@@ -10,7 +10,7 @@ import type { SessionKey } from "../sessions/key.ts";
 import { endScreenHold, screenLockPath } from "../sessions/screen-lock.ts";
 import type { StateStore } from "../sessions/store.ts";
 import { noteTurnStart } from "../sessions/turn-origin.ts";
-import { log } from "../util/log.ts";
+import { humanCount, log, shortSession } from "../util/log.ts";
 import { type ModelBackend, backendForModel } from "./backend.ts";
 import { classifyError } from "./failure-class.ts";
 import { codexPersonaChanged } from "./persona.ts";
@@ -65,13 +65,44 @@ export function reanchorCodexIfNeeded(
 ): boolean {
   if (!shouldReanchorCodex(result, compactConfig)) return false;
   store.setModelSession(sessionKey, null, "codex");
-  log.info("auto-compact", "codex thread re-anchored — next turn starts cold", {
+  log.info("compaction", "codex thread re-anchored — next turn starts cold", {
     session: sessionKey,
     context: result.ok ? result.contextTokens : undefined,
     threshold: compactConfig.threshold_tokens,
   });
   return true;
 }
+
+/**
+ * Keep the size a conversation starts from after a compaction, from the first
+ * model call that shows it. The CLI's own figure for it is far too low (it
+ * said 87k where the next call measured 187k, 2026-12-29), so it is measured.
+ * After the marks above, which clear it.
+ */
+export function noteContextFloor(
+  store: Pick<StateStore, "measureContextFloor">,
+  sessionKey: SessionKey,
+  result: { firstCallContextTokens?: number },
+  config: Config,
+): void {
+  const floor = result.firstCallContextTokens;
+  if (!floor || !store.measureContextFloor(sessionKey, floor)) return;
+  const threshold = config.claude.auto_compact.threshold_tokens;
+  // What is left after a compaction is most of what sets it off: no trigger
+  // fixes that, and the summary or the prompt has grown.
+  const high = floor > threshold * HIGH_FLOOR_RATIO;
+  log[high ? "warn" : "debug"](
+    "compaction",
+    high ? "little room: the conversation starts out large" : "measured",
+    {
+      session: shortSession(sessionKey),
+      starts_at: humanCount(floor),
+      compacts_at: humanCount(compactTrigger(threshold, floor)),
+    },
+  );
+}
+
+const HIGH_FLOOR_RATIO = 0.75;
 
 /**
  * A turn that used the screen gives it up when it ends, and its computer-use
@@ -395,5 +426,6 @@ export async function runModel(
   if (result.ok && result.claudeSessionId && result.claudeSessionId !== transition.sessionId) {
     store.markCompacted(rawInput.sessionKey, startedAtMs);
   }
+  if (result.ok) noteContextFloor(store, rawInput.sessionKey, result, config);
   return { ...result, backend };
 }

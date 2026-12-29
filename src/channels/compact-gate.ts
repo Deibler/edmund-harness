@@ -1,10 +1,9 @@
 import type { SessionKey } from "../sessions/key.ts";
-import { log, shortSession } from "../util/log.ts";
 
 /**
  * Registry of in-flight deferred /compact runs, keyed by session.
  *
- * The deferred compact (scheduleDeferredCompact in turn.ts) holds the
+ * The deferred compact (channels/compaction.ts) holds the
  * session lock in its own locked section, so a user message that lands
  * mid-compact would otherwise wait minutes on a maintenance task.
  * pipeline.enqueue() calls abortActiveCompact() the moment real work
@@ -30,9 +29,6 @@ export function abortActiveCompact(key: SessionKey): boolean {
   const controller = active.get(key);
   if (!controller) return false;
   active.delete(key);
-  log.info("auto-compact", "aborting — a message arrived mid-compact", {
-    session: shortSession(key),
-  });
   controller.abort("follow-up message arrived mid-compact");
   return true;
 }

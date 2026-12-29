@@ -248,13 +248,17 @@ export class BgJobStore {
     return Number(res.changes);
   }
 
-  listForSession(sessionKey: string, limit = 20): BgJob[] {
+  /** Newest first; of one conversation and its tasks, or everyone's. */
+  list(filter: { within?: string; limit?: number } = {}): BgJob[] {
+    const where = filter.within ? `WHERE ${inThreads("session_key")}` : "";
     const rows = this.db
-      .query(
-        `SELECT * FROM bg_jobs WHERE ${inThreads("session_key")} ORDER BY created_at DESC LIMIT ?`,
-      )
-      .all(...threadsOf(sessionKey), limit) as RawRow[];
+      .query(`SELECT * FROM bg_jobs ${where} ORDER BY created_at DESC LIMIT ?`)
+      .all(...(filter.within ? threadsOf(filter.within) : []), filter.limit ?? 20) as RawRow[];
     return rows.map(rowToJob);
+  }
+
+  listForSession(sessionKey: string, limit = 20): BgJob[] {
+    return this.list({ within: sessionKey, limit });
   }
 
   /** Every job of a conversation and its tasks. Returns them, for their processes and files. */

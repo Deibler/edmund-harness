@@ -471,7 +471,7 @@ type SkillEntry = { name: string; description: string };
 
 /** Keyword relevance for list_skills(query). Exported for the regression test
  * that pins the multi-intent query observed in Corey's fishing conversation. */
-export function skillQueryScore(query: string, entry: SkillEntry): number {
+function skillQueryScore(query: string, entry: SkillEntry): number {
   const q = query.toLowerCase().trim();
   if (!q) return 1;
   const name = entry.name.toLowerCase();

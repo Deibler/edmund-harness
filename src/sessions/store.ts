@@ -222,6 +222,8 @@ export class StateStore {
       "ALTER TABLE sessions ADD COLUMN last_turn_ms INTEGER NOT NULL DEFAULT 0",
       // A thread per CLI: see SessionRow.modelThreads.
       "ALTER TABLE sessions ADD COLUMN model_threads TEXT",
+      // See getContextFloor.
+      "ALTER TABLE compaction_state ADD COLUMN context_floor INTEGER",
     ]) {
       try {
         this.db.exec(sql);
@@ -630,12 +632,34 @@ export class StateStore {
    */
   markCompacted(sessionKey: SessionKey, atMs = Date.now()): void {
     this.q(
-      `INSERT INTO compaction_state(session_key, last_compact_at_ms, total_compacts)
-         VALUES (?, ?, 1)
+      `INSERT INTO compaction_state(session_key, last_compact_at_ms, total_compacts, context_floor)
+         VALUES (?, ?, 1, 0)
          ON CONFLICT(session_key) DO UPDATE SET
            last_compact_at_ms = MAX(compaction_state.last_compact_at_ms, excluded.last_compact_at_ms),
-           total_compacts = compaction_state.total_compacts + 1`,
+           total_compacts = compaction_state.total_compacts + 1,
+           context_floor = 0`,
     ).run(sessionKey, atMs);
+  }
+
+  /**
+   * What this conversation's context held right after its last compaction (or
+   * at its start): the size its next one is measured from (`compactTrigger`).
+   * Null until a model call since then has been measured.
+   */
+  getContextFloor(sessionKey: SessionKey): number | null {
+    const row = this.q("SELECT context_floor FROM compaction_state WHERE session_key = ?").get(
+      sessionKey,
+    ) as { context_floor: number | null } | undefined;
+    return row?.context_floor || null;
+  }
+
+  /** The first measurement after a compaction, and only that one: what the
+   *  conversation holds later has grown. False when it was not wanted. */
+  measureContextFloor(sessionKey: SessionKey, tokens: number): boolean {
+    const res = this.q(
+      "UPDATE compaction_state SET context_floor = ? WHERE session_key = ? AND context_floor = 0",
+    ).run(tokens, sessionKey);
+    return Number(res.changes ?? 0) > 0;
   }
 
   /**

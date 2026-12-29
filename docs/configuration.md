@@ -159,6 +159,7 @@ Applies to both providers despite the name.
 | `effort` | `high` | `low`, `medium`, `high`, `xhigh`, `max` |
 | `agent_model` | `claude-sonnet-5` | Model for detached sub-agents |
 | `agent_effort` | unset | Effort for sub-agents |
+| `agent_max_running` | `8` | Sub-agents running at once, over all conversations. More wait in line and start by themselves |
 | `background_effort` | unset | Effort for satellite one-shots (maintainer, consolidation, ghost, judge, curator). Unset = no flag, the model's CLI default. Never inherits `effort` |
 
 ### `[claude.pool]`

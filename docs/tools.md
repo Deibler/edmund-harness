@@ -91,8 +91,8 @@ account's credit, apart from that allowance; when the credit is spent, a
 `pages` search gives links.
 
 One tool searches and one reads: `web_search` (Brave) and `web_fetch` (with an
-SSRF guard that refuses private addresses on every hop). `check_bg_job` and
-`list_bg_jobs` are for long running fetches.
+SSRF guard that refuses private addresses on every hop). `check_bg_job`
+looks at one long running fetch, and `list_agents` lists them.
 
 `web_fetch` reads HTML, plain text, JSON and PDFs (through `pdftotext`).
 There are three ways to a page (`src/web/read-page.ts`), each a different

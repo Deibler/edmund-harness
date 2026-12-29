@@ -276,15 +276,21 @@ describe("a tripped compaction waits for a quiet moment", () => {
   });
 
   test("the turn cancels a wait when it begins and waits only below the forcing size", () => {
-    const turn = readFileSync(join(import.meta.dir, "..", "src", "channels", "turn.ts"), "utf8");
-    const begin = turn.indexOf("export async function handleBatch(");
-    const cancel = turn.indexOf("quietCompactions.cancel(key)");
-    expect(cancel).toBeGreaterThan(begin);
-    expect(cancel).toBeLessThan(turn.indexOf("beginTurn(key, turnId);"));
-    const decide = turn.indexOf("compactNowOrQuiet(compactPlan.context, compactPlan.threshold)");
-    expect(decide).toBeGreaterThan(0);
-    expect(turn.slice(decide, decide + 700)).toContain(
-      "quietCompactions.wait(key, () => scheduleDeferredCompact(key, deps));",
+    const read = (f: string) =>
+      readFileSync(join(import.meta.dir, "..", "src", "channels", f), "utf8");
+    const turn = read("turn.ts");
+    const began = turn.indexOf("turnBegan(key);");
+    expect(began).toBeGreaterThan(turn.indexOf("export async function handleBatch("));
+    expect(began).toBeLessThan(turn.indexOf("beginTurn(key, turnId);"));
+    const compaction = read("compaction.ts");
+    expect(compaction).toMatch(
+      /export function turnBegan\([^)]*\): void \{\s*if \(quiet\.cancel\(key\)\)/,
+    );
+    expect(compaction).toContain(
+      'if (compactNowOrQuiet(wanted.context, wanted.trigger) === "now") compactSoon(key, deps);',
+    );
+    expect(compaction).toContain(
+      "else quiet.wait(key, () => compactSoon(key, deps), COMPACT_QUIET_MS);",
     );
   });
 });

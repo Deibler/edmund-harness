@@ -174,7 +174,7 @@ edmund cron list [--session K]
 edmund cron delete <id>
 edmund cron cancel-pokes <session>
 
-edmund agents list [--status pending|running|done|failed|canceled] [--session K]
+edmund agents list [--status waiting|running|done|failed|canceled] [--session K]  # tool jobs too
 edmund agents cancel <id>
 ```
 

@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync, statSync } from "node:fs";
 import type { CronStore } from "../cron/store.ts";
+import { isWaiting } from "./capacity.ts";
 import {
   type LaunchEnvFor,
   PENDING_STALE_MS,
@@ -126,6 +127,8 @@ export function resumeInterruptedAgents(args: {
   const outcome: ResumeOutcome = { resumed: [], gaveUp: [], alive: 0 };
 
   for (const agent of store.listActive()) {
+    // Never started, so nothing was cut off: it still has its place in line.
+    if (isWaiting(agent)) continue;
     if (alive(agent.pid)) {
       outcome.alive++;
       continue;

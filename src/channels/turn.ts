@@ -2,15 +2,8 @@ import { isOperatorActionable, isRetryable } from "../alerts/operator-alert.ts";
 import { watchPlanAllowance } from "../alerts/plan-allowance.ts";
 import { watchSearchAllowance } from "../alerts/search-allowance.ts";
 import { type Offer, confirmDelivery, pickOffer } from "../announce/offer.ts";
-import {
-  COMPACT_QUIET_MS,
-  QuietCompactions,
-  compactNowOrQuiet,
-  contextTokens,
-  shouldCompact,
-} from "../claude/auto-compact.ts";
 import { takeSeenMidTurn } from "../claude/mid-turn.ts";
-import { compactWarmSession, injectIntoRunningTurn } from "../claude/runner.ts";
+import { injectIntoRunningTurn } from "../claude/runner.ts";
 import { readCodexMeter } from "../codex/meter.ts";
 import type { Config } from "../config/config.ts";
 import { freshFireBlock } from "../cron/fresh-notes.ts";
@@ -39,17 +32,15 @@ import { isTranscribableMedia, isVideoPath } from "../media/media-kind.ts";
 import { AUTO_TRANSCRIBE_MAX_DURATION_S, sttBackend } from "../media/transcribe.ts";
 import { describeVideo } from "../media/video-probe.ts";
 import { type AutoRecallResult, recallLogSegment } from "../memory/auto-recall.ts";
-import type { ModelBackend } from "../model/backend.ts";
 import { envelopeNeedsBrowser } from "../model/mcp-config.ts";
 import { planModelName } from "../model/roles.ts";
 import {
   type ModelRunResult,
   compactConfigFor,
-  dropRefusedThread,
   enterModelThread,
   runModel,
+  shouldReanchorCodex,
 } from "../model/runner.ts";
-import { markSubjectCompacted, snapshotPathFor } from "../model/subject-freeze.ts";
 import { copyReceivedAttachments } from "../persona/copy-received.ts";
 import { ensurePersonFile } from "../persona/ensure.ts";
 import { ensureGroupFile } from "../persona/groups.ts";
@@ -57,7 +48,7 @@ import { listRecentReceived } from "../persona/recent-received.ts";
 import { ensureSandbox } from "../persona/sandbox.ts";
 import { tierForSessionKey } from "../security/policy.ts";
 import { pipeline as watchPipeline } from "../security/watch/bus.ts";
-import { isVoiceLive, spokenSessionFor, voiceBindingFor } from "../sessions/call-binding.ts";
+import { spokenSessionFor, voiceBindingFor } from "../sessions/call-binding.ts";
 import type { ContactBook } from "../sessions/contacts.ts";
 import type { EchoCache } from "../sessions/echo-cache.ts";
 import {
@@ -75,11 +66,11 @@ import { lateSuggestion, takeSuggestion } from "../skills/suggest.ts";
 import { localDay, recordCompaction, recordSpend, resumedRunSpend } from "../spend/ledger.ts";
 import { genId } from "../util/ids.ts";
 import { beginTurn, endTurn, withLogContext } from "../util/log-context.ts";
-import { humanCount, log, shortSession, snippet } from "../util/log.ts";
+import { log, shortSession, snippet } from "../util/log.ts";
 import { prefetchLinks } from "../web/link-prefetch.ts";
 import type { OfferTurn } from "../webchat/offer.ts";
 import { joinWebTurn, repliesOnWebsite, webTurnOf } from "../webchat/session.ts";
-import { clearCompact, registerCompact } from "./compact-gate.ts";
+import { type CompactionWanted, compactionWanted, startIfWanted, turnBegan } from "./compaction.ts";
 import { deliverReply } from "./deliver.ts";
 import type { Deps } from "./deps.ts";
 import { buildEnvelope, lateSkillSuggestionNote } from "./envelope.ts";
@@ -259,20 +250,10 @@ export async function handleBatch(
   // always above `max`, so their inbound_ack records survive until that turn.
   // A throw leaves max at 0 — acks stay, and boot replay recovers the burst.
   const ackCover = { max: 0 };
-  // The inner turn flips `wanted` when its usage trips the auto-compact
-  // threshold; the compact itself runs AFTER this locked section releases
-  // (see scheduleDeferredCompact) so it never extends a turn's lock hold.
-  // `backend` records which CLI's plan applies: claude injects /compact
-  // into its warm worker, codex re-anchors (drops the thread id so the
-  // next turn cold-starts with recent history).
-  const compactPlan: CompactPlan = { wanted: false, backend: "claude", context: 0, threshold: 0 };
-  // A turn is not a quiet moment: a compaction waiting for one waits again
-  // from this turn's end, if its threshold still trips there.
-  if (quietCompactions.cancel(key)) {
-    log.info("auto-compact", "wait cancelled — the conversation went on", {
-      session: shortSession(key),
-    });
-  }
+  // What the turn's size asks for, acted on after this locked section ends so
+  // that a compaction never extends a turn's hold on it (channels/compaction.ts).
+  const compactPlan: CompactPlan = { wanted: null, reanchor: false };
+  turnBegan(key);
   // Every record written while this turn runs carries the conversation and
   // the turn, whichever channel it lands in: `edmund logs trace` reads a turn
   // back across all of them.
@@ -333,33 +314,21 @@ export async function handleBatch(
       deps.turnControllers.delete(key);
       inFlight.delete(key);
     }
-    // AFTER the leftover re-enqueue above, so the compact section can see
-    // that work is already waiting (queuedCount) and yield to it.
-    // Never mid-call: compacting recycles the worker, and the caller would
-    // hear a cold start. The first turn after the call re-trips the threshold.
-    if (compactPlan.wanted && isVoiceLive(key)) {
-      log.info("auto-compact", "deferred — the conversation is on a call", {
-        session: shortSession(key),
-      });
-    } else if (compactPlan.wanted) {
-      if (compactPlan.backend === "codex") reanchorCodexThread(key, deps);
-      else if (compactNowOrQuiet(compactPlan.context, compactPlan.threshold) === "now") {
-        scheduleDeferredCompact(key, deps);
-      } else {
-        log.info("auto-compact", "waiting for a quiet moment", {
-          session: shortSession(key),
-          context: humanCount(compactPlan.context),
-          quiet_s: COMPACT_QUIET_MS / 1000,
-        });
-        quietCompactions.wait(key, () => scheduleDeferredCompact(key, deps));
-      }
-    }
+    // AFTER the leftover re-enqueue above, so a compaction can see that work
+    // is already waiting (queuedCount) and give way to it.
+    if (compactPlan.reanchor) reanchorCodexThread(key, deps);
+    startIfWanted(key, compactPlan.wanted, {
+      config: deps.config,
+      state: deps.state,
+      locks: deps.locks,
+      queuedCount: (k) => deps.pipeline?.queuedCount(k) ?? 0,
+    });
   }
 }
 
 /**
- * Codex's version of the deferred compact: forget the thread id so the next
- * turn cold-starts, seeded by history-on-cold with the recent conversation.
+ * Codex's version of a compaction: forget the thread id so the next turn
+ * cold-starts, seeded by history-on-cold with the recent conversation.
  *
  * A plain DB write, deliberately not a locked section: if a follow-up turn is
  * already running on the old thread, it persists a fresh id afterwards and the
@@ -368,111 +337,13 @@ export async function handleBatch(
  */
 function reanchorCodexThread(key: SessionKey, deps: Deps): void {
   deps.state.setModelSession(key, null, "codex");
-  log.info("auto-compact", "codex thread re-anchored — next turn cold-starts with history", {
+  log.info("compaction", "codex thread re-anchored — next turn cold-starts with history", {
     session: shortSession(key),
   });
 }
 
 /** What a finished turn asks of compaction (see handleBatch). */
-type CompactPlan = {
-  wanted: boolean;
-  backend: ModelBackend;
-  /** The context size that tripped it, and the threshold it crossed. */
-  context: number;
-  threshold: number;
-};
-
-/** Compactions waiting for their conversation to go quiet. */
-const quietCompactions = new QuietCompactions();
-
-/**
- * Run a tripped /compact in its OWN session-lock section, chained behind
- * the turn that tripped it.
- *
- * Why not inside the turn's locked section (the old shape): the lock is
- * what serializes user turns, and a compact takes minutes (168s observed).
- * Holding the lock across it meant a follow-up message could sit queued
- * behind pure maintenance. Now the turn's section is one Claude call long
- * (sessionLockTimeoutMs budgets exactly that), and the compact yields to
- * real work twice over:
- *   - before starting: skip if anything is queued (pipeline bucket or
- *     pending queue) — the next quiet turn-end re-trips the threshold;
- *   - mid-flight: pipeline.enqueue aborts us via compact-gate; the worker
- *     is recycled (standard turn-interrupt teardown) and the user turn
- *     cold-resumes on the uncompacted session instead of waiting.
- * The pool's `busy` flag stays the second defense against any run/compact
- * overlap slipping past the lock.
- */
-function scheduleDeferredCompact(key: SessionKey, deps: Deps): void {
-  const { locks, pipeline, config, state } = deps;
-  if (!locks) return; // test fixtures without a lock table — compact is moot
-  void locks
-    .withLock(key, async () => {
-      if (
-        (pipeline?.queuedCount(key) ?? 0) > 0 ||
-        peekPending(key, config.paths.data_dir).length > 0
-      ) {
-        log.info("auto-compact", "skipped — work already waiting", {
-          session: shortSession(key),
-        });
-        return;
-      }
-      const controller = registerCompact(key);
-      try {
-        const compactResult = await compactWarmSession(key, controller.signal);
-        if (compactResult?.ok) {
-          state.markCompacted(key);
-          markSubjectCompacted(snapshotPathFor(config.paths.data_dir, key));
-          recordCompaction(config.paths.data_dir, key, "applied");
-          log.info("auto-compact", "applied in-place; session continues", {
-            session: shortSession(key),
-            dur_ms: compactResult.durationMs,
-          });
-        } else if (compactResult) {
-          recordCompaction(
-            config.paths.data_dir,
-            key,
-            controller.signal.aborted ? "aborted" : "failed",
-          );
-          if (controller.signal.aborted) {
-            // A message arrived mid-compact; the abort recycled the worker
-            // so the incoming turn isn't stuck behind us. Expected path.
-            log.info("auto-compact", "aborted for incoming message; worker recycled", {
-              session: shortSession(key),
-              dur_ms: compactResult.durationMs,
-            });
-          } else {
-            // /compact failed (timeout, model error, etc.). Don't escalate;
-            // the next turn will trip shouldCompact again and we retry. The
-            // session stays usable on its current (heavy) prefix meanwhile.
-            log.warn("auto-compact", "/compact failed", {
-              session: shortSession(key),
-              dur_ms: compactResult.durationMs,
-              error: compactResult.error,
-            });
-            // Except a refusal: summarising re-sends the history that was
-            // judged, so every retry fails the same way while the thread
-            // grows. Re-anchor instead, as Codex does at the threshold.
-            await dropRefusedThread(compactResult, null, state, key, "claude");
-          }
-        } else {
-          // No warm worker (rare — usually the just-finished turn left one
-          // resident). Skip; the next turn that finds one re-trips.
-          log.info("auto-compact", "no warm worker — deferring to next trip", {
-            session: shortSession(key),
-          });
-        }
-      } finally {
-        clearCompact(key, controller);
-      }
-    })
-    .catch((err) => {
-      log.error("auto-compact", "/compact threw", {
-        session: shortSession(key),
-        err: (err as Error).message,
-      });
-    });
-}
+type CompactPlan = { wanted: CompactionWanted | null; reanchor: boolean };
 
 /** How many times one turn can be re-run to fold in messages that arrived
  * while it was running before we stop coalescing and deliver. */
@@ -1707,46 +1578,14 @@ async function handleBatchInner(
       console.warn(`[recall] failed to record shown items: ${String(err)}`);
     }
 
-    // Auto-compact: if the resumed session's prefix is past threshold,
-    // inject Claude Code's built-in `/compact` slash command into the
-    // warm worker. Claude Code compacts the persistent JSONL in place
-    // and the session continues — no cold-spawn, no homemade summarizer
-    // subprocess, no amnesia for in-flight tool calls / agents / state.
-    //
-    // DECISION ONLY: this closure just records that the threshold tripped.
-    // The compact itself runs in its own locked section after this turn's
-    // lock releases (scheduleDeferredCompact in handleBatch) — it used to
-    // run here inside the turn's lock, where a 168s compact could hold a
-    // follow-up message hostage; before that, it ran before delivery and
-    // sat between the model's finished answer and the user seeing it.
+    // Decision only. The compaction runs in its own locked section after this
+    // turn's (handleBatch): inside the turn's lock a 168 s compaction held a
+    // follow-up message hostage, and before delivery it sat between the
+    // finished answer and the person. Codex threads only grow, so past the
+    // threshold the thread id is dropped after the lock is released.
     const maybeAutoCompact = (): void => {
-      const compactCfg = compactConfigFor(result.backend, config);
-      const compacted = result.ok && (result.compactions?.length ?? 0) > 0;
-      if (!shouldCompact(result.usage, compactCfg, result.contextTokens, compacted)) return;
-      compactPlan.wanted = true;
-      compactPlan.backend = result.backend;
-      compactPlan.context = result.contextTokens ?? contextTokens(result.usage);
-      compactPlan.threshold = compactCfg.threshold_tokens;
-      // Claude compacts in place (/compact into the warm worker). Codex has
-      // no equivalent — its exec threads just grow, and the first live day
-      // proved it: nothing bounded the thread, context ballooned past 260k
-      // per request, replies degraded and the stream started resetting. The
-      // codex plan instead drops the thread id after the lock releases, so
-      // the next turn cold-starts carrying recent history — bounded context
-      // at the cost of a summary-grade memory of the older thread, the same
-      // trade /compact makes.
-      log.info(
-        "auto-compact",
-        result.backend === "claude"
-          ? "tripped — /compact scheduled after lock release"
-          : "tripped — codex thread re-anchor scheduled after lock release",
-        {
-          session: shortSession(key),
-          context: humanCount(result.contextTokens ?? contextTokens(result.usage)),
-          turn_reads_total: humanCount(result.usage?.cache_read_input_tokens ?? 0),
-          threshold: humanCount(compactCfg.threshold_tokens),
-        },
-      );
+      compactPlan.wanted = compactionWanted(key, result, { config, state });
+      compactPlan.reanchor = shouldReanchorCodex(result, compactConfigFor("codex", config));
     };
 
     // Tool-only turn: the model sent its reply entirely through tool calls

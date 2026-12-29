@@ -228,7 +228,7 @@ describe("a finished result is shown to a running turn first", () => {
     const lockAt = src.lastIndexOf("await locks.withLock(job.sessionKey, async () => {");
     const fireAt = src.indexOf("runAndDeliver(", lockAt);
     expect(lockAt).toBeGreaterThan(0);
-    expect(fireAt - lockAt).toBeLessThan(400);
+    expect(fireAt).toBeLessThan(src.indexOf("\n  });", lockAt));
     expect(joinAt).toBeGreaterThan(0);
     expect(joinAt).toBeLessThan(lockAt);
     expect(src).toContain('log.info("cron", "result joined the running turn"');

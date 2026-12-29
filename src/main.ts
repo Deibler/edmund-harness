@@ -1085,7 +1085,9 @@ async function main() {
           chatDb,
           smsHistory: deps.sms?.history,
           cutOff: context.cutOff,
+          takeWaiting: context.takeWaiting,
           stopping: () => shuttingDown,
+          queuedCount: (key) => pipeline.queuedCount(key),
           website,
         },
       ),
@@ -1737,6 +1739,7 @@ async function main() {
     clearInterval(instantShareReapInterval);
     if (recoveryTimers) {
       clearInterval(recoveryTimers.reaperInterval);
+      clearInterval(recoveryTimers.lineInterval);
       clearInterval(recoveryTimers.outboxDrainInterval);
       clearInterval(recoveryTimers.recoveryInterval);
     }

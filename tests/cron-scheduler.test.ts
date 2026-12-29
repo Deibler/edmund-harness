@@ -232,12 +232,12 @@ describe("the record of fires in flight", () => {
   });
 
   test("a first launch is not told it was cut off; a fire launched again is told what the record says", async () => {
-    const told: Array<[string, FireContext]> = [];
+    const told: Array<[string, Pick<FireContext, "cutOff">]> = [];
     const st = store([job("fresh", DM)]);
     const s = new Scheduler({
       store: st,
       onFire: (j, context) => {
-        told.push([j.id, context]);
+        told.push([j.id, { cutOff: context.cutOff }]);
       },
     });
     s.start();

@@ -41,6 +41,7 @@ export const HARNESS_MCP_ENV_VARS = [
   // was confined to its folder.
   "EDMUND_HOST_ACCESS",
   "EDMUND_AGENT_MODEL",
+  "EDMUND_AGENT_MAX_RUNNING",
   "EDMUND_AGENT_EFFORT",
   "EDMUND_EFFORT",
   "EDMUND_PLUGIN_DIRS",

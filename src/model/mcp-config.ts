@@ -397,6 +397,8 @@ export function toolEnv(
     // Detached agents (spawned from the MCP server, which inherits this
     // env) read their model from here — see scripts/agent-runner.ts.
     EDMUND_AGENT_MODEL: config.claude.agent_model,
+    // How many run at once (agents/capacity.ts).
+    EDMUND_AGENT_MAX_RUNNING: String(config.claude.agent_max_running),
     // Sub-agents load the same Claude Code plugins as the worker that
     // spawned them (scripts/agent-runner.ts applies the host-access gate).
     EDMUND_PLUGIN_DIRS: JSON.stringify(config.claude.plugin_dirs ?? []),

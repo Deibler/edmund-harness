@@ -3,15 +3,15 @@ import type { CronStore } from "../cron/store.ts";
 import type { AgentStore } from "./store.ts";
 
 /**
- * Shared message builders for agent-completion wake-up events. Used by
- * agent-runner.ts (normal exit path), spawn.ts (pre-start failure path),
- * and reaper.ts (zombie-sweep path) so Edmund sees the same event shape
- * regardless of how the agent died.
+ * What a conversation is woken with when something it started in the
+ * background is done, and the one way it is woken: agents and teams from
+ * here, tool jobs through background/wake-up.ts.
  */
 
 const SOLO_HEAD = "A sub-agent you spawned has finished";
 const TEAM_HEAD = "An agent team has finished";
-const MERGED_HEAD = "Several sub-agent results arrived together";
+export const MERGED_HEAD = "Several background results arrived together";
+export const TOOL_JOB_HEAD = "Background tool job";
 
 export function agentCompletionMessage(
   agentId: string,
@@ -75,6 +75,11 @@ export function isCompletionEvent(event: string): boolean {
   return [SOLO_HEAD, TEAM_HEAD, MERGED_HEAD].some((head) => event.startsWith(head));
 }
 
+/** Any result of background work: those, and a tool job's. */
+export function isResultEvent(event: string): boolean {
+  return isCompletionEvent(event) || event.startsWith(TOOL_JOB_HEAD);
+}
+
 /**
  * One event for completions that land together. A fan-out of solo agents
  * used to wake the parent once per agent: 85 of 234 completion wake-ups
@@ -85,7 +90,10 @@ export function mergeCompletionEvents(pending: string, next: string): string {
   const blocks = pending.startsWith(MERGED_HEAD)
     ? pending.split(/\n\n--- \d+ ---\n/).slice(1)
     : [pending];
-  blocks.push(next);
+  // Two that were each merged already become one list, not a list in a list.
+  blocks.push(
+    ...(next.startsWith(MERGED_HEAD) ? next.split(/\n\n--- \d+ ---\n/).slice(1) : [next]),
+  );
   return [
     `${MERGED_HEAD} (${blocks.length}). Handle them in one reply: lead with what matters most, and don't send a separate message per result.`,
     ...blocks.map((b, i) => `\n--- ${i + 1} ---\n${b}`),
@@ -98,8 +106,10 @@ export const COMPLETION_DEBOUNCE_MS = 20_000;
 export const COMPLETION_MAX_WAIT_MS = 90_000;
 
 /**
- * The one way an agent completion reaches the parent session: merged into a
- * completion wake-up that has not fired yet, or scheduled as a new one.
+ * The one way a background result reaches the conversation that asked for it:
+ * merged into a result wake-up that has not fired yet, or scheduled as a new
+ * one. One that has fired and is waiting behind a running turn takes the
+ * later ones in when its turn comes (scheduler/scheduler.ts `takeWaiting`).
  * Measured on 234 past completions: 49 fewer wake-up turns, and a lone
  * completion fires about 18s later than the 2s it used to.
  */
@@ -107,13 +117,14 @@ export function queueCompletionWakeUp(
   crons: Pick<CronStore, "coalesceOnce" | "cancelPokes">,
   sessionKey: string,
   event: string,
+  delayMs = COMPLETION_DEBOUNCE_MS,
 ): number {
   crons.coalesceOnce({
     sessionKey,
     systemEvent: event,
-    delayMs: COMPLETION_DEBOUNCE_MS,
+    delayMs,
     maxDelayMs: COMPLETION_MAX_WAIT_MS,
-    canMerge: isCompletionEvent,
+    canMerge: isResultEvent,
     merge: mergeCompletionEvents,
   });
   // A self-poke was only a safety net for the work that just finished.

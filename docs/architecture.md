@@ -240,7 +240,8 @@ compaction threshold, a compaction is deferred until after delivery.
 | `src/spend/`, `src/credits/` | Spend ledger, per-person generation credits |
 | `src/sms/` | Twilio channel on the shared pipeline |
 | `src/guests/` | Campaign keys, vouching, caps |
-| `src/agents/`, `src/research/` | Sub-agents, teams, deep research |
+| `src/agents/`, `src/research/` | Sub-agents, teams, how many run at once, deep research |
+| `src/background/` | Everything running in the background, in one place: tool jobs, the sweep that settles and starts work, the one list of it |
 | `src/media/` | Transcription, video understanding, generation, resize and transcode |
 | `src/skills/` | Skill discovery, consent, curation, announcements |
 | `src/integrations/` | Registry, manifests, access control, optional exports |

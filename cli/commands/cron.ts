@@ -4,6 +4,7 @@
  * `edmund cron cancel-pokes <session>`          cancel self-pokes for a session
  */
 
+import { MERGED_HEAD } from "../../src/agents/messages.ts";
 import { loadConfig } from "../../src/config/config.ts";
 import { CronStore } from "../../src/cron/store.ts";
 import type { Parsed } from "../args.ts";
@@ -87,7 +88,7 @@ function classify(event: string): string {
   if (event.startsWith("[Retry")) return color.yellow("retry");
   if (event.startsWith("A sub-agent you spawned")) return color.green("agent");
   if (event.startsWith("An agent team has finished")) return color.green("team");
-  if (event.startsWith("Several sub-agent results arrived together")) return color.green("agent");
+  if (event.startsWith(MERGED_HEAD)) return color.green("agent");
   return color.cyan("sched");
 }
 

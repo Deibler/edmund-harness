@@ -380,17 +380,10 @@ export class WorkerPool {
     }
     entry.busy = true;
     try {
-      const startedAt = Date.now();
-      log.info("claude-pool", "injecting /compact", {
-        session: sessionKey,
-      });
+      // Its boundary says it is done, and channels/compaction.ts says when it
+      // was not (auto-compact.ts logCompaction).
       const result = await entry.worker.compact(signal);
       entry.lastUsedMs = Date.now();
-      log.info("claude-pool", result.ok ? "/compact ok" : "/compact failed", {
-        session: sessionKey,
-        dur_ms: Date.now() - startedAt,
-        error: result.ok ? undefined : result.error,
-      });
       return result;
     } finally {
       entry.busy = false;

@@ -6,6 +6,7 @@ import { CronStore } from "../cron/store.ts";
 import { settleIdeationBuild } from "../ideation/settle.ts";
 import { directClaudeEnv } from "../model/direct-env.ts";
 import { genId } from "../util/ids.ts";
+import { hasRoom, isWaiting, maxRunningFromEnv } from "./capacity.ts";
 import { consumeFollowOnMarker, teamSharedDirFor } from "./follow-on.ts";
 import {
   agentCompletionMessage,
@@ -59,7 +60,17 @@ export function spawnAgent(
   launchEnv: LaunchEnvFor = ownEnv,
 ): Agent {
   const env = launchEnv(input.parentSessionKey, parentSandbox);
-  const agent = reserveAgent(store, parentSandbox, input, env);
+  // Counted and put on record in one step: a team, or two conversations at
+  // once, would otherwise all see the same free place.
+  const agent = store.immediate(() => {
+    const model = (input.engine ?? MODEL_ENGINE) === MODEL_ENGINE;
+    const waiting = model && !hasRoom(store, maxRunningFromEnv(env));
+    return reserveAgent(store, parentSandbox, { ...input, waiting }, env);
+  });
+  if (isWaiting(agent)) {
+    console.log(`[agents] ${agent.id} waits for a place task="${agent.task.slice(0, 80)}"`);
+    return agent;
+  }
   // A continuation carries on the CLI's conversation with the new task as
   // its next prompt. Its row already holds that conversation's id, so a run
   // a restart cuts off is resumed in it like any other (relaunchAgent).
@@ -166,6 +177,27 @@ function launchAgent(
   child.unref();
 
   console.log(`[agents] spawned ${agent.id} pid=${child.pid} task="${agent.task.slice(0, 80)}"`);
+}
+
+/**
+ * Start an agent that has been given its place (capacity.ts takeNextInLine),
+ * as `spawnAgent` would have.
+ */
+export function launchFromLine(
+  store: AgentStore,
+  dataDir: string,
+  agent: Agent,
+  launchEnv: LaunchEnvFor,
+): void {
+  const env = launchEnv(agent.parentSessionKey, parentSandboxOf(agent.sandboxPath));
+  launchAgent(
+    store,
+    dataDir,
+    agent,
+    agent.cliSessionId ? { ...env, AGENT_CONTINUE_SESSION: agent.cliSessionId } : env,
+    launchEnv,
+    agent.teamId ? teamSharedDirFor(agent.sandboxPath, agent.teamId) : undefined,
+  );
 }
 
 /**

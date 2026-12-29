@@ -139,6 +139,8 @@ export type AgentDto = {
   task: string;
   taskPreview: string;
   status: "pending" | "running" | "done" | "failed" | "canceled";
+  /** In line for a place to run (src/agents/capacity.ts). */
+  waiting: boolean;
   pid: number | null;
   spawnedAt: number;
   finishedAt: number | null;
@@ -303,7 +305,7 @@ export type ContactDto = {
 export type OverviewSnapshot = {
   daemon: DaemonStatus;
   sessions: { total: number; dms: number; groups: number };
-  agents: { active: number; stuck: number; last24h: number };
+  agents: { active: number; waiting: number; stuck: number; last24h: number };
   crons: { active: number; nextDueMs: number | null };
   errorsLastHour: number;
   recent: ActivityEvent[];

@@ -11,6 +11,7 @@ import {
   contextAfterCompaction,
   contextTokens,
   iterationContextTokens,
+  logCompaction,
 } from "./auto-compact.ts";
 import { type InjectResult, recordSeenMidTurn } from "./mid-turn.ts";
 
@@ -193,6 +194,8 @@ export type WorkerResult =
        *  the last compaction, measured from streamed assistant-event usage
        *  (fallback: contextTokens(usage)). Feed THIS to shouldCompact. */
       contextTokens?: number;
+      /** The first call since the last compaction, or of the turn. */
+      firstCallContextTokens?: number;
       /** Compactions during the turn, oldest first. */
       compactions: CompactionEvent[];
       /** The CLI's running total for the whole model session, carried across
@@ -303,6 +306,9 @@ export class Worker {
      *  undocumented. A compaction resets it: calls before the boundary
      *  measured a conversation that no longer exists. */
     maxCallContextTokens: number;
+    /** The first call since the last compaction, or of the turn: what the
+     *  conversation starts from (StateStore.getContextFloor). */
+    firstCallContextTokens: number;
     compactions: CompactionEvent[];
     onCompaction?: (c: CompactionEvent) => void;
     startedAt: number;
@@ -512,6 +518,7 @@ export class Worker {
         model: "",
         toolUses: 0,
         maxCallContextTokens: 0,
+        firstCallContextTokens: 0,
         compactions: [],
         onCompaction: payload.onCompaction,
         startedAt,
@@ -831,12 +838,8 @@ export class Worker {
       if (!this.pending || !c) return;
       this.pending.compactions.push(c);
       this.pending.maxCallContextTokens = contextAfterCompaction(c);
-      log.info("claude-worker", "compacted", {
-        session: this.sessionKey,
-        trigger: c.trigger,
-        pre: c.preTokens !== undefined ? humanCount(c.preTokens) : undefined,
-        post: c.postTokens !== undefined ? humanCount(c.postTokens) : undefined,
-      });
+      this.pending.firstCallContextTokens = 0;
+      logCompaction(this.sessionKey, c);
       try {
         this.pending.onCompaction?.(c);
       } catch (err) {
@@ -876,10 +879,9 @@ export class Worker {
       // call's own usage (repeated across the call's content blocks —
       // max() makes the repeats harmless). Skip subagent streams.
       if (!evt.parent_tool_use_id && evt.message.usage) {
-        this.pending.maxCallContextTokens = Math.max(
-          this.pending.maxCallContextTokens,
-          iterationContextTokens(evt.message.usage),
-        );
+        const size = iterationContextTokens(evt.message.usage);
+        this.pending.maxCallContextTokens = Math.max(this.pending.maxCallContextTokens, size);
+        this.pending.firstCallContextTokens ||= size;
       }
       const blocks = evt.message.content;
       for (const block of blocks) {
@@ -1021,6 +1023,7 @@ export class Worker {
         durationMs: dur,
         usage: evt.usage,
         contextTokens: ctxTokens,
+        firstCallContextTokens: p.firstCallContextTokens || undefined,
         compactions: p.compactions,
         totalCostUsd: evt.total_cost_usd,
         resumedProcess: this.resumedProcess,

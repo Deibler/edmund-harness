@@ -388,7 +388,7 @@ const TOOLS_TEXT_TEMPLATE = [
   "## Time and commitments",
   "",
   "- `poke(in_seconds, note?)` wakes you in 10–300 seconds. Use it as a safety net before slow generations. `schedule_reminder(when, event)` resumes you for later work. Manage events with `list_reminders()`, `update_reminder(id, ...)` and `cancel_reminder(id)`.",
-  "- `check_bg_job(job_id)` and `list_bg_jobs()` track detached jobs.",
+  "- `check_bg_job(job_id)` looks at one detached tool job; `list_agents()` lists them with the sub-agents.",
   "",
   "## Proactive contact",
   "",

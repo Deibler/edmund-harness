@@ -77,13 +77,15 @@ export function OverviewPage() {
             <Stat
               to="/agents"
               icon={Bot}
-              label="Active agents"
+              label="Background work"
               value={data.agents.active}
               tone={data.agents.stuck ? "text-warn" : ""}
               sub={
                 data.agents.stuck
                   ? `${data.agents.stuck} stuck`
-                  : `${data.agents.last24h} in the last 24 hours`
+                  : data.agents.waiting
+                    ? `${data.agents.waiting} waiting for a place`
+                    : `${data.agents.last24h} agents in the last 24 hours`
               }
             />
             <Stat

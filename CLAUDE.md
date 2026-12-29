@@ -447,6 +447,29 @@ Three things that are easy to get wrong:
   minutes (`settleStoppedByHand`): a shutdown takes the daemon with it inside
   that, a `kill` does not.
 
+## Work in the background has one owner
+Since 2026-12-29 `src/background/` looks after both kinds: sub-agents
+(`src/agents/`) and tool jobs (`async: true`). `sweep.ts` is the only thing in
+the daemon that settles what is stuck and starts what is waiting, `work.ts` the
+one list (`list_agents`, `edmund agents`, the dashboard's "Background work"),
+`wake-up.ts` the one text a tool job wakes a conversation with (there were
+four). Four things that are easy to get wrong:
+
+- **At most `[claude] agent_max_running` agents run at once**, over all
+  conversations (`src/agents/capacity.ts`). There were 25 in one conversation on
+  2026-12-27. One past it is `pending` with `queued_at` set: not stuck, not cut
+  off, not failed for never starting. Anything new that reads `pending` as
+  "about to run" asks `isWaiting`.
+- **Only the daemon starts one that waited.** A finishing runner has its own
+  conversation's settings, and the next in line may be someone else's.
+- **Results merge twice.** Before firing, into a wake-up not yet due
+  (`queueCompletionWakeUp`); after, when a turn's place comes, with the ones
+  that fired behind it (`takeWaiting`). 48 had each run as a turn of their own
+  behind one long turn. A fire that was taken in stays on record until the turn
+  that took it ends, or a restart would lose it.
+- **A test here must not reach the real CLI.** Breaking the limit makes its test
+  start an agent, so that file puts a stand-in `claude` first on the path.
+
 ## A scheduled turn that is cut off is launched again, a bounded number of times
 A job is marked fired before its turn runs, so a daemon that dies mid-turn
 does not fire it again at every start. On its own that lost the fire: a
@@ -912,8 +935,9 @@ Eight things that are easy to get wrong:
 - **The CLI's own compactions do take instructions.** A comment said they
   could not, and for two months only the harness's `/compact` carried any.
   A `PreCompact` hook's output is added to the summariser's instructions
-  (measured on CLI 2.1.346). It is registered under the `auto` matcher only:
-  a manual compaction already carries the same text in the command.
+  (measured on CLI 2.1.346). The harness's `/compact` carries the same text
+  in the command, so for that one the hook prints nothing; it runs for both
+  because it also writes the record (Part 3).
 - **Each hook has its own 10,000 characters.** Two `SessionStart` hooks
   under `compact` both reached the model after an automatic compaction. The
   notes go in a second hook so they never compete with the thread.
@@ -1163,6 +1187,42 @@ a third fewer compactions, the same cost. The cost is flat because a cached
 token is now read at a twentieth of the input price at any length; what costs
 is writing the cache, which a longer stretch between compactions does less of.
 What a conversation rests at between turns is still the 200k.
+
+**What a compaction leaves behind decides how soon the next one comes.**
+Measured 2026-12-29: the CLI's own figure for it is far too low (87k reported,
+187k in the next call), and the summary was most of the rest. Asked to keep
+everything, each summary carried the last one forward and added to it: 131,831
+characters in the busiest conversation, 327 s to write, the next compaction
+eleven minutes later. So the summary has a length now (`COMPACT_INSTRUCTIONS`),
+and the stretch it replaces is written to `.record/` in the conversation's
+folder first (`src/claude/work-record.ts`), by a `PreCompact` hook that runs for
+both kinds. The model is told where after the compaction. Six things that are
+easy to get wrong:
+
+- **Shorter alone made it worse.** On 90 questions about three real
+  conversations: 80 right with the old summary, 76 with a short one, 83 and 85
+  with the short one and the record. Change the instructions only against a
+  test like that.
+- **Every kind of turn asks** (`src/channels/compaction.ts`). Only a person's
+  message did, and 107 of 150 mid-reply compactions in five days were in
+  scheduled turns, which grew a conversation and never sized it.
+  `tests/compaction-every-turn.test.ts` fails for a new one that does not.
+- **A conversation that starts high gets room.** The trigger is the threshold,
+  or 100k over where it started after its last compaction, and never so late
+  that the CLI is first (`compactTrigger`). At 200k that is 240k at most.
+- **The prompt names the person from the conversation, not from whoever started
+  the turn** (`conversationLabel`). A message had their name and a scheduled job
+  their number, two lines near the top, and each change wrote the whole
+  conversation to the cache again: 56 of 63 such resumes, against 60 of 203
+  where the name held. Anything put in the system prompt has to be the same for
+  every kind of turn.
+- **An hour of cache is for a conversation that waits for a person.** What ends
+  with its work (a sub-agent, a background call, a job in a session of its own)
+  is started with `SHORT_CACHE_ENV`: 26 of 7,092 gaps between a sub-agent's
+  calls were over five minutes, and the hour costs 1.6 times as much to write.
+- **One `[compaction]` line when a conversation goes over, one when it is done.**
+  There were up to 253 lines a day about waits that were canceled. The rest is
+  at debug.
 
 Therefore: never "just raise the compaction threshold." The lever is shrinking
 fixed overhead, not carrying more context. Compaction at a fraction of the

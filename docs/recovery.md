@@ -89,7 +89,9 @@ MCP config is used, not in a prompt instruction.
 Long conversations eventually exceed the model's useful context. The harness
 measures the context of every call from the provider's own token counts and,
 when a threshold is crossed, defers a compaction until after the reply is
-delivered. On Claude Code the compaction is injected into the warm worker as
+delivered and the conversation has been quiet for 90 seconds. Every kind of
+turn is measured: messages, scheduled jobs, finished background work, nudges
+and recoveries (`src/channels/compaction.ts`). On Claude Code the compaction is injected into the warm worker as
 a `/compact` command once the session lock is free. On Codex the thread id is
 dropped and the next turn re-anchors from persona, recall and history.
 

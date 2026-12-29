@@ -67,10 +67,10 @@ edmund: cf_screenshot({ url: "...", full_page: true })   ← NO async:true, bloc
 
 **Rule:** if in doubt, pass `async: true`. Inline sync mode is only for rare cases where you need the result within the same turn (e.g., you're already mid-chain and need the data to continue a calculation). For user-facing "fetch/capture/extract X", it's always async.
 
-## `check_bg_job` / `list_bg_jobs`
+## `check_bg_job` / `list_agents`
 
 You usually don't need these — completed background jobs wake you up automatically with the result included. But:
-- `list_bg_jobs` — see what's currently running ("what are you working on?")
+- `list_agents` — see what's currently running ("what are you working on?")
 - `check_bg_job(job_id)` — inspect a specific job's status
 
 ## When to use which tool

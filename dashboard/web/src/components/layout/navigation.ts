@@ -2,7 +2,6 @@ import {
   Bell,
   BookOpen,
   Bot,
-  BriefcaseBusiness,
   Clock3,
   ContactRound,
   Cpu,
@@ -51,8 +50,7 @@ export const sections: Section[] = [
     title: "Operations",
     items: [
       { to: "/cron", label: "Cron schedules", icon: Clock3 },
-      { to: "/agents", label: "Agents", icon: Bot },
-      { to: "/bgjobs", label: "Background jobs", icon: BriefcaseBusiness },
+      { to: "/agents", label: "Background work", icon: Bot },
       { to: "/orchestrator", label: "Orchestrator", icon: Network },
       { to: "/credits", label: "Credits", icon: Receipt },
       { to: "/alerts", label: "Alerts", icon: Bell },

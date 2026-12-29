@@ -234,7 +234,10 @@ async function main() {
       sms: smsStore ? { store: smsStore, sender: smsSender } : null,
     }),
   );
-  api.route("/activity", activityRoutes({ state, crons, agents, contacts, chatDb, tail }));
+  api.route(
+    "/activity",
+    activityRoutes({ state, crons, agents, jobs: bgJobs, contacts, chatDb, tail }),
+  );
   api.route("/alerts", alertsRoutes({ alerts }));
   api.route("/skills", skillsRoutes({ config, repoRoot: REPO_ROOT }));
   api.route("/models", modelsRoutes());

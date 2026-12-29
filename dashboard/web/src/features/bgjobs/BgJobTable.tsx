@@ -1,20 +1,11 @@
-import { PageHeader } from "@/components/layout/PageHeader";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Card, CardBody, CardHeader } from "@/components/ui/Card";
 import { Table, Td, Th, Thead, Tr } from "@/components/ui/Table";
-import { useBgJob, useBgJobs } from "@/features/bgjobs/useBgJobs";
 import { humanMs, relativeTime } from "@/lib/time";
 import type { BgJobDto } from "@api/types";
-import { useEffect, useMemo, useState } from "react";
-
-const STATUS_FILTERS: Array<{ label: string; value: BgJobDto["status"] | "all" }> = [
-  { label: "All", value: "all" },
-  { label: "Pending", value: "pending" },
-  { label: "Running", value: "running" },
-  { label: "Done", value: "done" },
-  { label: "Failed", value: "failed" },
-];
+import { useEffect, useState } from "react";
+import { useBgJob } from "./useBgJobs";
 
 const statusTone: Record<BgJobDto["status"], "neutral" | "ok" | "warn" | "danger" | "accent"> = {
   pending: "neutral",
@@ -23,91 +14,65 @@ const statusTone: Record<BgJobDto["status"], "neutral" | "ok" | "warn" | "danger
   failed: "danger",
 };
 
-export function BgJobsPage() {
-  const [status, setStatus] = useState<(typeof STATUS_FILTERS)[number]["value"]>("all");
+export function BgJobTable({ jobs }: { jobs: BgJobDto[] }) {
   const [selected, setSelected] = useState<string | null>(null);
-  const { data, isLoading } = useBgJobs(status === "all" ? undefined : { status });
-  const jobs = useMemo(() => data?.jobs ?? [], [data]);
+  if (jobs.length === 0) return <p className="text-sm text-muted">No tool jobs.</p>;
   return (
-    <div>
-      <PageHeader
-        title="Background jobs"
-        description="Async tool calls (`async: true` MCP runs). Detached subprocess writes a result file then fires a wake-up cron."
-        actions={
-          <div className="flex gap-1">
-            {STATUS_FILTERS.map((f) => (
-              <Button
-                key={f.value}
-                size="sm"
-                variant={status === f.value ? "primary" : "secondary"}
-                onClick={() => setStatus(f.value)}
-              >
-                {f.label}
-              </Button>
-            ))}
-          </div>
-        }
-      />
-      {isLoading ? (
-        <p className="text-sm text-muted">Loading…</p>
-      ) : jobs.length === 0 ? (
-        <p className="text-sm text-muted">No background jobs.</p>
-      ) : (
-        <Card>
-          <CardBody className="p-0">
-            <Table>
-              <Thead>
-                <Tr>
-                  <Th>Status</Th>
-                  <Th>Tool</Th>
-                  <Th>Session</Th>
-                  <Th>Created</Th>
-                  <Th>Duration</Th>
-                  <Th>Wake</Th>
-                  <Th />
-                </Tr>
-              </Thead>
-              <tbody>
-                {jobs.map((j) => {
-                  const dur =
-                    j.finishedAt && j.startedAt
-                      ? humanMs(j.finishedAt - j.startedAt)
-                      : j.startedAt
-                        ? `${humanMs(Date.now() - j.startedAt)}…`
-                        : "—";
-                  return (
-                    <Tr key={j.id}>
-                      <Td>
-                        <Badge tone={statusTone[j.status]}>{j.status}</Badge>
-                      </Td>
-                      <Td className="font-mono text-xs">{j.toolName}</Td>
-                      <Td className="text-xs">{j.label}</Td>
-                      <Td className="text-xs text-muted">{relativeTime(j.createdAt)}</Td>
-                      <Td className="text-xs">{dur}</Td>
-                      <Td className="text-xs">
-                        {j.wakeFiredAt ? (
-                          <Badge tone="ok">fired</Badge>
-                        ) : j.status === "done" || j.status === "failed" ? (
-                          <Badge tone="warn">missing</Badge>
-                        ) : (
-                          "—"
-                        )}
-                      </Td>
-                      <Td>
-                        <Button size="sm" variant="ghost" onClick={() => setSelected(j.id)}>
-                          Details
-                        </Button>
-                      </Td>
-                    </Tr>
-                  );
-                })}
-              </tbody>
-            </Table>
-          </CardBody>
-        </Card>
-      )}
+    <>
+      <Card>
+        <CardBody className="p-0">
+          <Table>
+            <Thead>
+              <Tr>
+                <Th>Status</Th>
+                <Th>Tool</Th>
+                <Th>Session</Th>
+                <Th>Created</Th>
+                <Th>Duration</Th>
+                <Th>Wake</Th>
+                <Th />
+              </Tr>
+            </Thead>
+            <tbody>
+              {jobs.map((j) => {
+                const dur =
+                  j.finishedAt && j.startedAt
+                    ? humanMs(j.finishedAt - j.startedAt)
+                    : j.startedAt
+                      ? `${humanMs(Date.now() - j.startedAt)}…`
+                      : "—";
+                return (
+                  <Tr key={j.id}>
+                    <Td>
+                      <Badge tone={statusTone[j.status]}>{j.status}</Badge>
+                    </Td>
+                    <Td className="font-mono text-xs">{j.toolName}</Td>
+                    <Td className="text-xs">{j.label}</Td>
+                    <Td className="text-xs text-muted">{relativeTime(j.createdAt)}</Td>
+                    <Td className="text-xs">{dur}</Td>
+                    <Td className="text-xs">
+                      {j.wakeFiredAt ? (
+                        <Badge tone="ok">fired</Badge>
+                      ) : j.status === "done" || j.status === "failed" ? (
+                        <Badge tone="warn">missing</Badge>
+                      ) : (
+                        "—"
+                      )}
+                    </Td>
+                    <Td>
+                      <Button size="sm" variant="ghost" onClick={() => setSelected(j.id)}>
+                        Details
+                      </Button>
+                    </Td>
+                  </Tr>
+                );
+              })}
+            </tbody>
+          </Table>
+        </CardBody>
+      </Card>
       {selected ? <BgJobDetail id={selected} onClose={() => setSelected(null)} /> : null}
-    </div>
+    </>
   );
 }
 

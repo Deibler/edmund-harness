@@ -1,4 +1,5 @@
 import { type DispatchResult, dispatchHandoff } from "../agents/handoff.ts";
+import { MERGED_HEAD, TOOL_JOB_HEAD, mergeCompletionEvents } from "../agents/messages.ts";
 import {
   type OperatorAlert,
   isAuthFailure,
@@ -7,6 +8,7 @@ import {
   isUsageLimit,
 } from "../alerts/operator-alert.ts";
 import { watchPlanAllowance } from "../alerts/plan-allowance.ts";
+import { compactionWanted, startIfWanted, turnBegan } from "../channels/compaction.ts";
 import { deliverReply } from "../channels/deliver.ts";
 import { newsOfTasks } from "../channels/turn.ts";
 import { injectIntoRunningTurnAndConfirm } from "../claude/runner.ts";
@@ -126,8 +128,13 @@ export async function fireJob(
     smsHistory?: SmsHistory;
     /** This fire's turn had begun before a restart cut it off (scheduler/replay.ts). */
     cutOff?: boolean;
+    /** The conversation's other fires still behind this one that `accept`
+     *  wants: this turn handles them too (scheduler.ts). */
+    takeWaiting?: (accept: (job: CronJob) => boolean) => CronJob[];
     /** True once the daemon has begun to stop. */
     stopping?: () => boolean;
+    /** Messages waiting for a turn of a conversation: a compaction gives way to them. */
+    queuedCount?: (sessionKey: string) => number;
     /** The website, when it is on: shown the turn, and given its reply when
      *  that is where the person is. */
     website?: WebChannel | null;
@@ -171,6 +178,7 @@ export async function fireJob(
   // concurrency semaphore.
   if (isBrownNoseEvent(job.systemEvent)) {
     await locks.withLock(job.sessionKey, async () => {
+      turnBegan(job.sessionKey);
       await fireBrownNose(
         job,
         config,
@@ -180,6 +188,7 @@ export async function fireJob(
         ghostPrefs,
         () => locks.touch(job.sessionKey),
         recentThread,
+        { locks, queuedCount: opts.queuedCount },
       );
     });
     return;
@@ -276,7 +285,9 @@ export async function fireJob(
   const answers = answersThePerson(job.systemEvent);
   // The fallback changes only the event, so the lock is the job's own.
   await locks.withLock(job.sessionKey, async () => {
-    const job = turnJob;
+    const { job, fires } = withWaitingResults(turnJob, opts.cutOff ? undefined : opts.takeWaiting);
+    // A job in a session of its own leaves the conversation as quiet as it was.
+    if (job.context !== "fresh") turnBegan(job.sessionKey);
     // A fire is a turn of its conversation; its records are found under the job's id.
     beginTurn(job.sessionKey, job.id);
     const firedMs = Date.now();
@@ -293,7 +304,7 @@ export async function fireJob(
           session.chatGuid,
           () => locks.touch(job.sessionKey),
           recentThread,
-          { ...opts, repliesOnWebsite: onWebsite?.here, whereItIs: onWebsite?.note },
+          { ...opts, fires, locks, repliesOnWebsite: onWebsite?.here, whereItIs: onWebsite?.note },
         ),
       );
     } finally {
@@ -303,6 +314,38 @@ export async function fireJob(
         noteFreshFire(job, crons, session.chatGuid, firedMs, opts.chatDb, opts.smsHistory);
     }
   });
+}
+
+/**
+ * A finished result's turn, with the other results that came in while it
+ * waited for the conversation. Ones that land together are one wake-up before
+ * it fires (agents/messages.ts); behind a long turn each had already fired and
+ * ran as a turn of its own: 48 of them on 2026-12-27, behind one turn of 87
+ * minutes, every one reading the whole conversation again.
+ */
+export function withWaitingResults(
+  job: CronJob,
+  takeWaiting: ((accept: (job: CronJob) => boolean) => CronJob[]) | undefined,
+): { job: CronJob; fires: string[] } {
+  const isResult = (j: CronJob) =>
+    isResultWakeUp(j.systemEvent) &&
+    j.context !== "fresh" &&
+    !j.attachImages?.length &&
+    j.harnessWritten === job.harnessWritten;
+  const more = takeWaiting && isResult(job) ? takeWaiting(isResult) : [];
+  if (more.length === 0) return { job, fires: [fireIdOf(job)] };
+  log.info("cron", "took in results that were waiting", {
+    job: job.id,
+    session: job.sessionKey,
+    results: more.length,
+  });
+  return {
+    job: {
+      ...job,
+      systemEvent: more.reduce((e, j) => mergeCompletionEvents(e, j.systemEvent), job.systemEvent),
+    },
+    fires: [job, ...more].map(fireIdOf),
+  };
 }
 
 /** What a scheduled agent is told besides the job's own words. */
@@ -414,10 +457,14 @@ async function runAndDeliver(
     /** For a turn in one of the person's tasks: which, and whether they are there. */
     whereItIs?: string | null;
     run?: typeof runModel;
+    locks?: SessionLocks;
+    queuedCount?: (sessionKey: string) => number;
+    /** Every fire this turn handles, for the store's record of them. */
+    fires?: string[];
   } = {},
 ): Promise<void> {
   const { chatDb } = opts;
-  const fireId = fireIdOf(job);
+  const fires = opts.fires ?? [fireIdOf(job)];
   const now = Date.now();
   const latenessMs = now - job.nextFireMs;
   const latenessNote = latenessMs > 90_000 ? ` · ${Math.round(latenessMs / 60_000)}m late` : "";
@@ -474,7 +521,7 @@ async function runAndDeliver(
   const sandboxPath = ensureSandbox(job.sessionKey, null);
   // From here the model has the event. A restart that cuts the turn off
   // hands it over again with CUT_OFF_NOTE (scheduler/replay.ts).
-  crons.fireBegan(fireId);
+  for (const id of fires) crons.fireBegan(id);
   const result = await (opts.run ?? runModel)(
     {
       sessionKey: job.sessionKey,
@@ -554,11 +601,13 @@ async function runAndDeliver(
   }
   // The turn ran to its end. What is left is delivery and bookkeeping, and a
   // restart from here on must not run the turn a second time.
-  crons.fireRan(fireId);
+  for (const id of fires) crons.fireRan(id);
   // A fresh job's session is its own, and is not kept.
   if (!fresh) {
     state.setClaudeSessionId(job.sessionKey, result.claudeSessionId);
     reanchorCodexIfNeeded(result, compactConfigFor("codex", config), state, job.sessionKey);
+    const compaction = { config, state, locks: opts.locks, queuedCount: opts.queuedCount };
+    startIfWanted(job.sessionKey, compactionWanted(job.sessionKey, result, compaction), compaction);
   }
 
   // Tool-only handling: if the model handled the event entirely via mid-turn
@@ -680,8 +729,8 @@ export function classifyEvent(systemEvent: string): string {
   if (systemEvent.startsWith("[Retry")) return "retry";
   if (systemEvent.startsWith("A sub-agent you spawned")) return "agent-done";
   if (systemEvent.startsWith("An agent team has finished")) return "team-done";
-  if (systemEvent.startsWith("Several sub-agent results arrived together")) return "agent-done";
-  if (systemEvent.startsWith("Background tool job")) return "bg-job-done";
+  if (systemEvent.startsWith(MERGED_HEAD)) return "agent-done";
+  if (systemEvent.startsWith(TOOL_JOB_HEAD)) return "bg-job-done";
   if (systemEvent.startsWith("[System recovery check")) return "recovery";
   return "scheduled";
 }

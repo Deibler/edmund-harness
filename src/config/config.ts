@@ -175,6 +175,9 @@ export const ConfigSchema = z.object({
       agent_model: z.string().default("claude-sonnet-5"),
       /** Detached-agent effort. Omitted = inherit the main effort. */
       agent_effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
+      /** Sub-agents running at once, over all conversations; the rest wait
+       *  their turn (src/agents/capacity.ts). */
+      agent_max_running: z.number().int().positive().default(8),
       /**
        * Model for the two small helpers that have no setting of their own:
        * catch-up summaries and the research planner. Like every model
@@ -235,6 +238,7 @@ export const ConfigSchema = z.object({
       effort: "high",
       plugin_dirs: [],
       agent_model: "claude-sonnet-5",
+      agent_max_running: 8,
       background_model: "claude-haiku-4-5",
       pool: { enabled: false, max_workers: 6, idle_evict_ms: 600_000 },
       auto_compact: {

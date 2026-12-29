@@ -44,6 +44,9 @@ background_model = "claude-haiku-5-5"
 # any setting whose CLI is missing.
 # Omit to inherit `effort`.
 # agent_effort = "high"
+# Sub-agents running at once, over all conversations. More than this wait in
+# line and start as places free up.
+# agent_max_running = 8
 
 # Proactive outreach ("brown-nose mode"). A background ghost periodically
 # decides whether a thread deserves an unprompted message — a nudge on an open

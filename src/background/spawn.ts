@@ -6,6 +6,7 @@ import { isSubagentSession } from "../sessions/key.ts";
 import { isBackgroundable } from "./registry.ts";
 import type { BgJob, BgJobStore } from "./store.ts";
 import { randomJobId } from "./store.ts";
+import { wakeForToolJob } from "./wake-up.ts";
 
 /**
  * Spawn a detached background runner. The runner executes one tool call
@@ -76,7 +77,7 @@ export function spawnBgJob(params: {
     // the two handlers can't both fire a wake-up. If finish() ever
     // becomes async, that guard breaks and you need explicit dedup.
     params.store.finish(job.id, "failed", null, null, `spawn error: ${err.message}`);
-    fireFailureWakeUp(params, job.id, `spawn error: ${err.message}`);
+    tellOfFailure(params, job.id);
   });
   child.on("exit", (code, signal) => {
     // If the child exits without the runner having updated the row (crashed
@@ -86,7 +87,7 @@ export function spawnBgJob(params: {
       const current = params.store.get(job.id);
       if (current && current.status !== "done" && current.status !== "failed") {
         params.store.finish(job.id, "failed", null, null, `child died via signal=${signal}`);
-        fireFailureWakeUp(params, job.id, `child died via signal=${signal}`);
+        tellOfFailure(params, job.id);
       }
     }
   });
@@ -95,36 +96,10 @@ export function spawnBgJob(params: {
   return job;
 }
 
-function fireFailureWakeUp(
-  params: {
-    store: BgJobStore;
-    crons: CronStore;
-    sessionKey: string;
-    toolName: string;
-  },
-  jobId: string,
-  reason: string,
-): void {
+function tellOfFailure(params: { store: BgJobStore; crons: CronStore }, jobId: string): void {
   try {
-    const body = [
-      `Background tool job FAILED (status: failed).`,
-      ``,
-      `Job id: ${jobId}`,
-      `Tool: ${params.toolName}`,
-      `Error: ${reason}`,
-      ``,
-      `The user is waiting. Apologize briefly and suggest a retry.`,
-    ].join("\n");
-    params.crons.create({
-      sessionKey: params.sessionKey,
-      systemEvent: body,
-      schedule: { kind: "once", atMs: Date.now() + 2_000 },
-    });
-    params.crons.cancelPokes(params.sessionKey);
-    // Stamp wake_fired_at so the reaper's listFinishedMissingWake
-    // doesn't fire a duplicate on the next sweep.
-    params.store.markWakeFired(jobId);
+    wakeForToolJob(params.store, params.crons, jobId);
   } catch {
-    // best-effort; reaper will catch it
+    // The sweep finds a settled job with no wake-up.
   }
 }

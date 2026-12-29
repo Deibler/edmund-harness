@@ -61,7 +61,7 @@ const BY_CHANNEL: Partial<Record<Channel, string[]>> = {
     "claude-worker",
     "claude-pool",
     "codex",
-    "auto-compact",
+    "compaction",
     "mid-turn",
     "session",
     "session-lock",

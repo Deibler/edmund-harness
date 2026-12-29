@@ -582,14 +582,17 @@ describe("where it is wired", () => {
       `"/bun" "${POST_COMPACT_NOTES_SCRIPT}"`,
     ]);
     const before = hooks.PreCompact as { matcher: string; hooks: { command: string }[] }[];
-    // Only the CLI's own: the harness's /compact carries the same text itself.
-    expect(before.map((b) => b.matcher)).toEqual(["auto"]);
-    expect(before[0]!.hooks.map((h) => h.command)).toEqual([`"/bun" "${PRE_COMPACT_HOOK_SCRIPT}"`]);
+    // Both kinds write the record; only the CLI's own is told what to keep
+    // (tests/work-record.test.ts).
+    expect(before.map((b) => b.matcher)).toEqual(["auto", "manual"]);
+    for (const b of before) {
+      expect(b.hooks.map((h) => h.command)).toEqual([`"/bun" "${PRE_COMPACT_HOOK_SCRIPT}"`]);
+    }
   });
 
   test("the instructions ask for every verdict, and the hook prints exactly them", () => {
-    expect(COMPACT_INSTRUCTIONS).toContain("every verdict reached, each with its reason");
-    expect(COMPACT_INSTRUCTIONS).toContain("none of it is found again as new");
+    expect(COMPACT_INSTRUCTIONS).toContain("Every verdict with its reason");
+    expect(COMPACT_INSTRUCTIONS).toContain("None of it may be found again as new");
     const r = Bun.spawnSync([process.execPath, PRE_COMPACT_HOOK_SCRIPT]);
     expect(r.exitCode).toBe(0);
     expect(r.stdout.toString().trim()).toBe(COMPACT_INSTRUCTIONS);
