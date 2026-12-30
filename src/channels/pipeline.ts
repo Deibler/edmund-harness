@@ -160,7 +160,8 @@ export class SessionPipeline {
     // A caller's turn has already been ended once, by the call's own turn
     // taking (calls/manager.ts): holding it here as well added the voice
     // window to every reply on a call, 250 ms of nothing each time.
-    if (isCallUtterance(msg) && msg.attachments.length === 0) return 0;
+    // The same for one a microphone has already ended (the mirror).
+    if ((isCallUtterance(msg) || msg.endpointed) && msg.attachments.length === 0) return 0;
     const voice = isMirrorSession(key) || isGrokAnyInbound(msg);
     if (voice && msg.attachments.length === 0) return this.voiceDebounceMs;
     return messageWindow(msg, {

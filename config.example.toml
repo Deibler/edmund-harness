@@ -23,8 +23,7 @@ model = "claude-opus-4-8[1m]"
 # Example: model = "gpt-5.6"
 # Seconds before we abort an idle headless model run.
 timeout_seconds = 180
-# Thinking effort: low | medium | high | xhigh | max. Codex maps `max` to
-# its highest supported `xhigh` setting.
+# Thinking effort: low | medium | high | xhigh | max. Both CLIs take all five.
 effort = "high"
 # Claude Code plugins (directories holding .claude-plugin/plugin.json) loaded
 # into every Claude worker and sub-agent with a shell. Relative to this file.
@@ -329,14 +328,31 @@ enabled = true
 # connects outbound to Constellation's authenticated Pi bridge.
 # [mirror]
 # enabled = false
+# weather_place = ""       # "lat, lon" for the forecast; empty = no weather screen
+# weather_window = "left"  # side the sunlight comes in from
+# kitchen_account = ""     # whose dinner the mirror shows; empty = the only household
+# teams = []               # followed teams for the game screen, e.g. ["nba/abc"]
+# shopping_picture = false # a generated photo of the groceries, ~$0.13, 3 a day at most
 # host = ""                # LAN address of the mirror bridge, e.g. "192.0.2.10"
 # port = 8789
 # token = ""                # same household token as CONSTELLATION_TOKEN
 # tts_model = "google/gemini-3.1-flash-tts-preview"
 # tts_voice = "Zubenelgenubi"
 # followup_window = true
+# quick_model = "claude-haiku-5-5"  # a fast voice answers, and hands real work
+#                                    # to the model above. Empty = off.
+# quick_openrouter_model = "deepseek/deepseek-v4.1-flash-1214"  # answers first, through
+#                                    # opencode; quick_model is its backup. Needs [keys].openrouter
+# quick_kitchen_account = ""          # whose shopping list and dinners it may read
+# compact_at_tokens = 80000  # summarise the mirror's conversation above this size
 # default_ttl_seconds = 300
 # session_key = "mirror:pi-4"
+# vocabulary = []           # words the local recognizer should expect, e.g.
+#                           # ["Bramblewick", "sunroom"]. First names from
+#                           # [owner] and [[contacts]] are added by themselves.
+# unsure_wakes = false      # also take wakes the screen is not sure about:
+#                           # transcribed on this Mac only, and dropped unseen
+#                           # unless the recording opens with his name
 #
 # Local Kokoro-82M speech, tried before the hosted models above and falling
 # back to them on any failure. Provision with scripts/install-kokoro.sh first;
@@ -345,6 +361,9 @@ enabled = true
 # of the hosted path's ±2s jitter.
 # kokoro_enabled = false
 # kokoro_voice = "af_heart"   # see Kokoro's VOICES.md; af_bella, am_fenrir also good
+# voice = ""                  # blank = the call voice (<data dir>/calls/voice.json);
+#                             # or "bm_daniel" / "phonon:Micah" for the mirror alone.
+#                             # kokoro_voice stands in when Phonon cannot.
 # kokoro_python = ""          # blank = ~/.local/share/edmund-harness/kokoro-venv
 # kokoro_model = ""           # blank = ~/.local/share/edmund-harness/kokoro-models
 # kokoro_voices = ""          # blank = same directory as the model
@@ -429,7 +448,8 @@ allow_unknown_senders = false
 # origin = "https://chat.example.com"
 # port = 4750
 # tiers = ["operator", "contact"]   # never guests
-# link_minutes = 30                 # an unused link stops working
+# groups = false                    # a read-only page of tasks for a group chat, by a link anyone in it can open
+# link_minutes = 1440               # an unused link stops working; a day at most
 # idle_days = 14                    # a browser not used for this long is signed out
 # max_days = 90                     # and after this long whatever its use
 # max_upload_mb = 50

@@ -59,6 +59,9 @@ export type SpendRecord = {
   /** The CLI process was started with --resume, so a session the ledger has
    *  never seen already had spend before this total began. */
   resumedProcess?: boolean;
+  /** What the CLI's count already stood at when this conversation was copied
+   *  from another (agents/copy.ts). */
+  carriedUsd?: number;
   durMs?: number | null;
   contextTokens?: number | null;
   /** Tokens the run wrote to the prompt cache: a run that rewrote its
@@ -181,6 +184,7 @@ export class SpendLedger {
       const rise = r.sessionTotalUsd - prev.t;
       return rise >= 0 ? rise : null;
     }
+    if (r.carriedUsd !== undefined) return Math.max(0, r.sessionTotalUsd - r.carriedUsd);
     return r.resumedProcess ? null : r.sessionTotalUsd;
   }
 
@@ -398,6 +402,7 @@ export function resumedRunSpend(result: {
   totalCostUsd?: number;
   claudeSessionId?: string;
   resumedProcess?: boolean;
+  carriedUsd?: number;
   usage?: { cache_creation_input_tokens?: number };
   planTokens?: PlanTokens;
   planAllowance?: PlanAllowance;
@@ -406,6 +411,7 @@ export function resumedRunSpend(result: {
   | "sessionTotalUsd"
   | "modelSessionId"
   | "resumedProcess"
+  | "carriedUsd"
   | "cacheWriteTokens"
   | "planTokens"
   | "planAllowance"
@@ -420,12 +426,13 @@ export function resumedRunSpend(result: {
     ...(result.ok && result.planAllowance ? { planAllowance: result.planAllowance } : {}),
   };
   if (!result.ok || typeof result.totalCostUsd !== "number") {
-    return { sessionTotalUsd: null, cacheWriteTokens, ...plan };
+    return { sessionTotalUsd: null, carriedUsd: undefined, cacheWriteTokens, ...plan };
   }
   return {
     sessionTotalUsd: result.totalCostUsd,
     modelSessionId: result.claudeSessionId ?? null,
     resumedProcess: result.resumedProcess === true,
+    carriedUsd: result.carriedUsd,
     cacheWriteTokens,
     ...plan,
   };

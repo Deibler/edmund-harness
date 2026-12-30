@@ -125,7 +125,7 @@ export type CronJobDto = {
   systemEvent: string;
   schedule: unknown;
   scheduleSummary: string;
-  kind: "scheduled" | "poke" | "retry" | "agent-done" | "team-done";
+  kind: "scheduled" | "poke" | "retry" | "agent-news";
   nextFireMs: number;
   createdAt: number;
   lastFiredMs: number | null;

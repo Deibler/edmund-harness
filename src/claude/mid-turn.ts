@@ -4,7 +4,7 @@
  * A message for a session whose turn was in flight used to wait in the pending
  * queue until the turn ended, unless the model thought to call check_incoming.
  * Over the 30 days to 2026-10-25, 330 turns ran past 3 minutes (35 group turns
- * past 10), 75 of them had someone waiting, and handoff_current_work was never
+ * past 10), 75 of them had someone waiting, and the tool for handing work over was never
  * called. In a group the one waiting is often not the one who asked for the
  * work.
  *
@@ -94,7 +94,7 @@ export function midTurnNote(
       : []),
     "If it needs an answer, send it with send_message before your next tool call (reply_to the id below when the thread is busy), then carry on with your task.",
     "If it asks you to stop or change course, do that.",
-    "If what is left of your task is long, handoff_current_work finishes it in the background so you stay in the conversation.",
+    "If what is left of your task is long, give it to a helper with start_job so you stay in the conversation.",
     "It will not be shown to you again when this turn ends.",
   ];
   // Ours first, then their words: a compaction keeps those and drops ours.

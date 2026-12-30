@@ -8,7 +8,6 @@
  * background job woke a session that does not exist (262 times), and a
  * fan-out woke the parent once per agent (up to 19 in a row).
  */
-import { Database } from "bun:sqlite";
 import { afterAll, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import {
@@ -23,23 +22,24 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { agentsRoutes } from "../dashboard/server/routes/agents.ts";
-import { writeFollowOnMarker } from "../src/agents/follow-on.ts";
+import { JobStore } from "../src/agents/job-store.ts";
 import { withAgentHeartbeat } from "../src/agents/keep-alive.ts";
 import {
   COMPLETION_DEBOUNCE_MS,
   COMPLETION_MAX_WAIT_MS,
-  agentCompletionMessage,
-  isCompletionEvent,
+  TOOL_JOB_HEAD,
+  isResultEvent,
   mergeCompletionEvents,
   queueCompletionWakeUp,
 } from "../src/agents/messages.ts";
+import { endFinishedJobs, ringNews } from "../src/agents/news.ts";
 import { AGENT_LIMITS, reapStuckAgents } from "../src/agents/reaper.ts";
 import {
   type LaunchEnvFor,
   agentModelProblem,
   cancelAgent,
   killAgentProcess,
-  notifyParent,
+  ownEnv,
   spawnAgent,
 } from "../src/agents/spawn.ts";
 import { AgentStore } from "../src/agents/store.ts";
@@ -81,7 +81,7 @@ writeFileSync(
 );
 chmodSync(join(fakeBin, "claude"), 0o755);
 // No test here may start the real CLI, even through a path that falls back
-// to this process's own env (a follow-on launched without a launch env).
+// to this process's own env.
 const realPath = process.env.PATH;
 process.env.PATH = `${fakeBin}:${realPath}`;
 afterAll(() => {
@@ -125,11 +125,19 @@ function fixture() {
   const dataDir = tmp("agents-data-");
   const store = new AgentStore(dataDir);
   const crons = new CronStore(dataDir);
+  const jobs = new JobStore(store);
+  /** A helper, on a job of its own unless one is named. */
   const add = (opts: { teamId?: string; role?: string } = {}) => {
     const sb = join(dataDir, "sb", "agents", `a${Math.random().toString(36).slice(2)}`);
     mkdirSync(sb, { recursive: true });
     return store.create(
-      { parentSessionKey: PARENT, task: "find three sources", ...opts },
+      {
+        parentSessionKey: PARENT,
+        task: "find three sources",
+        name: opts.role ?? "Finder",
+        teamId: jobs.create({ sessionKey: PARENT, title: "Three sources" }).id,
+        ...opts,
+      },
       { sandboxPath: sb, resultPath: join(sb, "result.md"), logPath: join(sb, "agent.log") },
     );
   };
@@ -143,9 +151,13 @@ function fixture() {
       id,
     );
   };
-  const completions = () =>
-    crons.listActive(PARENT).filter((j) => isCompletionEvent(j.systemEvent));
-  return { dataDir, store, crons, add, age, completions };
+  /** What the parent is woken with, once the daemon has looked. */
+  const completions = () => {
+    endFinishedJobs(jobs);
+    ringNews(jobs, crons, Date.now() + 10 * MIN);
+    return crons.listActive(PARENT).filter((j) => isResultEvent(j.systemEvent));
+  };
+  return { dataDir, store, jobs, crons, add, age, completions };
 }
 
 describe("the reaper judges an agent by its output, not its age", () => {
@@ -169,15 +181,14 @@ describe("the reaper judges an agent by its output, not its age", () => {
     const a = f.add();
     f.store.claimRunning(a.id, 0); // pid 0 is falsy: the reaper signals nothing
     f.age(a.id, 30 * MIN, 20 * MIN);
-    expect(reapStuckAgents(f.store, f.crons, f.dataDir)).toEqual([a.id]);
-    expect(reapStuckAgents(f.store, f.crons, f.dataDir)).toEqual([]);
+    expect(reapStuckAgents(f.store, f.dataDir)).toEqual([a.id]);
+    expect(reapStuckAgents(f.store, f.dataDir)).toEqual([]);
     const row = f.store.get(a.id)!;
     expect(row.status).toBe("failed");
     expect(row.stopReason).toBe("stopped after 20 minutes without any output");
     const wake = f.completions();
     expect(wake).toHaveLength(1);
     expect(wake[0]!.systemEvent).toContain("stopped after 20 minutes without any output");
-    expect(wake[0]!.systemEvent).toContain(`read_agent_result(id: "${a.id}")`);
   });
 
   test("whoever settles first wins; the runner cannot revive a settled row", () => {
@@ -213,7 +224,7 @@ describe("the reaper judges an agent by its output, not its age", () => {
     // The sweep's read was taken before the runner stored its pid.
     const stale = { ...f.store.get(a.id)!, pid: null };
     f.store.listStuck = () => [stale];
-    expect(reapStuckAgents(f.store, f.crons, f.dataDir)).toEqual([a.id]);
+    expect(reapStuckAgents(f.store, f.dataDir)).toEqual([a.id]);
     expect(await waitFor(() => !alive(g.child))).toBe(true);
   });
 
@@ -224,170 +235,43 @@ describe("the reaper judges an agent by its output, not its age", () => {
     const judgedPending = f.store.get(a.id)!;
     f.store.claimRunning(a.id, 0);
     f.store.listStuck = () => [judgedPending];
-    expect(reapStuckAgents(f.store, f.crons, f.dataDir)).toEqual([]);
+    expect(reapStuckAgents(f.store, f.dataDir)).toEqual([]);
     expect(f.store.get(a.id)!.status).toBe("running");
     expect(f.completions()).toHaveLength(0);
   });
 });
 
-describe("a team reports once", () => {
-  test("two members that both see the team settled send one team-done", () => {
-    const f = fixture();
-    const team = "team_test_1";
-    const m1 = f.add({ teamId: team, role: "a" });
-    const m2 = f.add({ teamId: team, role: "b" });
-    f.store.finishIfActive(m1.id, "done", 0);
-    f.store.finishIfActive(m2.id, "failed", 1);
-    for (const m of [m1, m2]) {
-      notifyParent({
-        store: f.store,
-        crons: f.crons,
-        dataDir: f.dataDir,
-        agent: f.store.get(m.id)!,
-      });
-    }
-    const wake = f.completions();
-    expect(wake).toHaveLength(1);
-    expect(wake[0]!.systemEvent).toStartWith("An agent team has finished (1 done, 1 failed)");
+describe("what the daemon starts", () => {
+  test("a helper started outside its conversation's tool server is given that conversation's settings", () => {
+    // `ownEnv` is this process's own. In the daemon that is no conversation's:
+    // the helper that finished a chat's work during a FaceTime call was started
+    // so until 2026-12-30, on no model, tier or host access of anybody's.
+    const users = [...new Bun.Glob("{src,integrations,scripts,cli}/**/*.ts").scanSync(root)]
+      .filter((f) => !f.includes("node_modules"))
+      .filter((f) => /\bownEnv\b/.test(readFileSync(join(root, f), "utf8")));
+    expect(users.sort()).toEqual([
+      "integrations/grok-cli/tools.ts",
+      "src/agents/spawn.ts",
+      "src/mcp/tools/jobs.ts",
+    ]);
+    const calls = readFileSync(join(root, "src/calls/runtime.ts"), "utf8");
+    expect(calls).toMatch(/spawnAgent\([\s\S]{0,400}toolEnv\(deps\.config, session, sandbox\)/);
   });
 
-  test("the team decision holds the write lock against other processes", () => {
-    const f = fixture();
-    const team = "team_test_lock";
-    const m = f.add({ teamId: team });
-    f.store.finishIfActive(m.id, "done", 0);
-    // Another runner's connection, unwilling to wait.
-    const other = new Database(join(f.dataDir, "agents.db"));
-    other.exec("PRAGMA busy_timeout = 0");
-    let otherWrote: boolean | null = null;
-    notifyParent({
-      store: f.store,
-      crons: f.crons,
-      dataDir: f.dataDir,
-      agent: f.store.get(m.id)!,
-      duringTeamDecision: () => {
-        try {
-          other.query("INSERT OR IGNORE INTO team_done(team_id, fired_at) VALUES ('x', 1)").run();
-          otherWrote = true;
-        } catch {
-          otherWrote = false;
-        }
-      },
-    });
-    other.close();
-    expect(otherWrote).toBe(false);
-    expect(f.completions()).toHaveLength(1);
-  });
-
-  test("a synthesizer one member spawned holds the team open, then reports itself", async () => {
-    const f = fixture();
-    const team = "team_test_follow";
-    const m1 = f.add({ teamId: team, role: "scout" });
-    const m2 = f.add({ teamId: team, role: "scout" });
-    const shared = join(f.dataDir, "sb", "teams", team, "shared");
-    mkdirSync(shared, { recursive: true });
-    writeFollowOnMarker(shared, {
-      role: "synthesizer",
-      task: "merge what the scouts found",
-      parentSessionKey: PARENT,
-      parentSandbox: join(f.dataDir, "sb"),
-    });
-    // Both settle before either reports: each will see the team settled.
-    f.store.finishIfActive(m1.id, "done", 0);
-    f.store.finishIfActive(m2.id, "done", 0);
-    const launchEnv = fakeEnv({ FAKE_AGENT_MODE: "finish" });
-    for (const m of [m1, m2]) {
-      notifyParent({
-        store: f.store,
-        crons: f.crons,
-        dataDir: f.dataDir,
-        agent: f.store.get(m.id)!,
-        launchEnv,
-      });
-    }
-    const synth = f.store.listTeam(team).find((a) => a.role === "synthesizer")!;
-    expect(synth).toBeDefined();
-    // The second member saw the synthesizer in flight: nothing went out yet.
-    expect(f.completions()).toHaveLength(0);
-    // The synthesizer's own runner settles the team and reports it.
-    expect(await waitFor(() => f.completions().length > 0, 500)).toBe(true);
-    const wake = f.completions();
-    expect(wake).toHaveLength(1);
-    expect(wake[0]!.systemEvent).toContain(`synthesizer (${synth.id}): done`);
-  }, 20_000);
-
-  test("a follow-on the reaper spawns runs with the configured agent settings", async () => {
-    const f = fixture();
-    const team = "team_test_daemon";
-    const m = f.add({ teamId: team, role: "scout" });
-    const shared = join(f.dataDir, "sb", "teams", team, "shared");
-    mkdirSync(shared, { recursive: true });
-    writeFollowOnMarker(shared, {
-      role: "synthesizer",
-      task: "merge what the scouts found",
-      parentSessionKey: PARENT,
-      parentSandbox: join(f.dataDir, "sb"),
-    });
-    f.store.claimRunning(m.id, 0);
-    f.age(m.id, 30 * MIN, 20 * MIN);
-    const plugin = tmp("plugin-");
-    const seen: string[] = [];
-    reapStuckAgents(f.store, f.crons, f.dataDir, {
-      launchEnv: (parent, sandbox) => {
-        seen.push(`${parent} ${sandbox}`);
-        return fakeEnv({
-          FAKE_AGENT_MODE: "argv",
-          EDMUND_AGENT_MODEL: "claude-configured-7",
-          EDMUND_HOST_ACCESS: "full",
-          EDMUND_PLUGIN_DIRS: JSON.stringify([plugin]),
-        })(parent, sandbox);
-      },
-    });
-    expect(seen).toEqual([`${PARENT} ${join(f.dataDir, "sb")}`]);
-    const synth = f.store.listTeam(team).find((a) => a.role === "synthesizer")!;
-    expect(await waitFor(() => existsSync(synth.resultPath), 500)).toBe(true);
-    expect(await waitFor(() => readFileSync(synth.resultPath, "utf8").startsWith("["))).toBe(true);
-    const argv = JSON.parse(readFileSync(synth.resultPath, "utf8")) as string[];
-    expect(argv[argv.indexOf("--model") + 1]).toBe("claude-configured-7");
-    expect(argv[argv.indexOf("--plugin-dir") + 1]).toBe(plugin);
-    expect(argv[argv.indexOf("--disallowedTools") + 1]).toBe(disallowedBuiltinTools("full", false));
-  }, 20_000);
-
-  test("the daemon's reaper hands follow-ons the env an MCP child would get", () => {
+  test("runs with the settings an MCP child of that conversation would get", () => {
     const src = readFileSync(join(root, "src/boot/wire-recovery.ts"), "utf8");
     expect(src).toMatch(
       /const agentLaunchEnv = \(parentKey: string, parentSandbox: string\) =>\s*toolEnv\(config, parentKey, parentSandbox\);/,
     );
-    // The resumes at boot, and the sweep: whatever it starts or reports.
+    // The resumes at boot, and the sweep: whatever it starts.
     expect(src.match(/launchEnv: agentLaunchEnv,/g)?.length).toBe(2);
     const sweep = readFileSync(join(root, "src/background/sweep.ts"), "utf8");
-    expect(sweep).toContain("reapStuckAgents(agents, crons, dataDir, { launchEnv });");
-    expect(sweep).toContain("settleStoppedByHand({ store: agents, crons, dataDir, launchEnv });");
     expect(sweep).toContain("launchFromLine(agents, dataDir, a, launchEnv)");
-  });
-
-  test("a running teammate is not failed by a sibling's settle", () => {
-    const f = fixture();
-    const team = "team_test_2";
-    const quick = f.add({ teamId: team });
-    const slow = f.add({ teamId: team });
-    f.store.claimRunning(slow.id, 0);
-    f.age(slow.id, 20 * MIN, 10_000);
-    f.store.claimRunning(quick.id, 0);
-    f.store.finishIfActive(quick.id, "done", 0);
-    notifyParent({
-      store: f.store,
-      crons: f.crons,
-      dataDir: f.dataDir,
-      agent: f.store.get(quick.id)!,
-    });
-    expect(f.store.get(slow.id)!.status).toBe("running");
-    expect(f.completions()).toHaveLength(0);
   });
 });
 
 describe("completions that land together wake the parent once", () => {
-  const solo = (id: string) => agentCompletionMessage(id, "task", "done");
+  const solo = (id: string) => `${TOOL_JOB_HEAD} finished (status: done).\n\nJob id: ${id}`;
 
   test("a burst merges into the pending wake-up; it fires after the latest", () => {
     const f = fixture();
@@ -439,8 +323,8 @@ describe("completions that land together wake the parent once", () => {
     const three = mergeCompletionEvents(mergeCompletionEvents(solo("x1"), solo("x2")), solo("x3"));
     expect(three).toStartWith("Several background results arrived together (3).");
     expect(three.match(/\n--- \d+ ---\n/g)).toHaveLength(3);
-    expect(isCompletionEvent(three)).toBe(true);
-    expect(isCompletionEvent("Self-poke: x")).toBe(false);
+    expect(isResultEvent(three)).toBe(true);
+    expect(isResultEvent("Self-poke: x")).toBe(false);
   });
 });
 
@@ -575,10 +459,13 @@ describe("the sub-agent model", () => {
     process.env.EDMUND_AGENT_MODEL = "claude-sonnet-5.5";
     try {
       expect(() =>
-        spawnAgent(f.store, f.dataDir, f.dataDir, {
-          parentSessionKey: PARENT,
-          task: "anything at all",
-        }),
+        spawnAgent(
+          f.store,
+          f.dataDir,
+          f.dataDir,
+          { parentSessionKey: PARENT, task: "anything at all" },
+          ownEnv,
+        ),
       ).toThrow("agent_model");
       expect(f.store.list()).toHaveLength(0);
     } finally {
@@ -625,7 +512,7 @@ describe("stopping an agent stops its CLI too", () => {
     expect(sent).toEqual([]);
   });
 
-  test("the dashboard's cancel takes the same path as cancel_agent", async () => {
+  test("the dashboard's cancel takes the same path as stop_job", async () => {
     const f = fixture();
     const app = agentsRoutes({ agents: f.store, contacts: {} as never, chatDb: {} as never });
     const pending = f.add();
@@ -636,12 +523,12 @@ describe("stopping an agent stops its CLI too", () => {
       const res = await app.request(`/${a.id}/cancel`, { method: "POST" });
       expect(res.status).toBe(200);
       expect(f.store.get(a.id)!.status).toBe("canceled");
-      expect(f.store.get(a.id)!.stopReason).toBe("canceled from the dashboard");
+      expect(f.store.get(a.id)!.stopReason).toBe("stopped from the dashboard");
     }
     expect(await waitFor(() => !alive(g.child))).toBe(true);
     // A finished agent stays as it was.
     expect((await app.request(`/${running.id}/cancel`, { method: "POST" })).status).toBe(200);
-    expect(cancelAgent(f.store, running.id, "again")).toBe(false);
+    expect(cancelAgent(f.store, running.id, "again", "operator")).toBe(false);
   });
 });
 
@@ -659,7 +546,6 @@ describe("agent-runner, end to end with a fake CLI", () => {
         FAKE_SAY_AFTER_MS: "150",
         ...extra,
         AGENT_ID: a.id,
-        AGENT_TASK: a.task,
         AGENT_SANDBOX: a.sandboxPath,
         AGENT_RESULT: a.resultPath,
         AGENT_LOG: a.logPath,
@@ -693,23 +579,24 @@ describe("agent-runner, end to end with a fake CLI", () => {
     expect(r.store.get(r.a.id)!.status).toBe("done");
     expect(readFileSync(r.a.resultPath, "utf8")).toBe("final: a, b, c");
     expect(r.completions()).toHaveLength(1);
+    expect(r.completions()[0]!.systemEvent).toContain("final: a, b, c");
   }, 20_000);
 
   test("a reaped agent keeps what it found, and only the reaper reports it", async () => {
     const r = run("hang");
     await started(r);
     r.age(r.a.id, 30 * MIN, 20 * MIN);
-    expect(reapStuckAgents(r.store, r.crons, r.dataDir)).toEqual([r.a.id]);
+    expect(reapStuckAgents(r.store, r.dataDir)).toEqual([r.a.id]);
     // The group's SIGTERM reaches runner and CLI together; either may be
     // seen first, and both ways must leave the same result.
     await r.exited;
     const result = readFileSync(r.a.resultPath, "utf8");
     expect(result).toContain("found three sources so far: a, b, c");
     expect(result).toContain(REASON);
-    // The reaper's report only: a second one from the runner would have been
-    // merged into this same wake-up.
+    // Said once in the job, by whoever settled it.
+    expect(r.jobs.posts(r.a.teamId!, { kinds: ["ended"] })).toHaveLength(1);
     expect(r.completions()).toHaveLength(1);
-    expect(r.completions()[0]!.systemEvent).toStartWith("A sub-agent you spawned has finished");
+    expect(r.completions()[0]!.systemEvent).toContain(REASON);
   }, 20_000);
 
   test("SIGTERM seen first: the handler writes the partial result", async () => {
@@ -721,7 +608,7 @@ describe("agent-runner, end to end with a fake CLI", () => {
     const result = readFileSync(r.a.resultPath, "utf8");
     expect(result).toContain("found three sources so far: a, b, c");
     expect(result).toContain(`(The agent was ${REASON}.`);
-    expect(r.completions()).toHaveLength(0); // whoever settled it reports it
+    expect(r.jobs.posts(r.a.teamId!)).toHaveLength(1); // whoever settled it reports it
   }, 20_000);
 
   test("the CLI's exit seen first: the exit path writes the same note", async () => {
@@ -734,13 +621,13 @@ describe("agent-runner, end to end with a fake CLI", () => {
     const result = readFileSync(r.a.resultPath, "utf8");
     expect(result).toContain("found three sources so far: a, b, c");
     expect(result).toContain(`(The agent was ${REASON}.`);
-    expect(r.completions()).toHaveLength(0);
+    expect(r.jobs.posts(r.a.teamId!)).toHaveLength(1);
   }, 20_000);
 
   test("an unavailable model is named as such, not as a failed task", async () => {
     const r = run("model404");
     expect(await r.exited).toBe(1);
-    expect(readFileSync(r.a.resultPath, "utf8")).toContain(
+    expect(r.store.get(r.a.id)!.stopReason).toContain(
       "the configured agent model (claude-test-9) is unavailable",
     );
     expect(r.completions()[0]!.systemEvent).toContain("is unavailable");
@@ -752,12 +639,12 @@ describe("every path goes through the shared settle and kill", () => {
     "scripts/agent-runner.ts",
     "src/agents/reaper.ts",
     "src/agents/spawn.ts",
-    "src/mcp/tools/agents.ts",
+    "src/mcp/tools/jobs.ts",
     "cli/commands/agents.ts",
     "dashboard/server/routes/agents.ts",
     "dashboard/server/routes/activity.ts",
   ];
-  test("no completion is scheduled around queueCompletionWakeUp, no pid killed around killAgentProcess", () => {
+  test("no helper is reported except by the channel, no pid killed around killAgentProcess", () => {
     for (const f of files) {
       const src = readFileSync(join(root, f), "utf8");
       expect(`${f}: ${/crons\.create\(/.test(src)}`).toBe(`${f}: false`);

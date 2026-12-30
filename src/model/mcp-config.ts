@@ -134,6 +134,14 @@ function writePrivate(path: string, servers: Record<string, unknown>): void {
   chmodSync(path, 0o600);
 }
 
+/** The file a helper loads: the one its conversation's tier has. Until
+ *  2026-12-30 every helper was given the operator's. */
+export function helperMcpConfig(dataDir: string, tier: SessionTier): string {
+  const file =
+    tier === "operator" ? "mcp.json" : tier === "contact" ? "mcp-contact.json" : "mcp-guest.json";
+  return join(dataDir, "run", file);
+}
+
 /**
  * The loadout for a non-guest session: the session's tier, then whether
  * this turn looks like it needs a browser. Both the Claude

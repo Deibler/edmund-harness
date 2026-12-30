@@ -68,6 +68,9 @@ export type JobSchedule =
   | { kind: "cron"; expr: string; tz?: string };
 
 export type JobInput = {
+  /** Given by a caller that must not make the same job twice: one that is
+   *  there already is left as it is, and returned. */
+  id?: string;
   sessionKey: string;
   systemEvent: string;
   schedule: JobSchedule;

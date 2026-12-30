@@ -16,6 +16,7 @@ const MIDDLES: Partial<Record<Page, [name: string, padding: number]>> = {
   home: ["--board-width", 0],
   conversation: ["--reading-width", 3],
   task: ["--reading-width", 3],
+  job: ["--reading-width", 3],
   agent: ["--reading-width", 3],
   said: ["--reading-width", 3],
 };

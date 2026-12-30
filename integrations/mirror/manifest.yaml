@@ -24,13 +24,18 @@ access:
 tools:
   - export_name: mirrorTools
     description: >-
-      Render/update/remove/list glass content, set page and rotation, reset
+      Render/update/remove/list glass content, see and try out the screen, set page and rotation, reset
       baseline, overlay, push asset, speak, widget state get/set, and audit.
     provides:
       - render_mirror_content
       - update_mirror_content
+      - show_ready_screen
       - remove_mirror_content
       - list_mirror_content
+      - look_at_mirror
+      - mirror_asked
+      - move_mirror_content
+      - preview_mirror_content
       - set_mirror_page
       - reset_mirror_baseline
       - speak_on_mirror
@@ -38,6 +43,8 @@ tools:
       - mirror_widget_state_set
 
 instructions:
+  # The playbook for putting things on the glass.
+  skills: [mirror]
   # Channel guidance (component catalog, zone widths, lifespans) is injected by
   # mirrorEnvelopeBlock() per turn, since it embeds the LIVE glass inventory.
   # The venue-level persona layer lives in persona/VENUE_MIRROR.md.

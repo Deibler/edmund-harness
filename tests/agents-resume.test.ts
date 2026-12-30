@@ -21,7 +21,9 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isCompletionEvent } from "../src/agents/messages.ts";
+import { JobStore } from "../src/agents/job-store.ts";
+import { isResultEvent } from "../src/agents/messages.ts";
+import { endFinishedJobs, ringNews } from "../src/agents/news.ts";
 import { AGENT_LIMITS, reapStuckAgents } from "../src/agents/reaper.ts";
 import {
   INTERRUPTED_GRACE_MS,
@@ -98,12 +100,17 @@ function fixture() {
   const dataDir = tmp("agents-resume-");
   const store = new AgentStore(dataDir);
   const crons = new CronStore(dataDir);
+  const jobs = new JobStore(store);
   const db = (store as unknown as { db: import("bun:sqlite").Database }).db;
-  const add = (opts: { teamId?: string; role?: string } = {}) => {
+  const add = () => {
     const sb = join(dataDir, "sb", "agents", `a${Math.random().toString(36).slice(2)}`);
     mkdirSync(sb, { recursive: true });
     return store.create(
-      { parentSessionKey: PARENT, task: "find three sources", ...opts },
+      {
+        parentSessionKey: PARENT,
+        task: "find three sources",
+        teamId: jobs.create({ sessionKey: PARENT, title: "Three sources" }).id,
+      },
       { sandboxPath: sb, resultPath: join(sb, "result.md"), logPath: join(sb, "agent.log") },
     );
   };
@@ -113,8 +120,12 @@ function fixture() {
       db.query(`UPDATE agents SET ${column}=? WHERE id=?`).run(value, id);
     }
   };
-  const completions = () =>
-    crons.listActive(PARENT).filter((j) => isCompletionEvent(j.systemEvent));
+  /** What the parent is woken with, once the daemon has looked. */
+  const completions = () => {
+    endFinishedJobs(jobs);
+    ringNews(jobs, crons, Date.now() + 10 * MIN);
+    return crons.listActive(PARENT).filter((j) => isResultEvent(j.systemEvent));
+  };
   return { dataDir, store, crons, add, set, completions };
 }
 
@@ -134,7 +145,6 @@ function run(
       FAKE_AGENT_MODE: mode,
       ...extra,
       AGENT_ID: a.id,
-      AGENT_TASK: a.task,
       AGENT_SANDBOX: a.sandboxPath,
       AGENT_RESULT: a.resultPath,
       AGENT_LOG: a.logPath,
@@ -194,7 +204,7 @@ describe("a run that is cut off is not a run that failed", () => {
     const r = run(f, a, "wait-file", { FAKE_EXIT_FILE: exitFile });
     await r.started();
     // What `edmund stop` does before it signals: mark first.
-    f.store.markInterrupted(a.id);
+    f.store.markInterrupted(a.id, f.store.get(a.id)!.pid!);
     writeFileSync(exitFile, ""); // the CLI exits 1; the runner gets no signal
     expect(await r.exited).toBe(143);
     expect(f.store.get(a.id)!.status).toBe("running");
@@ -235,7 +245,6 @@ describe("the next daemon starts a cut-off run again", () => {
     const launched: Array<[string, string | null]> = [];
     const out = resumeInterruptedAgents({
       store: f.store,
-      crons: f.crons,
       dataDir: f.dataDir,
       alive: dead,
       launch: (agent, session) => launched.push([agent.id, session]),
@@ -259,7 +268,6 @@ describe("the next daemon starts a cut-off run again", () => {
     const pass = () =>
       resumeInterruptedAgents({
         store: f.store,
-        crons: f.crons,
         dataDir: f.dataDir,
         alive: dead,
         launch: (agent) => launched.push(agent.id),
@@ -278,7 +286,6 @@ describe("the next daemon starts a cut-off run again", () => {
     const launched: string[] = [];
     const out = resumeInterruptedAgents({
       store: f.store,
-      crons: f.crons,
       dataDir: f.dataDir,
       alive: (pid) => pid === 4242,
       launch: (agent) => launched.push(agent.id),
@@ -296,7 +303,6 @@ describe("the next daemon starts a cut-off run again", () => {
     const launched: string[] = [];
     resumeInterruptedAgents({
       store: f.store,
-      crons: f.crons,
       dataDir: f.dataDir,
       alive: dead,
       launch: (agent) => launched.push(agent.id),
@@ -318,7 +324,6 @@ describe("the next daemon starts a cut-off run again", () => {
     const launched: string[] = [];
     const out = resumeInterruptedAgents({
       store: f.store,
-      crons: f.crons,
       dataDir: f.dataDir,
       alive: dead,
       launch: (agent) => launched.push(agent.id),
@@ -350,7 +355,6 @@ describe("the next daemon starts a cut-off run again", () => {
     const launched: Array<string | null> = [];
     resumeInterruptedAgents({
       store: f.store,
-      crons: f.crons,
       dataDir: f.dataDir,
       alive: dead,
       launch: (_agent, session) => launched.push(session),
@@ -360,7 +364,7 @@ describe("the next daemon starts a cut-off run again", () => {
 
   test("a resumed run's limits count from its resume, not from its first start", () => {
     const f = fixture();
-    const a = f.add({ teamId: "team_t" });
+    const a = f.add();
     f.store.claimRunning(a.id, 4242);
     // Spawned two hours ago, silent since: both limits passed.
     f.set(a.id, { spawned_at: Date.now() - 120 * MIN, heartbeat_at: Date.now() - 100 * MIN });
@@ -368,10 +372,9 @@ describe("the next daemon starts a cut-off run again", () => {
     f.store.claimResume(a.id, { pid: 4242 });
     // Pending again, waiting for its runner: not "never started".
     expect(f.store.listStuck(AGENT_LIMITS)).toEqual([]);
-    expect(f.store.failStalePending("team_t", PENDING_STALE_MS)).toBe(0);
     f.store.claimRunning(a.id, 4343);
     expect(f.store.listStuck(AGENT_LIMITS)).toEqual([]);
-    expect(reapStuckAgents(f.store, f.crons, f.dataDir)).toEqual([]);
+    expect(reapStuckAgents(f.store, f.dataDir)).toEqual([]);
   });
 
   test("only from the state that was judged: a runner that came up meanwhile wins", () => {
@@ -399,7 +402,6 @@ describe("the runner, started again", () => {
     const record = join(tmp("record-"), "calls.jsonl");
     const out = resumeInterruptedAgents({
       store: f.store,
-      crons: f.crons,
       dataDir: f.dataDir,
       launchEnv: fakeEnv({ FAKE_AGENT_MODE: "record", FAKE_RECORD_FILE: record }),
     });
@@ -411,7 +413,8 @@ describe("the runner, started again", () => {
     const calls = readFileSync(record, "utf8")
       .trim()
       .split("\n")
-      .map((l) => JSON.parse(l) as { argv: string[]; told: string });
+      .map((l) => JSON.parse(l) as { argv: string[]; told: string })
+      .filter((c) => c.told);
     expect(calls).toHaveLength(1);
     expect(calls[0]!.argv.slice(0, 2)).toEqual(["--resume", SESSION]);
     expect(calls[0]!.told).toContain("you have now been started again");
@@ -440,13 +443,13 @@ describe("the runner, started again", () => {
     const calls = readFileSync(record, "utf8")
       .trim()
       .split("\n")
-      .map((l) => JSON.parse(l) as { argv: string[]; told: string });
+      .map((l) => JSON.parse(l) as { argv: string[]; told: string })
+      .filter((c) => c.told);
     expect(calls).toHaveLength(2);
     expect(calls[0]!.argv).toContain("--resume");
     expect(calls[1]!.argv).not.toContain("--resume");
     expect(calls[1]!.told).toStartWith("find three sources");
     expect(calls[1]!.told).toContain("cut off by a restart");
-    // The wake-up is queued just after the row is settled.
     expect(await waitFor(() => f.completions().length === 1)).toBe(true);
   }, 30_000);
 });
@@ -458,11 +461,14 @@ describe("a runner stopped by hand, with the daemon still up", () => {
     const awhile = f.add();
     f.store.claimRunning(justNow.id, 4242);
     f.store.claimRunning(awhile.id, 4243);
-    f.store.markInterrupted(justNow.id, Date.now() - 20_000);
-    f.store.markInterrupted(awhile.id, Date.now() - INTERRUPTED_GRACE_MS - 1_000);
+    f.store.markInterrupted(justNow.id, f.store.get(justNow.id)!.pid!, Date.now() - 20_000);
+    f.store.markInterrupted(
+      awhile.id,
+      f.store.get(awhile.id)!.pid!,
+      Date.now() - INTERRUPTED_GRACE_MS - 1_000,
+    );
     const settled = settleStoppedByHand({
       store: f.store,
-      crons: f.crons,
       dataDir: f.dataDir,
       alive: () => false,
     });

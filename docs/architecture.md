@@ -242,7 +242,7 @@ compaction threshold, a compaction is deferred until after delivery.
 | `src/spend/`, `src/credits/` | Spend ledger, per-person generation credits |
 | `src/sms/` | Twilio channel on the shared pipeline |
 | `src/guests/` | Campaign keys, vouching, caps |
-| `src/agents/`, `src/research/` | Sub-agents, teams, how many run at once, deep research |
+| `src/agents/` | Jobs, the helpers working on them, their channel, how many run at once |
 | `src/background/` | Everything running in the background, in one place: tool jobs, the sweep that settles and starts work, the one list of it |
 | `src/media/` | Transcription, video understanding, generation, resize and transcode |
 | `src/skills/` | Skill discovery, consent, curation, announcements |
@@ -267,7 +267,7 @@ nobody placed, and on a new import cycle between files.
 | The turn pipeline | `agents`, `channels`, `relay` |
 | The website | `webchat` |
 | What a turn recalls | `memory` |
-| What a turn reads and schedules | `cron`, `persona`, `research`, `skills` |
+| What a turn reads and schedules | `cron`, `persona`, `skills` |
 | The model runtime | `model` (with `claude`, `codex`), `alerts`, `gating` |
 | Transports and registries | `imessage`, `sms`, `grok`, `integrations`, `guests`, `security`, `announce`, `triggers`, `connections` |
 | State and local services | `sessions`, `spend`, `media`, `voice`, `web`, `refresh`, `concierge`, `shelf` |

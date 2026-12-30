@@ -9,8 +9,12 @@
  * when it counts as seen, and what happens to one nobody took.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { takePosts } from "../src/agents/feed.ts";
+import { JobStore } from "../src/agents/job-store.ts";
+import { AgentStore } from "../src/agents/store.ts";
 import { takeSeenMidTurn } from "../src/claude/mid-turn.ts";
 import { injectIntoRunningTurn, injectIntoRunningTurnAndConfirm } from "../src/claude/runner.ts";
 import { injectIntoCodexTurn, openCodexTurn, takeForCodexTurn } from "../src/codex/mid-turn.ts";
@@ -108,13 +112,22 @@ describe("the watch's answer after a tool step carries it", () => {
         tool_response: "alpha",
       }),
     });
-  function endpoint(opts: { after?: () => Promise<void>; note?: string; now?: () => number } = {}) {
+  type Opts = {
+    after?: () => Promise<void>;
+    note?: string;
+    now?: () => number;
+    helperPosts?: (session: string) => string | null;
+  };
+  function endpoint(opts: Opts = {}) {
     return hookAnswerer(
       { before: async () => ({ allow: true }), after: opts.after ?? (async () => {}) },
       async () => ({}),
       () => HOOK_KEY,
-      opts.note ? () => opts.note ?? null : undefined,
-      opts.now,
+      {
+        annotate: opts.note ? () => opts.note ?? null : undefined,
+        now: opts.now,
+        helperPosts: opts.helperPosts,
+      },
     );
   }
   const contextOf = async (response: Response) =>
@@ -137,6 +150,39 @@ describe("the watch's answer after a tool step carries it", () => {
     expect(
       await contextOf(await endpoint().answer(post(`?cli=codex&turn=${turn.turn}`))),
     ).toBeUndefined();
+  });
+
+  test("to a helper on Codex: what is new in its channel, once, and to it alone", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "codex-helper-"));
+    const agents = new AgentStore(dataDir);
+    const jobs = new JobStore(agents);
+    const job = jobs.create({ sessionKey: KEY, title: "Saturday's roof" });
+    const dir = join(dataDir, "a1");
+    const helper = agents.create(
+      { parentSessionKey: KEY, task: "t", name: "Prices", teamId: job.id },
+      { sandboxPath: dir, resultPath: join(dir, "result.md"), logPath: join(dir, "log") },
+    );
+    agents.claimRunning(helper.id, 0);
+    jobs.post({
+      jobId: job.id,
+      author: "edmund",
+      kind: "message",
+      body: { text: "metric, please" },
+    });
+    const hooks = endpoint({ helperPosts: (session) => takePosts(agents, session) });
+    const ask = async (query: string, session = `agent:${helper.id}`) =>
+      contextOf(await hooks.answer(post(query, session)));
+    // A helper on Claude hears it on its input, and would hear it twice.
+    expect(await ask("")).toBeUndefined();
+    expect(await ask("?cli=codex", KEY)).toBeUndefined();
+    expect(await ask("?cli=codex")).toContain("metric, please");
+    expect(await ask("?cli=codex")).toBeUndefined();
+    // One that has ended is told by carrying it on, not here.
+    jobs.post({ jobId: job.id, author: "edmund", kind: "message", body: { text: "and one more" } });
+    agents.finishIfActive(helper.id, "done", 0);
+    expect(await ask("?cli=codex")).toBeUndefined();
+    agents.close();
+    rmSync(dataDir, { recursive: true, force: true });
   });
 
   test("a failure inside the watch does not cost the turn its message", async () => {

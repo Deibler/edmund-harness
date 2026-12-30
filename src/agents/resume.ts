@@ -1,13 +1,12 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync, statSync } from "node:fs";
-import type { CronStore } from "../cron/store.ts";
 import { isWaiting } from "./capacity.ts";
 import {
   type LaunchEnvFor,
   PENDING_STALE_MS,
   killAgentProcess,
-  notifyParent,
   relaunchAgent,
+  settled,
 } from "./spawn.ts";
 import type { AgentStore } from "./store.ts";
 import type { Agent } from "./types.ts";
@@ -108,7 +107,6 @@ function hours(ms: number): string {
  */
 export function resumeInterruptedAgents(args: {
   store: AgentStore;
-  crons: Pick<CronStore, "coalesceOnce" | "cancelPokes">;
   dataDir: string;
   launchEnv?: LaunchEnvFor;
   now?: number;
@@ -117,7 +115,7 @@ export function resumeInterruptedAgents(args: {
   launch?: (agent: Agent, cliSessionId: string | null) => void;
   staggerMs?: number;
 }): ResumeOutcome {
-  const { store, crons, dataDir, launchEnv } = args;
+  const { store, dataDir, launchEnv } = args;
   const now = args.now ?? Date.now();
   const alive = args.alive ?? runnerAlive;
   const launch =
@@ -147,10 +145,8 @@ export function resumeInterruptedAgents(args: {
           : null;
     if (reason) {
       if (!store.finishIfActive(agent.id, "failed", null, reason, agent.status)) continue;
-      const settled = store.get(agent.id);
-      if (!settled) continue;
-      outcome.gaveUp.push({ agent: settled, reason });
-      notifyParent({ store, crons, dataDir, agent: settled, note: reason, launchEnv });
+      settled(store, dataDir, agent.id);
+      outcome.gaveUp.push({ agent: store.get(agent.id) ?? agent, reason });
       continue;
     }
 
@@ -172,27 +168,23 @@ export function resumeInterruptedAgents(args: {
  */
 export function settleStoppedByHand(args: {
   store: AgentStore;
-  crons: Pick<CronStore, "coalesceOnce" | "cancelPokes">;
   dataDir: string;
-  launchEnv?: LaunchEnvFor;
   now?: number;
   alive?: (pid: number | null) => boolean;
 }): string[] {
-  const { store, crons, dataDir, launchEnv } = args;
+  const { store, dataDir } = args;
   const now = args.now ?? Date.now();
   const alive = args.alive ?? runnerAlive;
-  const settled: string[] = [];
+  const stopped: string[] = [];
   for (const agent of store.listActive()) {
     if (agent.interruptedAt === null || agent.interruptedAt > now - INTERRUPTED_GRACE_MS) continue;
     if (alive(agent.pid)) continue;
     const reason = "stopped by a signal before it finished";
     if (!store.finishIfActive(agent.id, "failed", null, reason, agent.status)) continue;
-    const row = store.get(agent.id);
-    if (!row) continue;
-    settled.push(agent.id);
-    notifyParent({ store, crons, dataDir, agent: row, note: reason, launchEnv });
+    settled(store, dataDir, agent.id);
+    stopped.push(agent.id);
   }
-  return settled;
+  return stopped;
 }
 
 /** Processes in a process group, by pid. */
@@ -219,8 +211,9 @@ export async function pauseAgents(
   const alive = opts.alive ?? runnerAlive;
   const running = store.listActive().filter((a) => alive(a.pid));
   for (const agent of running) {
-    store.markInterrupted(agent.id);
-    if (agent.pid) killAgentProcess(agent.pid);
+    if (!agent.pid) continue;
+    store.markInterrupted(agent.id, agent.pid);
+    killAgentProcess(agent.pid);
   }
   const groups = running.map((a) => a.pid).filter((pid): pid is number => !!pid);
   const deadline = Date.now() + (opts.graceMs ?? 5_000);

@@ -53,7 +53,9 @@ export const MessageRow = memo(
           <MessageContent className="relative gap-1">
             {above ? <Worked stretch={above} /> : null}
             {m.replyTo ? <Quoted {...m.replyTo} /> : null}
-            {m.about?.kind === "agent" && m.from === "you" ? <AboutAgent {...m.about} /> : null}
+            {m.from === "you" && m.about && m.about.kind !== "topic" ? (
+              <About {...m.about} />
+            ) : null}
             <MessageFiles files={m.files} />
             <div ref={words} className="contents">
               <Words message={m} faded={pending?.state === "failed"} />
@@ -123,12 +125,12 @@ function Words({ message: m, faded }: { message: ChatMessage; faded: boolean }) 
   );
 }
 
-/** Written from the page of an agent. */
-function AboutAgent({ id, title }: { id: string; title: string }) {
+/** Written from the page of an agent or a job. */
+function About({ kind, id, title }: NonNullable<ChatMessage["about"]>) {
   return (
     <button
       type="button"
-      onClick={() => show("agent", id)}
+      onClick={() => show(kind, id)}
       className="text-xs text-muted-foreground hover:text-foreground"
     >
       About {title}

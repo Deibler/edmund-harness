@@ -62,7 +62,7 @@ describe("a person's own thread", () => {
     // Their own words are theirs, whatever is in them.
     site.world.text(guid, { from: ROBIN, text: "part 5XM-42Y-J6M", atMs: at(2) });
     expect(said(await own(robin))).toEqual([
-      "A link to sign in to this website.",
+      "Here you go: https://chat.example.com/",
       "Go to the site and enter (code).",
       "part 5XM-42Y-J6M",
     ]);

@@ -151,10 +151,15 @@ export function isMirrorSession(key: SessionKey | string): boolean {
 
 /** True for a spawned sub-agent session (agent-runner workers or anything
  *  marked EDMUND_AGENT). Sub-agents must not recurse:
- *  spawn/handoff/deep-research tools register only for top-level sessions,
+ *  tools that start helpers register only for top-level sessions,
  *  or one "delegate this" prompt can fan out agents without a depth bound. */
 export function isSubagentSession(key: SessionKey | string): boolean {
   return key.startsWith("agent:") || process.env.EDMUND_AGENT === "1";
+}
+
+/** The session key of an iMessage group, from its chat GUID. Mirrors sessionKeyFor. */
+export function groupKeyFor(chatGuid: string): SessionKey {
+  return `${PREFIX_GROUP}${chatGuid}`;
 }
 
 /** Build the DM session key for a (normalized) handle. Mirrors sessionKeyFor. */

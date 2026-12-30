@@ -153,7 +153,12 @@ export function describeStep(tool: string, input: string): string {
       return clip(s("note") ?? s("text") ?? "", 90);
     case "remember_about_subject":
       return clip(s("title") ?? "", 90);
-    case "spawn_agent":
+    case "start_job":
+      return clip(s("title") ?? "", 90);
+    case "post_to_job":
+      return clip(s("text") ?? "", 90);
+    case "stop_job":
+      return clip(s("why") ?? "", 90);
     case "Agent":
     case "Task":
       return clip(s("description") ?? s("task") ?? s("prompt") ?? "", 90);
@@ -380,13 +385,12 @@ function tellLine(p: ParsedLine, state: StoryState, nowMs: number): Story | null
     const m = text.match(/^fire (\S+)/);
     if (m) {
       const what = field(text, "event") ?? "";
-      if (m[1] === "agent-done") {
-        const status = what.match(/status: (\w+)/)?.[1] ?? "done";
+      if (m[1] === "agent-news") {
         return {
           kind: "subagent",
           who: who(),
-          event: `finished (${status})`,
-          details: `"${clip(what.replace(/^.*Task was:\s*/, ""), 90)}"`,
+          event: "news from helpers",
+          details: clip(what.replace(/^News from your helpers\.\s*/, ""), 90),
           tone: "",
         };
       }

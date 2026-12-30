@@ -13,6 +13,7 @@ import type { PlainStore } from "../../../src/webchat/plain/store.ts";
 import type { WebChatStore } from "../../../src/webchat/store.ts";
 import type { TaskStore } from "../../../src/webchat/tasks.ts";
 import type { Attachments } from "./attachments.ts";
+import type { Jobs } from "./jobs.ts";
 import type { Previews } from "./previews.ts";
 import type { Timeline } from "./timeline.ts";
 import type { Work } from "./work.ts";
@@ -22,6 +23,8 @@ export type ChatDeps = {
   config: Config;
   /** Why a conversation may not be open here, or null when it may. Asked of the config as it is now. */
   refuses: (sessionKey: string) => Refusal | null;
+  /** The same of the page a group has, which is no conversation (webchat/admission.ts). */
+  refusesGroup: (sessionKey: string) => Refusal | null;
   dataDir: string;
   /** The site's own address: the only origin a request may come from. */
   origin: string;
@@ -46,6 +49,7 @@ export type ChatParts = {
   timeline: Timeline;
   attachments: Attachments;
   work: Work;
+  jobs: Jobs;
   previews: Previews;
   plain: PlainStore;
   closed: ClosedStore;
@@ -54,3 +58,5 @@ export type ChatParts = {
 
 /** The signed-in browser behind a request. */
 export type ChatEnv = { Variables: { device: Device } };
+/** The group whose link a request came with. It is nobody in particular, and has no device. */
+export type GroupEnv = { Variables: { group: string } };

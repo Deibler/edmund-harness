@@ -243,6 +243,8 @@ export class CronStore {
   }
 
   create(input: JobInput): CronJob {
+    const made = input.id ? this.get(input.id) : null;
+    if (made) return made;
     const now = Date.now();
     const next = nextFire(input.schedule, now);
     if (!next) throw new Error("schedule would never fire");
@@ -250,7 +252,7 @@ export class CronStore {
     const attachImages =
       input.attachImages && input.attachImages.length > 0 ? input.attachImages : null;
     const job: CronJob = {
-      id: genId("job"),
+      id: input.id ?? genId("job"),
       sessionKey: input.sessionKey,
       systemEvent: input.systemEvent,
       schedule: input.schedule,
@@ -585,18 +587,12 @@ export class CronStore {
   }
 
   /**
-   * Bring a session's pending one-shot wake-ups that `matches` forward to now,
-   * each event passed through `rewrite`. Returns how many moved. For a
-   * conversation that cannot wait out a debounce meant for texting: on a live
-   * call, an agent completion sat 27 s (agents/messages.ts
+   * Bring a session's pending one-shot wake-ups that `matches` forward to now.
+   * Returns how many moved. For a conversation that cannot wait out a debounce
+   * meant for texting: on a live call, a result sat 27 s (agents/messages.ts
    * COMPLETION_DEBOUNCE_MS, then the turn in flight) while the caller waited.
-   * Only rows still in the future move, so each is rewritten once.
    */
-  expedite(
-    sessionKey: string,
-    matches: (event: string) => boolean,
-    rewrite: (event: string) => string = (event) => event,
-  ): number {
+  expedite(sessionKey: string, matches: (event: string) => boolean): number {
     return this.db
       .transaction((): number => {
         const now = Date.now();
@@ -610,10 +606,8 @@ export class CronStore {
           if (!job || job.schedule.kind !== "once" || !matches(job.systemEvent)) continue;
           const schedule: JobSchedule = { kind: "once", atMs: now };
           this.db
-            .query(
-              "UPDATE jobs SET system_event = ?, next_fire_ms = ?, schedule_json = ? WHERE id = ?",
-            )
-            .run(rewrite(job.systemEvent), now, JSON.stringify(schedule), job.id);
+            .query("UPDATE jobs SET next_fire_ms = ?, schedule_json = ? WHERE id = ?")
+            .run(now, JSON.stringify(schedule), job.id);
           moved += 1;
         }
         return moved;

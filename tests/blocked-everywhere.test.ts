@@ -700,10 +700,14 @@ describe("nothing goes round it", () => {
         "serves only the tokens the printer hands it, which leaves out who is blocked",
       "integrations/wrapped/src/research.ts": "a tool server for one background run, on loopback",
       "scripts/webchat-demo.ts": "a demo with made-up people",
+      "src/agents/job-card.ts":
+        "shows a link's picture to the browser that takes it, on loopback, for a second",
       "src/ideation/page-check.ts":
         "shows a page to the check that reads it before it is published",
       "src/memory/recall-socket.ts": "a unix socket between the harness's own processes",
       "src/watch/server.ts": "the workers' hooks call it, on loopback with a key",
+      "integrations/mirror/src/quick-tools.ts":
+        "a tool server for the mirror's quick model, on loopback with a key",
     };
     const serving = filesWith(/Bun\.serve\(/);
     expect(serving.filter((path) => path in NOT_PAGES)).toEqual(Object.keys(NOT_PAGES).sort());

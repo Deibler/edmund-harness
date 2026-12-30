@@ -20,7 +20,7 @@ type Helper = {
   work: Did[];
 };
 
-const event = (d: Did) => {
+export const event = (d: Did) => {
   const part =
     "say" in d
       ? { type: "text", text: d.say }

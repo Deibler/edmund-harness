@@ -14,6 +14,7 @@ import {
 } from "./auto-compact.ts";
 import { logCompaction } from "./kept.ts";
 import { type InjectResult, recordSeenMidTurn } from "./mid-turn.ts";
+import { noteWorker } from "./worker-file.ts";
 
 /**
  * A resident `claude -p --input-format stream-json --output-format stream-json`
@@ -131,6 +132,7 @@ export function activityDetailForTool(toolName?: string): string | undefined {
     [/mirror_content|render_mirror|update_mirror|push_mirror|asset/, "updating the screen"],
     [/generate_image|image/, "making an image"],
     [/generate_video|video/, "making a video"],
+    [/^close$/, "closing"],
     [/speak_on_mirror|speak/, "talking"],
     [/^(bash|shell)$/, "running a command"],
     [/^(read|glob|grep|find)$/, "reading files"],
@@ -379,7 +381,7 @@ export class Worker {
     });
     this.proc = spawn("claude", args.argv, {
       stdio: ["pipe", "pipe", "pipe"],
-      env: args.env,
+      env: noteWorker(args.argv, args.env, args.cwd),
       cwd: args.cwd,
       detached: true,
     });

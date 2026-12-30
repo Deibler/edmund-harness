@@ -37,7 +37,7 @@ Redraw both, and both pictures, when either changes.
 
 ## The link pictures
 
-They are the website itself: its cloth, its glass and its letters, laid out in
+These two are the website itself: its cloth, its glass and its letters, laid out in
 `dashboard/user-web/src/card/`. To draw them again, run `bunx vite` in
 `dashboard/user-web`, open `/portal/card.html` (and `/portal/card.html?open`, for
 the link Edmund sends) in a window of 640 by 336 at 1.875 dots to the pixel, and
@@ -45,3 +45,7 @@ take a picture. The cloth falls differently every time, so reload until the
 letters have a quiet stretch behind them. Save them as JPEG, well under 300 KB:
 some apps show no picture over that. The words beside them are in
 `dashboard/server/link-preview.ts`.
+
+A link to a job has a picture of its own, the same page with the job's title and
+its team (`card/JobCard.tsx`). `src/agents/job-card.ts` takes it as the job
+starts, from the build, so `card.html` is part of the site's build.

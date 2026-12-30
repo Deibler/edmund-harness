@@ -119,7 +119,7 @@ export function buildCodexExecArgs(input: CodexExecArgsInput): string[] {
   );
   if (input.ephemeral) args.push("--ephemeral");
   if (input.outputSchemaPath) args.push("--output-schema", input.outputSchemaPath);
-  // Codex's own sub-agents stay off: the harness has its own (spawn_agent),
+  // Codex's own sub-agents stay off: the harness has its own (start_job),
   // tracked and watched, and a model that is told to "spawn an agent" must
   // not find a second tool of that name. `features.multi_agent=false` below
   // does this only for models on the legacy tool selection. gpt-6.3-astra is
@@ -133,8 +133,10 @@ export function buildCodexExecArgs(input: CodexExecArgsInput): string[] {
     input.model,
     "-c",
     'approval_policy="never"',
+    // Passed as configured. `max` was sent as `xhigh` while the CLI stopped
+    // there (0.147); every model CLI 0.179 lists takes `max`.
     "-c",
-    `model_reasoning_effort=${tomlValue(codexEffort(input.effort))}`,
+    `model_reasoning_effort=${tomlValue(input.effort)}`,
     // Keep Edmund on Standard speed, independent of reasoning effort.
     // CLI 0.179 restores a thread's priority tier on resume even with
     // --ignore-user-config. Disable both speed options on every invocation.
@@ -215,12 +217,6 @@ export function buildCodexExecArgs(input: CodexExecArgsInput): string[] {
   // Codex append stdin as a second <stdin> block.
   args.push("-");
   return args;
-}
-
-function codexEffort(effort: ModelEffort): Exclude<ModelEffort, "max"> {
-  // Codex CLI 0.147 accepts through xhigh in model_reasoning_effort. Preserve
-  // the config's quality-first intent on `max` with the closest CLI value.
-  return effort === "max" ? "xhigh" : effort;
 }
 
 /**

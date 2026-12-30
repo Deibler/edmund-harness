@@ -10,7 +10,7 @@ const asked: string[] = [];
 let line: Line;
 const nothing = { addEventListener() {}, removeEventListener() {} };
 Object.assign(globalThis, nothing, {
-  document: { ...nothing, hidden: false },
+  document: { ...nothing, hidden: false, documentElement: { dataset: {} } },
   location: { hash: "" },
   history: { state: null, replaceState() {} },
   sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },

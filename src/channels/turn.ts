@@ -1365,7 +1365,10 @@ async function handleBatchInner(
 
     callVoice?.onTurnStarted(modelTurn.id);
     if (mirrorTurn) {
-      await deps.mirrorLifecycle?.onStarted(modelTurn.id);
+      await deps.mirrorLifecycle?.onStarted(
+        modelTurn.id,
+        batch.map((m) => m.msgGuid),
+      );
       await deps.mirrorLifecycle?.onActivity(modelTurn.id, "thinking");
     }
     armLivenessTyping();

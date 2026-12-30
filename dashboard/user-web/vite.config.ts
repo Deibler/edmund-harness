@@ -4,7 +4,7 @@ import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
 /**
- * Two pages that share their components and their look:
+ * Four pages that share their components and their look:
  *
  * index.html, the USER portal: the page a person opens from their standing
  * /u/<key>/<token> link, served by the dashboard's public listener.
@@ -15,6 +15,11 @@ import { defineConfig } from "vite";
  * chat.html, the website people talk to Edmund on, served by its own listener
  * at its own address (dashboard/server/chat/). To work on it, build with
  * `vite build --watch` beside `bun scripts/webchat-demo.ts`.
+ *
+ * group.html, on the same site: what he is doing for a group, for anyone in it
+ * who has the link. It is only looked at.
+ *
+ * card.html, which nobody opens: the pictures links are shown with.
  *
  * In dev, `vite` proxies the portal's prefixes to the local dashboard.
  */
@@ -40,7 +45,7 @@ export default defineConfig({
     emptyOutDir: true,
     sourcemap: false,
     rollupOptions: {
-      input: ["index.html", "chat.html"].map((page) => path.resolve(__dirname, page)),
+      input: ["index.html", "chat.html", "group.html", "card.html"].map((page) => path.resolve(__dirname, page)),
     },
   },
 });

@@ -8,7 +8,7 @@ import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { MERGED_HEAD, agentCompletionMessage } from "../src/agents/messages.ts";
+import { MERGED_HEAD, NEWS_HEAD } from "../src/agents/messages.ts";
 import { CronStore, fireIdOf } from "../src/cron/store.ts";
 import type { CronJob } from "../src/cron/types.ts";
 import { classifyEvent, withWaitingResults } from "../src/scheduler/fire.ts";
@@ -32,7 +32,7 @@ const due = (systemEvent: string, sessionKey = A, over: object = {}) =>
     schedule: { kind: "once", atMs: Date.now() - 10_000 + clock++ },
     ...over,
   });
-const result = (id: string) => agentCompletionMessage(id, "price the crane", "done");
+const result = (id: string) => `${NEWS_HEAD}.\n\n${id} priced the crane.`;
 const tick = () => Bun.sleep(15);
 
 /** A scheduler whose fires end when told to. */
@@ -65,7 +65,7 @@ describe("results waiting behind a running turn", () => {
     const at = ["agent_1", "agent_2", "agent_3"].map((id) => turns[1]!.event.indexOf(id));
     expect(at).toEqual([...at].sort((x, y) => x - y));
     expect(at).not.toContain(-1);
-    expect(classifyEvent(turns[1]!.event)).toBe("agent-done");
+    expect(classifyEvent(turns[1]!.event)).toBe("agent-news");
     expect(turns[1]!.fires).toEqual(jobs.map(fireIdOf));
     // On record until the turn that took them in ends: a restart loses none.
     expect(onRecord().sort()).toEqual(jobs.map(fireIdOf).sort());

@@ -16,5 +16,5 @@ export function useLeaving<T>(item: T, key: string): Shown<T>[] {
     const timer = setTimeout(() => setShown((s) => s.slice(-1)), LEAVE_MS);
     return () => clearTimeout(timer);
   }, [shown]);
-  return shown;
+  return shown.map((s) => (s.key === key ? { ...s, item } : s));
 }

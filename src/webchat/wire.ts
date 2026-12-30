@@ -12,7 +12,7 @@ export type Medium = "messages" | "website";
 export type Speaker = "you" | "edmund";
 
 /** The agent or the topic a message belongs to, by the name it had then. */
-export type About = { kind: "agent" | "topic"; id: string; title: string };
+export type About = { kind: "agent" | "job" | "topic"; id: string; title: string };
 
 export type ChatFileKind = "image" | "video" | "audio" | "file";
 
@@ -92,10 +92,12 @@ export type WorkStatus = "waiting" | "running" | "done" | "failed" | "stopped";
 /** Something done beside the conversation: by an agent, or one long step. */
 export type WorkItem = {
   id: string;
-  kind: "agent" | "job";
+  /** A step is one long thing he did himself, like drawing a picture. */
+  kind: "agent" | "step";
   title: string;
-  /** Agents sent off together have the same. */
-  team: string | null;
+  /** The job it is on with others, which has a page of its own. Without a name
+   *  it is from before jobs had one. `about` is what the person gets of it. Null for an agent that works alone. */
+  team: { id: string; title: string | null; about: string | null } | null;
   /** The topic it was for, where its own words say so. */
   topicId: string | null;
   /** The person's own task it was sent off from, if it was one. */
@@ -103,6 +105,8 @@ export type WorkItem = {
   /** What came of it, in a sentence. Null until it is known. */
   outcome: string | null;
   status: WorkStatus;
+  /** For one that waits for another: when it is to start, as "Forecast finishes". */
+  startsWhen: string | null;
   startedMs: number;
   endedMs: number | null;
 };
@@ -140,3 +144,18 @@ export type ServerEvent =
   | { type: "link"; up: boolean }
   /** This device was signed out from somewhere else. */
   | { type: "signed-out" };
+
+/**
+ * What the picture of a link to a job is drawn from. Whoever has the link can
+ * see it, so it holds the title made for that and how the team stands: a
+ * helper is the first letter of its name, and a copy of Edmund his star.
+ */
+export type JobPicture = {
+  title: string;
+  team: Array<{
+    id: string;
+    letter: string | null;
+    startsWhen: string | null;
+    startsAfter: string | null;
+  }>;
+};

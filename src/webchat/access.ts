@@ -11,15 +11,21 @@ import { webChatDbPath } from "./store.ts";
  * permanent secret in an address, fine for settings and not for a whole
  * conversation):
  *
- *   an invitation   made by the assistant inside the person's own chat, so it
+ *   an invitation   made as a text goes to the person's own chat, so it
  *                   reaches only whoever holds that phone number or address.
- *                   Works once, for a few minutes. It is a long secret in a
+ *                   Works once, for a day unless config says less. It is a long secret in a
  *                   link's fragment, which browsers never send to a server, or
  *                   the same invitation as a short code to type on a computer
  *                   that has no Messages.
  *   a device        what an invitation is exchanged for: a random secret in a
  *                   cookie no script can read, tied to one conversation, which
  *                   ends after days unused or when anyone signs it out.
+ *
+ * And one for a group, which opens no conversation: a key to the page of what
+ * he is doing for it. Everybody in the group has the same text, so it opens
+ * any number of times and for a week. It is in a link's fragment too, and the
+ * page sends it with each thing it asks. No route takes it but the few that
+ * page reads from (dashboard/server/chat/group-routes.ts).
  *
  * Only keyed hashes are stored: a copy of the database opens nothing.
  */
@@ -73,6 +79,13 @@ function spelled(code: string): string {
   return code.match(/.{3}/g)!.join("-");
 }
 
+/** How long an unused invitation works, as it is said to people. */
+export function invitationLasts(minutes: number): string {
+  if (minutes === 1_440) return "a day";
+  if (minutes === 60) return "an hour";
+  return minutes % 60 === 0 ? `${minutes / 60} hours` : `${minutes} minutes`;
+}
+
 export type AccessLimits = {
   linkMinutes: number;
   /** A device not used for this long is signed out. */
@@ -108,6 +121,11 @@ const SCHEMA = `
     seen_ms INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS devices_session_idx ON devices(session_key);
+  CREATE TABLE IF NOT EXISTS group_keys (
+    key_hash TEXT PRIMARY KEY,
+    session_key TEXT NOT NULL,
+    expires_ms INTEGER NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS welcomed (
     session_key TEXT PRIMARY KEY,
     at_ms INTEGER NOT NULL
@@ -122,7 +140,7 @@ const SCHEMA = `
 
 /**
  * Close the website to everybody at once: every browser signed out and every
- * invitation void, whoever's they are. Returns how many browsers, or null when
+ * invitation and group's key void, whoever's they are. Returns how many browsers, or null when
  * this machine has no website to close. The notices still owed stay owed.
  */
 export function signEverybodyOut(dataDir: string): number | null {
@@ -132,6 +150,7 @@ export function signEverybodyOut(dataDir: string): number | null {
     db.exec(SCHEMA);
     return db.transaction(() => {
       db.query("DELETE FROM invitations").run();
+      db.query("DELETE FROM group_keys").run();
       return Number(db.query("DELETE FROM devices").run().changes);
     })();
   } finally {
@@ -145,8 +164,12 @@ export type OwedNotice = { id: string; sessionKey: string; label: string; atMs: 
 const DAY_MS = 86_400_000;
 /** `seen_ms` is written at most this often: it is read by days. */
 const SEEN_EVERY_MS = 60_000;
-/** Invitations a conversation may have open at once; a new one ends the oldest. */
-const OPEN_INVITATIONS = 3;
+/** Invitations a conversation may have open at once; a new one ends the oldest. Every
+ *  text with a link to the site has one, so it is more than a busy day of them. */
+const OPEN_INVITATIONS = 12;
+/** How long the link to a group's page opens it. Who has left the group still has the
+ *  text, and Messages does not reliably say that they left, so it ends by itself. */
+export const GROUP_LINK_DAYS = 7;
 
 export class AccessStore {
   private readonly db: Database;
@@ -161,7 +184,7 @@ export class AccessStore {
     this.db.exec(SCHEMA);
   }
 
-  private hash(kind: "ticket" | "code" | "device", value: string): string {
+  private hash(kind: "ticket" | "code" | "device" | "group", value: string): string {
     return createHmac("sha256", this.secret).update(`webchat:${kind}:${value}`).digest("hex");
   }
 
@@ -277,12 +300,39 @@ export class AccessStore {
     return rows.filter((r) => !this.expired(r, now)).map(toDevice);
   }
 
-  /** Sign out one device of a conversation, or every one of them. */
+  // --- a group's page ---
+
+  /** A key to the page of what he is doing for a group, for a text on its way there. */
+  groupKey(sessionKey: string): string {
+    const now = this.now();
+    const key = randomBytes(32).toString("base64url");
+    this.db.query("DELETE FROM group_keys WHERE expires_ms <= ?").run(now);
+    this.db
+      .query("INSERT INTO group_keys (key_hash, session_key, expires_ms) VALUES (?, ?, ?)")
+      .run(this.hash("group", key), sessionKey, now + GROUP_LINK_DAYS * DAY_MS);
+    return key;
+  }
+
+  /** The group whose page a key opens, or null. */
+  groupOf(key: string): string | null {
+    return this.stillOpen(
+      this.db
+        .query("SELECT session_key, expires_ms FROM group_keys WHERE key_hash = ?")
+        .get(this.hash("group", key)),
+    );
+  }
+
+  // --- signing out ---
+
+  /** Sign out one device of a conversation, or every one of them, and then void its links too. */
   signOut(sessionKey: string, id?: string): number {
     const { changes } = id
       ? this.db.query("DELETE FROM devices WHERE session_key = ? AND id = ?").run(sessionKey, id)
       : this.db.query("DELETE FROM devices WHERE session_key = ?").run(sessionKey);
-    if (!id) this.db.query("DELETE FROM invitations WHERE session_key = ?").run(sessionKey);
+    if (!id) {
+      this.db.query("DELETE FROM invitations WHERE session_key = ?").run(sessionKey);
+      this.db.query("DELETE FROM group_keys WHERE session_key = ?").run(sessionKey);
+    }
     return Number(changes);
   }
 

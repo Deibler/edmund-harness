@@ -5,7 +5,8 @@ import { keyOf, wordFor } from "../files/kind";
 import type { Reminder } from "../reminders/upcoming";
 import type { Place } from "../state/address";
 import { type Closing, nameOf } from "../state/names";
-import { isRunning, placeOf, statusAndWhen } from "../tasks/words";
+import { type Work, asOne, eachWork } from "../tasks/group";
+import { isRunning, placeOfWork, statusAndWhen } from "../tasks/words";
 import { countdown } from "../topics/headline";
 import { toPickUp } from "../topics/words";
 
@@ -56,14 +57,17 @@ const ofTopic = (topic: Topic, label: string): Glance => ({
   topic,
 });
 
-const ofWork = (work: WorkItem, now: number): Glance => ({
-  id: work.id,
-  label: "Just finished",
-  value: work.title,
-  line: work.outcome ?? statusAndWhen(work, now),
-  opens: place(...placeOf(work)),
-  closes: { things: [nameOf.agent(work.id)] },
-});
+function ofWork(work: Work, now: number): Glance {
+  const one = asOne(work);
+  return {
+    id: work.id,
+    label: "Just finished",
+    value: one.title,
+    line: one.outcome ?? statusAndWhen(one, now),
+    opens: place(...placeOfWork(work)),
+    closes: { things: work.items.map((w) => nameOf.agent(w.id)) },
+  };
+}
 
 /** He has written in a task, and they have not been there since. */
 const ofAnswer = ({ id, title, last }: Task): Glance => ({
@@ -142,8 +146,10 @@ export function glances(known: Known, now = Date.now(), most = MOST_GLANCES): Gl
   const answers = tasks.filter(
     (t) => t.unread && !t.closed && !isClosed(nameOf.answer(t.id, t.last.atMs)),
   );
-  const finished = work.filter(
-    (w) => !isRunning(w) && now - (w.endedMs ?? 0) < DAY_MS && !isClosed(nameOf.agent(w.id)),
+  const finished = eachWork(work).filter(
+    ({ items }) =>
+      items.every((w) => !isRunning(w)) &&
+      items.some((w) => now - (w.endedMs ?? 0) < DAY_MS && !isClosed(nameOf.agent(w.id))),
   );
   const next = reminders.filter((r) => !r.paused && !isClosed(nameOf.reminder(r.id, r.atMs)));
   const days = [...others].sort(nearest).flatMap((t) => ofDay(t, now));

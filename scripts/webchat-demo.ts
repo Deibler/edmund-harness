@@ -5,7 +5,7 @@
  *   bun scripts/webchat-demo.ts [--port 4890] [--dist dashboard/user-web/dist]
  *
  * It prints a link that signs in. What is written there gets a made-up reply,
- * with steps; "agent" in it sends off an agent, "fail" ends badly, "away"
+ * with steps; "agent" in it sends off an agent, "team" three on one job, "fail" ends badly, "away"
  * takes Edmund away for eight seconds, "text me" answers in Messages, "long"
  * gets an answer longer than the window, and "LOCKDOWN" is refused.
  */
@@ -13,6 +13,8 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { chatApp } from "../dashboard/server/chat/app.ts";
 import { shelvesOf } from "../dashboard/server/chat/notes.ts";
+import { jobLinkPath } from "../src/agents/job-links.ts";
+import { JobStore } from "../src/agents/job-store.ts";
 import { taskKey } from "../src/sessions/key.ts";
 import type { SubmitRequest } from "../src/webchat/door.ts";
 import { PastTurns } from "../src/webchat/past-turns.ts";
@@ -23,6 +25,7 @@ import { FakeDaemon } from "../tests/helpers/chat-site.ts";
 import { ChatWorld, PEOPLE, dmOf, keyOf } from "../tests/helpers/chat-world.ts";
 import { helperFiles } from "./webchat-demo/helper.ts";
 import { fill } from "./webchat-demo/history.ts";
+import { groupAtWork, teamNow } from "./webchat-demo/jobs.ts";
 import { NOTEBOOK } from "./webchat-demo/notebook.ts";
 
 const { values } = parseArgs({
@@ -120,6 +123,7 @@ async function answer({ sessionKey: person, task, text, about }: SubmitRequest):
     turn.steps.at(-1)!.endedMs = Date.now();
   }
   if (asked.includes("agent")) void helper(task ?? undefined);
+  if (asked.includes("team")) void teamNow(world, task ?? undefined);
   if (asked.includes("fail")) return over(true);
   if (inMessages) {
     world.text(chatGuid, { from: null, text: "Here you go, in Messages.", atMs: Date.now() });
@@ -184,16 +188,25 @@ const server = Bun.serve({
       else world.deps.access.setWelcomed(keyOf(handle));
       return new Response(signedIn());
     }
-    // A sign-in link for a script to open, for them or for someone else.
+    // A sign-in link for a script to open, for them or for someone else, or its code.
     if (pathname === "/demo-link") {
       const who = req.url.endsWith("?friend") ? PEOPLE.friend : PEOPLE.operator;
-      return new Response(world.deps.access.invite(keyOf(who.handle)).ticket);
+      const { ticket, code } = world.deps.access.invite(keyOf(who.handle));
+      return new Response(req.url.endsWith("?code") ? code : ticket);
     }
     return app.fetch(req);
   },
 });
+const group = world.group();
+const groupJob = groupAtWork(world, group, Date.now());
+const linked = new JobStore(world.deps.agents)
+  .list({ within: keyOf(PEOPLE.operator.handle) })
+  .find((j) => j.endedAt === null);
 const { ticket, code } = world.deps.access.invite(keyOf(PEOPLE.operator.handle));
 console.log(`${origin}/open#${ticket}\ncode ${code}`);
+if (linked) console.log(`a job ${origin}${jobLinkPath(linked.id)}`);
+const key = world.deps.access.groupKey(group);
+console.log(`a group ${origin}/group#${key}\nits job ${origin}${jobLinkPath(groupJob)}#${key}`);
 process.on("SIGINT", () => {
   server.stop(true);
   world.close();

@@ -2,8 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isCompletionEvent } from "../src/agents/messages.ts";
-import { notifyParent } from "../src/agents/spawn.ts";
+import { JobStore } from "../src/agents/job-store.ts";
+import { isResultEvent } from "../src/agents/messages.ts";
+import { endFinishedJobs, ringNews } from "../src/agents/news.ts";
+import { settled } from "../src/agents/spawn.ts";
 import { AgentStore } from "../src/agents/store.ts";
 import { CronStore } from "../src/cron/store.ts";
 import {
@@ -26,11 +28,17 @@ function fixture() {
   const store = new IdeationStore(dataDir);
   const agents = new AgentStore(dataDir);
   const crons = new CronStore(dataDir);
-  const addAgent = () => {
+  const jobs = new JobStore(agents);
+  const addAgent = (quiet = true) => {
     const sb = join(dataDir, "sb", `a${Math.random().toString(36).slice(2)}`);
     mkdirSync(sb, { recursive: true });
     return agents.create(
-      { parentSessionKey: PARENT, task: "build a page", role: "ideation" },
+      {
+        parentSessionKey: PARENT,
+        task: "build a page",
+        role: "ideation",
+        teamId: jobs.create({ sessionKey: PARENT, title: "A page", quiet }).id,
+      },
       { sandboxPath: sb, resultPath: join(sb, "result.md"), logPath: join(sb, "agent.log") },
     );
   };
@@ -76,7 +84,13 @@ function fixture() {
     store,
     nowMs,
   });
-  return { dataDir, store, agents, crons, addAgent, addIdeation, created, deps };
+  /** Wake-ups of the ordinary kind, once the daemon has looked. */
+  const news = () => {
+    endFinishedJobs(jobs);
+    ringNews(jobs, crons, Date.now() + 600_000);
+    return crons.listActive(PARENT).filter((j) => isResultEvent(j.systemEvent));
+  };
+  return { dataDir, store, agents, crons, addAgent, addIdeation, created, deps, news };
 }
 
 describe("settleIdeation", () => {
@@ -109,7 +123,7 @@ describe("settleIdeation", () => {
     expect(ev).toContain(`https://pages.example.com/i/${i.id}/`);
     expect(ev).toContain("KEEP_QUIET");
     expect(ev).toContain("Oct 24, Oct 27, Nov 1");
-    expect(isCompletionEvent(ev)).toBe(false);
+    expect(isResultEvent(ev)).toBe(false);
     // Announced is what makes it held for their next message.
     expect(f.store.get(i.id)?.announcedMs).toBe(NIGHT);
   });
@@ -144,20 +158,14 @@ describe("settleIdeation", () => {
   });
 });
 
-describe("notifyParent routes ideation builds away from the completion wake-up", () => {
-  test("a failed build queues no completion wake-up", () => {
+describe("a build is settled its own way, and nobody is woken with its result", () => {
+  test("a failed build wakes nobody", () => {
     const f = fixture();
     const a = f.addAgent();
     const i = f.addIdeation(a.id, false);
     f.agents.finishIfActive(a.id, "failed", 1);
-    notifyParent({
-      store: f.agents,
-      crons: f.crons,
-      dataDir: f.dataDir,
-      agent: f.agents.get(a.id)!,
-      log: () => {},
-    });
-    expect(f.crons.listActive(PARENT).filter((j) => isCompletionEvent(j.systemEvent))).toEqual([]);
+    settled(f.agents, f.dataDir, a.id);
+    expect(f.news()).toEqual([]);
     expect(f.store.get(i.id)?.status).toBe("failed");
   });
 
@@ -166,32 +174,18 @@ describe("notifyParent routes ideation builds away from the completion wake-up",
     const a = f.addAgent();
     f.addIdeation(a.id, true);
     f.agents.finishIfActive(a.id, "done", 0);
-    notifyParent({
-      store: f.agents,
-      crons: f.crons,
-      dataDir: f.dataDir,
-      agent: f.agents.get(a.id)!,
-      log: () => {},
-    });
+    settled(f.agents, f.dataDir, a.id);
+    expect(f.news()).toEqual([]);
     const jobs = f.crons.listActive(PARENT);
-    expect(jobs.filter((j) => isCompletionEvent(j.systemEvent))).toEqual([]);
     expect(jobs.filter((j) => j.systemEvent.startsWith(IDEATION_READY_HEAD))).toHaveLength(1);
   });
 
-  test("an ordinary agent still gets its completion wake-up", () => {
+  test("an ordinary helper still does", () => {
     const f = fixture();
-    const a = f.addAgent();
+    const a = f.addAgent(false);
     f.agents.finishIfActive(a.id, "done", 0);
-    notifyParent({
-      store: f.agents,
-      crons: f.crons,
-      dataDir: f.dataDir,
-      agent: f.agents.get(a.id)!,
-      log: () => {},
-    });
-    expect(f.crons.listActive(PARENT).filter((j) => isCompletionEvent(j.systemEvent))).toHaveLength(
-      1,
-    );
+    settled(f.agents, f.dataDir, a.id);
+    expect(f.news()).toHaveLength(1);
   });
 });
 

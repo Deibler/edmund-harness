@@ -15,7 +15,7 @@ export function backgroundTools(ctx: ToolContext): ToolDef[] {
     {
       name: "check_bg_job",
       description:
-        "Check the status of a background tool job (from an async CF tool call). Returns status (pending/running/done/failed), tool name, result path, and summary if finished. You normally don't need this — completed jobs fire an automatic wake-up event with the result already included; `list_agents` lists them all.",
+        "Check the status of a background tool job (from an async CF tool call). Returns status (pending/running/done/failed), tool name, result path, and summary if finished. You normally don't need this — completed jobs fire an automatic wake-up event with the result already included; `read_job` with no job lists them all.",
       inputSchema: CheckInput,
       handler: (args) => {
         const job = ctx.bgJobs.get(args.job_id);

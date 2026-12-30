@@ -8,7 +8,7 @@
  * Sonnet or Haiku to their first word; and asked whether hanging up would cut its last line,
  * Edmund ran shell commands for 40 s and said nothing until he hung up. So on
  * a call he thinks less per reply, and the tools that block for seconds are
- * off: that work goes to background agents (spawn_agent) while he keeps
+ * off: that work goes to background agents (start_job) while he keeps
  * talking, which is what the envelope tells him and now the only way it can go.
  *
  * Model, effort and the disallowed tools are spawn-time arguments in the

@@ -10,6 +10,7 @@ import type { EchoCache } from "../sessions/echo-cache.ts";
 import { type SessionKey, dmKeyFor } from "../sessions/key.ts";
 import { chatGuidsForSession } from "../sessions/session-scope.ts";
 import { log } from "../util/log.ts";
+import { signedLinks } from "../webchat/signed-links.ts";
 import { keepQuietVeto, markdownToPlaintext, sanitizeOutbound } from "./sanitize-outbound.ts";
 
 /**
@@ -327,12 +328,20 @@ export async function deliverReply(
   // chat.db is_from_me rows back to whoever sent them.
   const sentChunks: string[] = [];
 
+  // What goes out may sign the person in to the website; what is kept of it may not.
+  const signed = signedLinks(
+    chunks,
+    { handle: args.to, isGroup: args.isGroup },
+    { config, dataDir: config.paths.data_dir },
+  );
+
   for (let i = 0; i < chunks.length; i++) {
     const chunk = chunks[i]!;
+    const text = signed[i]!;
     const res = await sendMessage({
       to: args.to,
       isGroup: args.isGroup,
-      text: chunk,
+      text,
       // No service is ever named: a reply goes however the conversation
       // already sends. Naming one routed the message over an account instead
       // of into the chat (sendMessage:onAccount:), which is the act that
@@ -345,7 +354,7 @@ export async function deliverReply(
       effect: i === 0 ? args.effect : undefined,
     });
     if (res.ok) {
-      echoes.recordSent(chunk);
+      echoes.recordSent(text);
       sentChunks.push(chunk);
     } else {
       errors.push(res.error);

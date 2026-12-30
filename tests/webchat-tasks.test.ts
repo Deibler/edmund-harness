@@ -4,6 +4,7 @@ import { atPresent } from "../dashboard/server/chat/agent-record.ts";
 import { TaskTopics } from "../dashboard/server/chat/task-topic.ts";
 import type { StartData, Topic, WorkItem } from "../dashboard/server/chat/types.ts";
 import { groupWork } from "../dashboard/user-web/src/chat/tasks/group.ts";
+import { HE_TELLS } from "../dashboard/user-web/src/chat/tasks/words.ts";
 import { agentLog, workLog } from "../dashboard/user-web/src/chat/tasks/work-log.ts";
 import { ChatSite } from "./helpers/chat-site.ts";
 import { PEOPLE } from "./helpers/chat-world.ts";
@@ -94,10 +95,17 @@ describe("tasks put together", () => {
     expect(groupWork(items, [ROOF], () => false)).toEqual([]);
     expect(only!.id).toBe(groupWork(items, [ROOF])[0]!.id);
   });
-  test("a team without a topic has no name of its own", () => {
-    expect(names([item("a", { team: "t" }), item("b", { team: "t" })])).toEqual([
-      [null, ["a", "b"]],
-    ]);
+  test("those on one job go by its name, whatever topic each was near", () => {
+    const team = { id: "t", title: "Saturday's roof" };
+    const crew = [item("a", { team, topicId: "roof" }), item("b", { team })];
+    expect(names(crew)).toEqual([["Saturday's roof", ["a", "b"]]]);
+    // With one of them still at it, that one is still on the job.
+    const [left] = groupWork(crew, [ROOF], (w) => w.id === "b");
+    expect(left).toMatchObject({ title: "Saturday's roof", job: true, area: "home" });
+  });
+  test("a team from before jobs had names has none", () => {
+    const team = { id: "t", title: null };
+    expect(names([item("a", { team }), item("b", { team })])).toEqual([[null, ["a", "b"]]]);
   });
   test("the same job again belongs with the time it had a topic", () => {
     const again = { title: "Morning check" };
@@ -148,7 +156,7 @@ describe("an agent's thread", () => {
     expect(ended({ status: "failed", outcome: "x" })).toMatchObject({
       text: "This agent did not finish.",
     });
-    expect(ended({})).toMatchObject({ kind: "ended", text: expect.stringContaining("told you") });
+    expect(ended({})).toMatchObject({ kind: "ended", text: HE_TELLS });
     expect(ended({ outcome: "Two will do." })).toMatchObject({ text: "Two will do." });
   });
 });

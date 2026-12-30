@@ -453,11 +453,85 @@ Three things that are easy to get wrong:
   minutes (`settleStoppedByHand`): a shutdown takes the daemon with it inside
   that, a `kill` does not.
 
+## Helpers share a channel, and only a tool call counts
+Since 2026-12-29 work given to sub-agents is a job with one to eight helpers and
+a channel in `agents.db` (`docs/helpers.md`). It replaced eleven tools with six.
+Sixteen things that are easy to get wrong:
+
+- **Nothing is read out of words.** A run is done when `finish_work` set
+  `report_seq`, never because it ended or said so. `tests/helper-live.test.ts`
+  has a helper write a perfect result, a claim and an approval as plain text,
+  and nothing changes. Who, when and which job come from the launch environment.
+- **Marked as told in the write that tells.** News for Edmund carries the posts
+  it holds (`ring_id`) and the id of its wake-up is made from the last of them,
+  so a daemon that dies between the two makes the same wake-up again and not a
+  second one. A new way of telling him goes through `ringNews`.
+- **One place records an end** (`finishIfActive`). A new way for a run to end
+  calls it, or its job never finishes: canceling the last helper of a team used
+  to leave the team open for good.
+- **A run is known by its pid and its start, not its id.** One that has finished
+  can be started again, and its old runner may still be on its way out. The old
+  one settles only a row that is `running` with its own pid (`markInterrupted`,
+  the launcher's exit handler).
+- **A helper that waits for a trigger is `pending` with `queued_at` and
+  `held_at`.** `isWaiting` is true of it. Only what takes the next in line, or
+  counts it, asks about `held_at`.
+- **The order in `fireTriggers` is the feature.** What a job's own triggers do
+  comes first, then helpers that can no longer start are dropped, then
+  `all_done`. Dropped any earlier, one that was to be tried again on failure
+  takes everything behind it down.
+- **What the CLI counts as cost is written when its process ends**, in a
+  `cost-state` line of the transcript, and a fork starts from the last of them.
+  A copy's own cost is its total less that line (`costCarried`). Our ledger is
+  not the thing to subtract: the two do not agree.
+- **A copy keeps the cache only if the built-in tools are the same.** They are
+  in the request; the harness's own tools are looked up, so those can differ.
+  `copyOfConversation` refuses when `--disallowedTools` is not the parent's.
+- **A copy is made from what the worker was started with.** `noteWorker` writes
+  it down where a worker is spawned, and hands that process an id for it. A new
+  place that spawns a conversation's worker calls it, or a copy is refused.
+- **How a job stands is read from everyone on it.** On the first try the website
+  showed one of eight as finished and drew the job with a check while seven were
+  at work: the list it was made from had been cut first. Group, then ask
+  (`asOne`, `begun`).
+- **Whether a link is given is decided from what is on record**, not by the model
+  (`src/mcp/tools/job-link.ts`): whether they are there, where the turn is
+  answered, whether the last three were opened. For its first day it came only
+  with a job the model had marked as worth watching, and it marked 3 of the 9
+  that people had asked for; no rule of ours had refused one. A new way to hand
+  one out goes through `forNew` or `job_links`.
+- **A link to the website is signed as the text goes out**
+  (`src/webchat/signed-links.ts`), for whoever the text goes to. The model writes
+  the plain address and never has the key, its history shows the text as it wrote
+  it (`withoutSignIn`), and what we keep of a sent text is the plain one. A new
+  place that texts the model's words calls it; `tests/signed-links.test.ts` fails
+  for one that does not. The page still waits for a press: a preview that loads
+  the address would use the key up.
+- **A group's link is a key to look, and no sign-in** (`docs/website.md`, "A
+  group's page"). It is another secret in another table, sent as a header, and
+  only the four reads in `dashboard/server/chat/group-routes.ts` take it. To
+  `websiteRefusal` a group is always refused and must stay so: every route for a
+  person trusts the conversation it was signed in to. The page is made of the job
+  page's parts, so a new button there asks `session.group` first; one that forgets
+  shows, and does nothing. The browser moves within `/group`, never to
+  `/job/<id>`: only a job with a link given is known at that address, and any
+  other opened the sign-in page when it was loaded again.
+- **Messages makes no preview card of what we send.** 1 of the 875 texts with a
+  link in December 2026 had one, and all 9 there ever were had been typed by hand.
+  The bridge sends text and files. So the picture made for a job is seen where the
+  link is pasted elsewhere, not in Messages.
+- **What a link shows is for anyone who holds it.** The title and the line are
+  written for that, escaped where they enter the page, and nothing else of the
+  job is on it. A job that is not there and one that may not be shown answer
+  with the same page.
+- **Deploy with no helper running.** One started by older code has no job, and
+  its tool server has no `finish_work` to call.
+
 ## Work in the background has one owner
 Since 2026-12-29 `src/background/` looks after both kinds: sub-agents
 (`src/agents/`) and tool jobs (`async: true`). `sweep.ts` is the only thing in
 the daemon that settles what is stuck and starts what is waiting, `work.ts` the
-one list (`list_agents`, `edmund agents`, the dashboard's "Background work"),
+one list (`read_job` with no job, `edmund agents`, the dashboard's "Background work"),
 `wake-up.ts` the one text a tool job wakes a conversation with (there were
 four). Four things that are easy to get wrong:
 
@@ -733,8 +807,8 @@ with the real CLI calling a tool through the bridge as the person who signed
 in. A sign-in at a real provider needs a person and had not been done when
 this was written.
 
-Left out on purpose: sub-agents (their runner uses the shared config, so a
-person's server is not theirs), anything but tools (no resources or prompts
+Left out on purpose: sub-agents, a copy of the conversation included (their
+runner uses the shared config, so a person's server is not theirs), anything but tools (no resources or prompts
 are bridged), and telling the service to forget the login on disconnect (it
 is deleted here; the person removes the app on their side).
 

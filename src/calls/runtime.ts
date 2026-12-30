@@ -16,11 +16,13 @@ import { injectIntoRunningTurn } from "../claude/runner.ts";
 import type { Config } from "../config/config.ts";
 import type { ChatDb } from "../imessage/db.ts";
 import type { InboundMessage } from "../imessage/types.ts";
+import { toolEnv } from "../model/mcp-config.ts";
 import { ensureSandbox } from "../persona/sandbox.ts";
 import { operatorHandles } from "../security/policy.ts";
 import type { ContactBook } from "../sessions/contacts.ts";
 import type { SessionKey } from "../sessions/key.ts";
 import { log } from "../util/log.ts";
+import { sharedPhonon } from "../voice/shared-phonon.ts";
 import { SpeechSidecar, defaultPython, kokoroVoices } from "../voice/speech-sidecar.ts";
 import { Transcriber } from "../voice/transcriber.ts";
 import { TurnDetector } from "../voice/turn-detector.ts";
@@ -35,6 +37,7 @@ import { clearForCall } from "./takeover.ts";
 import type { CallProvider, Speaker } from "./types.ts";
 import { routeVoice } from "./voice-router.ts";
 import {
+  DEFAULT_CALL_VOICE,
   VoiceSettingsStore,
   engineOf,
   phononName,
@@ -51,7 +54,6 @@ const SAMPLE_RATE = 24_000;
  */
 const HEARING_IDLE_UNLOAD_MS = 10 * 60_000;
 /** Edmund's voice on the mirror too (Kokoro's British male), so he sounds the same everywhere. */
-const DEFAULT_VOICE = "bm_daniel";
 
 export type CallRuntimeDeps = {
   config: Config;
@@ -113,14 +115,14 @@ export async function startCallRuntime(deps: CallRuntimeDeps): Promise<CallRunti
   const dataDir = config.paths.data_dir;
   // As tuned in the voice lab; read at every sentence, so a change is heard
   // from the next one on.
-  const kokoroVoice = settings.kokoro_voice || DEFAULT_VOICE;
+  const kokoroVoice = settings.kokoro_voice || DEFAULT_CALL_VOICE;
   const voiceSettings = new VoiceSettingsStore(join(dataDir, "calls", "voice.json"), {
     voice: kokoroVoice,
     speed: 1,
   });
   const tunedEngine = () => engineOf(voiceSettings.get().voice);
-  // A process for each engine, and neither is the mirror's, so a call never
-  // waits behind it. The one whose voice is in use is resident: an idle
+  // A process for each engine. Kokoro's is not the mirror's, so a call never
+  // waits behind it; Phonon's is shared with the mirror, calls first. The one whose voice is in use is resident: an idle
   // unload or a mid-call recycle is a pause the caller hears. The other loads
   // when it is asked for (a preview in the lab, a line Phonon could not say)
   // and gives its memory back when left alone.
@@ -132,12 +134,9 @@ export async function startCallRuntime(deps: CallRuntimeDeps): Promise<CallRunti
     pronounce: join(dataDir, "calls", "pronounce.json"),
   });
   const tunedAtBoot = voiceSettings.get().voice;
-  const phonon = new SpeechSidecar({
-    engine: "phonon",
+  const phonon = sharedPhonon("call", {
     // Spoken once as it loads, so the voice is in its cache before a call is.
     voice: engineOf(tunedAtBoot) === "phonon" ? phononName(tunedAtBoot) : "",
-    sttModel: "",
-    tag: "facetime",
     resident: () => tunedEngine() === "phonon",
   });
   const say = routeVoice({
@@ -301,11 +300,16 @@ export async function startCallRuntime(deps: CallRuntimeDeps): Promise<CallRunti
           },
           inFlightRequest,
           spawnHandoff: (key, task) =>
-            spawnAgent(agents, dataDir, ensureSandbox(key, null), {
-              parentSessionKey: key,
-              task,
-              role: "handoff",
-            }).id,
+            // Started from the conversation's own settings: its model, its tier
+            // and what it may do on this machine. Without them (until
+            // 2026-12-30) this one helper ran on defaults.
+            spawnAgent(
+              agents,
+              dataDir,
+              ensureSandbox(key, null),
+              { parentSessionKey: key, task, title: "Finishing what you asked", role: "handoff" },
+              (session, sandbox) => toolEnv(deps.config, session, sandbox),
+            ).id,
           agentsSince: (key, sinceMs) =>
             agents
               .list({ parentSessionKey: key })

@@ -49,9 +49,9 @@ export function agentsRoutes(deps: Deps): Hono {
   app.post("/:id/cancel", (c) => {
     const row = deps.agents.get(c.req.param("id"));
     if (!row) return c.json({ error: "not found" }, 404);
-    // The same path as cancel_agent: settle, then stop the process group the
+    // The same path as stop_job: settle, then stop the process group the
     // settle found. A finished agent has nothing to cancel.
-    cancelAgent(deps.agents, row.id, "canceled from the dashboard");
+    cancelAgent(deps.agents, row.id, "stopped from the dashboard", "operator");
     return c.json({ ok: true });
   });
 

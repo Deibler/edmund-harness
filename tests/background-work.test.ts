@@ -9,15 +9,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Glob } from "bun";
 import { DEFAULT_MAX_RUNNING, isWaiting, maxRunningFromEnv } from "../src/agents/capacity.ts";
+import { JobStore } from "../src/agents/job-store.ts";
 import {
   MERGED_HEAD,
-  agentCompletionMessage,
+  NEWS_HEAD,
   isResultEvent,
   queueCompletionWakeUp,
 } from "../src/agents/messages.ts";
 import { AGENT_LIMITS } from "../src/agents/reaper.ts";
 import { resumeInterruptedAgents } from "../src/agents/resume.ts";
-import { cancelAgent, spawnAgent, spawnTeam } from "../src/agents/spawn.ts";
+import { cancelAgent, ownEnv, spawnAgent, spawnHelpers } from "../src/agents/spawn.ts";
 import { AgentStore } from "../src/agents/store.ts";
 import type { Agent } from "../src/agents/types.ts";
 import { BgJobStore } from "../src/background/store.ts";
@@ -27,7 +28,7 @@ import { listWork, workTotals } from "../src/background/work.ts";
 import { ConfigSchema } from "../src/config/config.ts";
 import { CronStore } from "../src/cron/store.ts";
 import type { ToolContext } from "../src/mcp/context.ts";
-import { agentTools } from "../src/mcp/tools/agents.ts";
+import { jobTools } from "../src/mcp/tools/jobs.ts";
 import { toolEnv } from "../src/model/mcp-config.ts";
 
 const REPO = join(import.meta.dir, "..");
@@ -93,37 +94,56 @@ describe("how many agents run at once", () => {
     for (let i = 0; i < DEFAULT_MAX_RUNNING; i++) add(B);
     const sandboxPath = join(dataDir, "sb", "dm");
     mkdirSync(sandboxPath, { recursive: true });
-    const agent = spawnAgent(agents, dataDir, sandboxPath, {
-      parentSessionKey: A,
-      task: "price the harbour crane",
-    });
+    const agent = spawnAgent(
+      agents,
+      dataDir,
+      sandboxPath,
+      { parentSessionKey: A, task: "price the harbour crane" },
+      ownEnv,
+    );
     expect(isWaiting(agent)).toBe(true);
     expect(agents.get(agent.id)?.pid).toBeNull();
 
-    const tools = agentTools({ sessionKey: A, sandboxPath, dataDir, bgJobs: jobs } as ToolContext);
+    const config = ConfigSchema.parse({ self: { handles: [] }, allowlist: {}, identity: {} });
+    const tools = jobTools({
+      config,
+      sessionKey: A,
+      sandboxPath,
+      dataDir,
+      bgJobs: jobs,
+    } as ToolContext);
     const call = async (name: string, args: object) => {
       const r = await tools.find((t) => t.name === name)!.handler(args);
       return (r.content[0] as { text: string }).text;
     };
-    const said = await call("spawn_agent", {
-      task: "price the barge as well",
+    const said = await call("start_job", {
       title: "Barge price",
+      they_get: "What the barge would cost",
+      helpers: [{ name: "Barge", role: "prices the barge", brief: "Price the barge as well." }],
     });
-    expect(said).toContain("in line and will start by itself. Do not spawn again.");
-    expect(await call("list_agents", { status: "waiting" })).toContain("price the harbour crane");
-    expect(await call("check_agent", { id: agent.id })).toContain("not started yet");
+    expect(said).toContain("start by themselves. Do not start them again.");
+    expect(said).toContain("Barge (prices the barge): waiting for a place to run");
+    expect(await call("read_job", {})).toContain("waiting for a place to run");
   });
 
-  test("a team is counted as it goes: some start, the rest wait", () => {
+  test("helpers started together are counted together, on one job", () => {
     const sandboxPath = join(dataDir, "sb", "dm");
     mkdirSync(sandboxPath, { recursive: true });
-    // Every place but none left to start for real: only the waiting ones are made.
+    // No place left to start for real: only the waiting ones are made.
     for (let i = 0; i < DEFAULT_MAX_RUNNING; i++) add(B);
-    const team = spawnTeam(agents, dataDir, sandboxPath, A, [
-      { role: "scout", task: "find the sources" },
-      { role: "writer", task: "write it up from what scout found" },
-    ]);
-    expect(team.agents.map(isWaiting)).toEqual([true, true]);
+    const job = new JobStore(agents).create({ sessionKey: A, title: "Sources" });
+    const helpers = spawnHelpers(
+      agents,
+      dataDir,
+      sandboxPath,
+      [
+        { parentSessionKey: A, teamId: job.id, name: "Scout", task: "find the sources" },
+        { parentSessionKey: A, teamId: job.id, name: "Writer", task: "write up what scout found" },
+      ],
+      ownEnv,
+    );
+    expect(helpers.map(isWaiting)).toEqual([true, true]);
+    expect(agents.listTeam(job.id).map((a) => a.name)).toEqual(["Scout", "Writer"]);
   });
 
   test("a free place goes to whoever has fewest running, then to who waited longest", () => {
@@ -146,7 +166,7 @@ describe("how many agents run at once", () => {
     add(A, { engine: "grok-cli" });
     const waiting = add(A, { waiting: true });
     const gone = add(A, { waiting: true });
-    expect(cancelAgent(agents, gone.id, "no longer needed")).toBe(true);
+    expect(cancelAgent(agents, gone.id, "no longer needed", "edmund")).toBe(true);
     expect(startWaitingWork(sweep(1)).map((a) => a.id)).toEqual([waiting.id]);
   });
 
@@ -157,7 +177,7 @@ describe("how many agents run at once", () => {
       .run(Date.now() - 300 * MIN, a.id);
     settleStuckWork(sweep(0));
     expect(
-      resumeInterruptedAgents({ store: agents, crons, dataDir, launchEnv: () => ({}) }),
+      resumeInterruptedAgents({ store: agents, dataDir, launchEnv: () => ({}) }),
     ).toMatchObject({ resumed: [], gaveUp: [] });
     expect(isWaiting(agents.get(a.id)!)).toBe(true);
     startWaitingWork(sweep(1));
@@ -211,7 +231,7 @@ describe("a finished tool job", () => {
   });
 
   test("joins an agent's result that is about to be told", () => {
-    queueCompletionWakeUp(crons, A, agentCompletionMessage("agent_1", "price the crane", "done"));
+    queueCompletionWakeUp(crons, A, `${NEWS_HEAD}.\n\nthe crane is 40,000`);
     job("bg_1");
     jobs.finish("bg_1", "done", null, "the page's text", null);
     wakeForToolJob(jobs, crons, "bg_1");
@@ -222,7 +242,7 @@ describe("a finished tool job", () => {
     job("bg_2", B);
     jobs.finish("bg_2", "done", null, "the second page", null);
     wakeForToolJob(jobs, crons, "bg_2");
-    queueCompletionWakeUp(crons, B, agentCompletionMessage("agent_2", "price the barge", "done"));
+    queueCompletionWakeUp(crons, B, `${NEWS_HEAD}.\n\nthe barge is 9,000`);
     expect(crons.listActive(B).map((j) => j.systemEvent.slice(0, MERGED_HEAD.length))).toEqual([
       MERGED_HEAD,
     ]);

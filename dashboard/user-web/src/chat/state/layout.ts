@@ -134,20 +134,36 @@ function topicFinder(topics: Topic[]): (m: ChatMessage) => Topic | null {
     (spans.find((s) => s.from <= atMs && atMs <= s.to)?.topic ?? null);
 }
 
-/** The reply that tells of a task: Edmund's next message, when it follows soon. */
-const tellsOf = (task: WorkItem, next: ChatMessage | undefined): boolean =>
-  next?.from === "edmund" && next.atMs - task.startedMs < TOLD_MS;
+/** The reply that tells of work begun then: Edmund's next message, when it follows soon. */
+const tellsOf = (startedMs: number, next: ChatMessage | undefined): boolean =>
+  next?.from === "edmund" && next.atMs - startedMs < TOLD_MS;
+
+/** Everyone on a job is one thing that was begun; anything else is by itself. */
+function begun(work: WorkItem[]): WorkItem[][] {
+  const by = new Map<string, WorkItem[]>();
+  for (const w of [...work].sort((a, b) => a.startedMs - b.startedMs)) {
+    const id = w.team?.title ? w.team.id : w.id;
+    by.set(id, [...(by.get(id) ?? []), w]);
+  }
+  return [...by.values()];
+}
 
 /**
  * Tasks by the message they stand under: the one that tells of them, or else
  * the last before they began. Those from before the first are not shown yet.
+ * One that is going on is shown once he has told of it: until then it would
+ * stand under what they said, and move as his answer came. A job goes on for as
+ * long as anyone on it does, and stands in one place with all of them.
  */
 function tasksAfter(messages: ChatMessage[], work: WorkItem[]): WorkItem[][] {
   const out: WorkItem[][] = messages.map(() => []);
-  for (const task of [...work].sort((a, b) => a.startedMs - b.startedMs)) {
-    const before = messages.findLastIndex((m) => m.atMs <= task.startedMs);
+  for (const items of begun(work)) {
+    const { startedMs } = items[0]!;
+    const before = messages.findLastIndex((m) => m.atMs <= startedMs);
     if (before < 0) continue;
-    out[tellsOf(task, messages[before + 1]) ? before + 1 : before]?.push(task);
+    const told = tellsOf(startedMs, messages[before + 1]);
+    if (!told && items.some((w) => w.endedMs === null)) continue;
+    out[told ? before + 1 : before]?.push(...items);
   }
   return out;
 }

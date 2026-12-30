@@ -12,7 +12,7 @@ Grok is a separate model with its own tools: image and video generation, web sea
 
 Write the task the way you would brief a capable colleague who has not read the chat: what to make or find, for whom, the constraints (size, style, words that must appear, what to avoid), and what done looks like. Name the output you want back ("two options, 4:5, saved as PNG").
 
-Tie skills to it: `generation` for images and video, `iterative-design` for a round of a design, `deep-research` or `lookup` for research, `frontend-design` for a page. Their playbooks go in its brief; it adapts the parts that name your tools.
+Tie skills to it: `generation` for images and video, `iterative-design` for a round of a design, `lookup` for research, `frontend-design` for a page. Their playbooks go in its brief; it adapts the parts that name your tools.
 
 What it may touch follows the skills. A job tied to `generation` (or `image-gen`) is a media run: image and video tools, reading and web search, and nothing that writes, edits or deletes a file. Any other job is locked by macOS to the conversation's folder and cannot generate images or video, so split a job that needs both: the media run first, then a work run that uses the files. Neither can reach the connectors on the owner's Grok account.
 
@@ -44,4 +44,4 @@ Use it when a second mind would make the answer better, not for things you alrea
 
 A refused or failed run says why in its report. Read it, fix the brief or the reference, and send it again, or fall back to generate_image. If Grok is not available here (switched off, signed out), the tools say so; tell the operator once and carry on without it.
 
-list_agents, check_agent, read_agent_result and cancel_agent work on Grok agents like any other.
+A Grok agent is a job with one helper: `read_job` and `stop_job` work on it like any other.

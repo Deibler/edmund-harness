@@ -1,7 +1,7 @@
 import { type ReactNode, Suspense, lazy, useEffect, useLayoutEffect, useRef } from "react";
 import { Caught } from "../Caught";
 import { DropArea } from "../composer/DropArea";
-import { type Page as Name, type TalkPage, isReadOnly } from "../state/address";
+import { type Page as Name, type TalkPage, isJob, isReadOnly } from "../state/address";
 import { usePlace } from "../state/place";
 import { useLeaving } from "./useLeaving";
 
@@ -13,7 +13,7 @@ const LOAD = {
   said: () => import("../topics/SaidPage"),
   tasks: () => import("../tasks/TasksPage"),
   work: () => import("../tasks/WorkPage"),
-  agent: () => import("../tasks/AgentPage"),
+  job: () => import("../jobs/JobPage"),
   files: () => import("../files/FilesPage"),
   file: () => import("../files/FilePage"),
   reminders: () => import("../reminders/RemindersPage"),
@@ -27,7 +27,7 @@ const TopicPage = lazy(LOAD.topic);
 const SaidPage = lazy(LOAD.said);
 const TasksPage = lazy(LOAD.tasks);
 const WorkPage = lazy(LOAD.work);
-const AgentPage = lazy(LOAD.agent);
+const JobPage = lazy(LOAD.job);
 const FilesPage = lazy(LOAD.files);
 const FilePage = lazy(LOAD.file);
 const RemindersPage = lazy(LOAD.reminders);
@@ -42,7 +42,8 @@ const PAGES: Record<InFront, (id: string) => ReactNode> = {
   said: (id) => <SaidPage id={id} />,
   tasks: () => <TasksPage />,
   work: (id) => <WorkPage id={id} />,
-  agent: (id) => <AgentPage id={id} />,
+  job: (id) => <JobPage job={id} />,
+  agent: (id) => <JobPage helper={id} />,
   files: () => <FilesPage />,
   file: (id) => <FilePage id={id} />,
   reminders: () => <RemindersPage />,
@@ -72,7 +73,8 @@ const scrolled = new Map<number, number>();
 /** The page in front of the place to talk, and for a moment the one it came after. */
 export function Pages() {
   const { page, id, at } = usePlace((s) => s);
-  const shown = useLeaving({ page, id, at }, `${at}/${page}/${id}`);
+  // From one helper to the next on a job is a look at the same page.
+  const shown = useLeaving({ page, id, at }, `${at}/${isJob(page) ? "job" : `${page}/${id}`}`);
   // The rest are fetched once the first screen is up, so no page opens empty.
   useEffect(() => {
     const timer = setTimeout(() => {

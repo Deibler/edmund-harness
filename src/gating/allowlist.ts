@@ -58,6 +58,18 @@ export function isAllowlistedDm(handle: string, config: Config): boolean {
 }
 
 /**
+ * A group the assistant answers in. An empty list is only "every group" when
+ * [security].open_group_allowlist says so. Otherwise empty means none: the
+ * safe reading of an unfilled list.
+ */
+export function isRegisteredGroup(chatGuid: string, config: Config): boolean {
+  const { groups } = config.allowlist;
+  return groups.length === 0
+    ? config.security?.open_group_allowlist === true
+    : groups.includes(chatGuid);
+}
+
+/**
  * Decide whether the assistant should process this inbound message.
  *
  * DMs: sender must be in allowlist.dm (or list empty = allow all). With
@@ -79,12 +91,8 @@ export function gateInbound(msg: InboundMessage, config: Config, guests?: GuestG
   }
 
   if (msg.isGroup) {
-    // An empty list is only "every group" when [security].open_group_allowlist
-    // says so. Otherwise empty means none: the safe reading of an unfilled list.
-    const registered =
-      (config.allowlist.groups.length === 0 && config.security?.open_group_allowlist === true) ||
-      config.allowlist.groups.includes(msg.chatGuid);
-    if (!registered) return { allow: false, reason: "group-not-registered" };
+    if (!isRegisteredGroup(msg.chatGuid, config))
+      return { allow: false, reason: "group-not-registered" };
     // Any of the assistant's names opens the gate.
     if (!isAssistantMentioned(msg.text, config.identity.names)) {
       return { allow: false, reason: "not-mentioned" };

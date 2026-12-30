@@ -8,7 +8,7 @@ import { write } from "../state/draft";
 import { nameOf } from "../state/names";
 import { useSession } from "../state/session";
 import { show } from "../state/ui";
-import { ReadOnly } from "../thread/ReadOnly";
+import { IN_GROUP, ReadOnly } from "../thread/ReadOnly";
 import { AreaIcon } from "../topics/AreaIcon";
 import { AgentThread } from "./AgentThread";
 import { TaskStatus } from "./TaskStatus";
@@ -20,6 +20,7 @@ export default function AgentPage({ id }: { id: string }) {
   const { item, thread, error } = useAgent(id);
   const topic = useSession((s) => s.topics.items.find((t) => t.id === item?.topicId));
   const isClosed = useIsClosed();
+  const group = useSession((s) => s.group);
   if (!item) return error ? <Empty>{error}</Empty> : null;
   const { title } = item;
   const name = nameOf.agent(id);
@@ -30,24 +31,26 @@ export default function AgentPage({ id }: { id: string }) {
       line={
         <>
           Agent · <TaskStatus item={item} />
-          <Team item={item} />
+          {group ? null : <Team item={item} />}
         </>
       }
-      why="Only Edmund talks to this agent."
+      why={group ? IN_GROUP : "Only Edmund talks to this agent."}
       actions={
-        <>
-          {isRunning(item) ? null : (
-            <CloseThis title={title} what={{ things: [name] }} closed={isClosed(name)} />
-          )}
-          <Button
-            variant="outline"
-            size="lg"
-            className="rounded-full px-5"
-            onClick={() => write({ about: { kind: "agent", id, title }, task: item.task })}
-          >
-            Ask Edmund about it
-          </Button>
-        </>
+        group ? null : (
+          <>
+            {isRunning(item) ? null : (
+              <CloseThis title={title} what={{ things: [name] }} closed={isClosed(name)} />
+            )}
+            <Button
+              variant="outline"
+              size="lg"
+              className="rounded-full px-5"
+              onClick={() => write({ about: { kind: "agent", id, title }, task: item.task })}
+            >
+              Ask Edmund about it
+            </Button>
+          </>
+        )
       }
     >
       {thread ? <AgentThread item={item} thread={thread} /> : null}
@@ -57,12 +60,12 @@ export default function AgentPage({ id }: { id: string }) {
 
 /** Sent off with others for the same thing: the way to them. */
 function Team({ item: { team } }: { item: WorkItem }) {
-  const size = useSession((s) => (team ? s.work.filter((w) => w.team === team).length : 0));
+  const size = useSession((s) => (team ? s.work.filter((w) => w.team?.id === team.id).length : 0));
   if (!team || size < 2) return null;
   return (
     <>
       {" · "}
-      <button type="button" onClick={() => show("work", team)}>
+      <button type="button" onClick={() => show("work", team.id)}>
         One of {size} on this job
       </button>
     </>

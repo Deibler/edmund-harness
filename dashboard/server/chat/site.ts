@@ -6,14 +6,19 @@ import { TopicStore } from "../../../src/topics/store.ts";
 import { withAccessLog } from "../../../src/util/access-log.ts";
 import { withCrowdLimit } from "../../../src/web/crowd.ts";
 import { accessFor } from "../../../src/webchat/access.ts";
-import { type Refusal, siteOrigin, websiteRefusal } from "../../../src/webchat/admission.ts";
+import {
+  type Refusal,
+  groupRefusal,
+  siteOrigin,
+  websiteRefusal,
+} from "../../../src/webchat/admission.ts";
 import { DoorClient } from "../../../src/webchat/door.ts";
 import { WebChatStore } from "../../../src/webchat/store.ts";
 import { attachWebTranscript } from "../../../src/webchat/transcript.ts";
 import { getConfig } from "../config.ts";
 import { chatApp } from "./app.ts";
 import type { ChatDeps } from "./deps.ts";
-import { deviceOf } from "./guard.ts";
+import { deviceOf, groupOf } from "./guard.ts";
 
 const door = {
   name: "webchat",
@@ -26,7 +31,10 @@ const door = {
  * it may use.
  */
 export function startChatSite(
-  shared: Omit<ChatDeps, "origin" | "refuses" | "secret" | "store" | "topics" | "access" | "door">,
+  shared: Omit<
+    ChatDeps,
+    "origin" | "refuses" | "refusesGroup" | "secret" | "store" | "topics" | "access" | "door"
+  >,
 ): { stop: () => void } | null {
   const { config, dataDir, chatDb } = shared;
   const { webchat } = config;
@@ -46,7 +54,8 @@ export function startChatSite(
   const deps: ChatDeps = {
     ...shared,
     origin,
-    refuses: admission(config),
+    refuses: admission(config, websiteRefusal),
+    refusesGroup: admission(config, groupRefusal),
     secret,
     store,
     topics,
@@ -59,7 +68,10 @@ export function startChatSite(
     port: webchat.port,
     maxRequestBodySize: (webchat.max_upload_mb + 1) * 1024 * 1024,
     fetch: withCrowdLimit("webchat", withAccessLog(door, app.fetch), {
-      evenSo: (req) => deviceOf(new Context(req), deps) !== null,
+      evenSo: (req) => {
+        const asked = new Context(req);
+        return deviceOf(asked, deps) !== null || groupOf(asked, deps) !== null;
+      },
     }),
     idleTimeout: 0,
   });
@@ -81,6 +93,7 @@ export function startChatSite(
  */
 export function admission(
   started: Config,
+  refusal: (config: Config, sessionKey: string) => Refusal | null,
   read: () => Config = getConfig,
 ): (sessionKey: string) => Refusal | null {
   let config = started;
@@ -90,6 +103,6 @@ export function admission(
     } catch {
       // Being edited, or broken: the dashboard's own page says so.
     }
-    return websiteRefusal(config, sessionKey);
+    return refusal(config, sessionKey);
   };
 }

@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
 import { ClosedStore } from "../../../src/webchat/closed.ts";
 import { PlainStore } from "../../../src/webchat/plain/store.ts";
 import { TaskStore } from "../../../src/webchat/tasks.ts";
@@ -9,6 +9,7 @@ import { Attachments } from "./attachments.ts";
 import { conversationRoutes } from "./conversation-routes.ts";
 import type { ChatDeps, ChatEnv, ChatParts } from "./deps.ts";
 import { fileRoutes } from "./file-routes.ts";
+import { groupRoutes } from "./group-routes.ts";
 import {
   deviceOf,
   limit,
@@ -18,6 +19,9 @@ import {
   signedInOnly,
   smallBody,
 } from "./guard.ts";
+import { jobLinkRoutes } from "./job-link.ts";
+import { jobRoutes } from "./job-routes.ts";
+import { Jobs } from "./jobs.ts";
 import { ownRoutes } from "./own-routes.ts";
 import { Previews } from "./previews.ts";
 import { sideRoutes } from "./side-routes.ts";
@@ -37,14 +41,16 @@ const AHEAD = "</api/start>; rel=preload; as=fetch; crossorigin";
  * What makes a link's preview may read the page and its picture. Every answer
  * says it is not to be listed, which a search engine only learns by reading it.
  */
-const ROBOTS = "User-agent: *\nAllow: /$\nAllow: /open$\nAllow: /brand/\nDisallow: /\n";
+const ROBOTS =
+  "User-agent: *\nAllow: /$\nAllow: /open$\nAllow: /group$\nAllow: /job/\nAllow: /brand/\nDisallow: /\n";
 
 /**
  * The website people talk to Edmund on.
  *
  * Everything under /api but signing in needs a signed-in browser, and so does
  * every file. Each answer is about that browser's own conversation: no route
- * takes a session from the request.
+ * takes a session from the request. A group's page stands apart: the key of
+ * its link opens what is under /api/group, and nothing else takes one.
  *
  * Files have an address of their own, not one under /api: a page of them is
  * thirty pictures at once, which is what a rule in front of the site that
@@ -62,8 +68,26 @@ export function chatApp(deps: ChatDeps): Hono<ChatEnv> {
     c.req.method === "HEAD" ? Promise.resolve(c.body(null, 405)) : next(),
   );
   app.use("/api/*", sameOriginOnly(deps.origin));
-  app.route("/api", signInRoutes(deps));
   app.use("/files/*", sameOriginOnly(deps.origin));
+
+  const attachments = new Attachments(deps);
+  const plain = new PlainStore(deps.store.db);
+  const work = new Work(deps, plain);
+  const parts: ChatParts = {
+    deps,
+    attachments,
+    timeline: new Timeline(deps.chatDb, deps.store, attachments),
+    work,
+    jobs: new Jobs(deps, plain, work),
+    previews: new Previews(deps.dataDir),
+    plain,
+    closed: new ClosedStore(deps.store.db),
+    tasks: new TaskStore(deps.store.db),
+  };
+  // These two ask for no signed-in browser, so they stand before what does.
+  app.route("/api", signInRoutes(deps));
+  app.route("/api/group", groupRoutes(parts));
+
   const perPerson = (max: number) => limit(max, 60_000, (c) => c.get("device").sessionKey);
   const asked = perPerson(1_800);
   for (const path of ["/api/*", "/files/*"]) app.use(path, signedInOnly(deps), asked);
@@ -73,22 +97,11 @@ export function chatApp(deps: ChatDeps): Hono<ChatEnv> {
   const small = smallBody(512 * 1024);
   app.use("/api/*", (c, next) => (c.req.path === "/api/uploads" ? next() : small(c, next)));
 
-  const attachments = new Attachments(deps);
-  const plain = new PlainStore(deps.store.db);
-  const parts: ChatParts = {
-    deps,
-    attachments,
-    timeline: new Timeline(deps.chatDb, deps.store, attachments),
-    work: new Work(deps, plain),
-    previews: new Previews(deps.dataDir),
-    plain,
-    closed: new ClosedStore(deps.store.db),
-    tasks: new TaskStore(deps.store.db),
-  };
   app.route("/api", ownRoutes(parts));
   app.route("/api", conversationRoutes(parts));
   app.route("/api", taskRoutes(parts));
   app.route("/files", fileRoutes(parts));
+  app.route("/api", jobRoutes(parts));
   app.route("/api", sideRoutes(parts));
   app.all("/api/*", (c) => c.json({ error: "not found" }, 404));
 
@@ -99,18 +112,23 @@ export function chatApp(deps: ChatDeps): Hono<ChatEnv> {
     "Content-Type": "text/html; charset=utf-8",
     "Cache-Control": "no-store, no-transform",
   };
+  /** `ahead` of its scripts, where they will be answered. */
+  const answer = (c: Context<ChatEnv>, html: string | null, ahead = false) =>
+    html
+      ? new Response(html, { headers: ahead ? { ...headers, Link: AHEAD } : headers })
+      : c.text("The site has not been built: bun run portal:build", 503);
   const { distDir, origin } = deps;
   for (const [path, page] of [
     ["/", "site"],
     ["/open", "invitation"],
+    ["/group", "group"],
   ] as const) {
     app.get(path, async (c) => {
       const html = await pageWithPreview({ distDir, page, origin, path });
-      if (!html) return c.text("The site has not been built: bun run portal:build", 503);
-      const known = path === "/" && deviceOf(c, deps) !== null;
-      return new Response(html, { headers: known ? { ...headers, Link: AHEAD } : headers });
+      return answer(c, html, path === "/" && deviceOf(c, deps) !== null);
     });
   }
+  app.route("/", jobLinkRoutes(deps, answer));
   app.notFound((c) => c.text("not found", 404));
   return app;
 }

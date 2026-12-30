@@ -102,7 +102,8 @@ export function mirrorContract(): MirrorContract {
     // them -- its own screenEventSchema covers a different hop, browser to Pi --
     // but pinning them still catches one side growing a type the other never
     // sends.
-    piEventTypes: discriminants(PiEventSchema, "type"),
+    // The mic reports only come this way, so an older screen is not out of step.
+    piEventTypes: discriminants(PiEventSchema, "type").filter((type) => !type.startsWith("mic_")),
     // Tracked for the same reason overlayFields is. `wake` is the one event
     // travelling Pi -> agent that carries optional fields, and zod STRIPS
     // unknown keys rather than rejecting them — so a screen sending a wake

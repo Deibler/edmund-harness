@@ -1,7 +1,20 @@
+import { join } from "node:path";
+import { routeVoice } from "../../../src/calls/voice-router.ts";
+import {
+  DEFAULT_CALL_VOICE,
+  type VoiceSettings,
+  VoiceSettingsStore,
+  engineOf,
+  phononName,
+  validVoiceSettings,
+} from "../../../src/calls/voice-settings.ts";
 import type { Config } from "../../../src/config/config.ts";
 import { generateAudio } from "../../../src/tools/openrouter-http.ts";
+import { log } from "../../../src/util/log.ts";
+import { type PhononHandle, sharedPhonon } from "../../../src/voice/shared-phonon.ts";
 import { mirrorConfig } from "../config.ts";
 import { SpeechSidecar } from "./speech.ts";
+import { householdHint } from "./vocabulary.ts";
 
 // Shared with FaceTime calls; they live in core so neither channel imports the other.
 export { speakable, speechChunks } from "../../../src/voice/text.ts";
@@ -11,11 +24,12 @@ export { speakable, speechChunks } from "../../../src/voice/text.ts";
  * and the sidecar is provisioned, with the hosted OpenRouter path kept as an
  * automatic fallback on either side.
  *
- * STT: local Whisper (base.en) first, then OpenRouter's OpenAI-compatible
- * /audio/transcriptions — voxtral-mini-transcribe, whisper-large-v3 if it errors.
+ * STT: local first (Parakeet or Whisper, [mirror].local_stt_model). Only if unavailable, OpenRouter's
+ * OpenAI-compatible /audio/transcriptions — voxtral-mini-transcribe, whisper-large-v3 if it errors.
  *
- * TTS: local Kokoro-82M first, then OpenRouter. Every path produces 24 kHz mono
- * PCM16 and shares the WAV wrapper below, so the Pi sees one format no matter
+ * TTS: local first, in the voice calls use ([mirror].voice overrides it): Phonon
+ * or Kokoro, with Kokoro standing in for Phonon, then OpenRouter. Every path
+ * produces 24 kHz mono PCM16 and shares the WAV wrapper below, so the Pi sees one format no matter
  * which one spoke.
  */
 
@@ -26,28 +40,43 @@ const STT_FALLBACK_MODEL = "openai/whisper-large-v3";
 const MAX_UTTERANCE_BYTES = 8 * 1024 * 1024;
 const MAX_TTS_BYTES = 8 * 1024 * 1024;
 const PROVIDER_TIMEOUT_MS = 45_000;
+/**
+ * Longest a mirror line waits on Phonon before Kokoro says it. Phonon takes
+ * under 1 s for 180 characters and 0.7 s to load (2026-12-30), so only a wedged
+ * or first-ever (downloading) process gets here.
+ */
+const PHONON_WAIT_MS = 5_000;
 
 export async function transcribeUtterance(wavBase64: string, config: Config): Promise<string> {
   const estimatedBytes = Math.floor((wavBase64.length * 3) / 4);
   if (estimatedBytes < 44 || estimatedBytes > MAX_UTTERANCE_BYTES) {
     throw new Error("utterance size is outside the accepted bounds");
   }
-  // Local Whisper first when provisioned: ~0.25s against ~1s for the hosted
-  // round trip, measured at a 0% word error rate on mirror-style phrases. An
-  // empty result is not a failure — silence transcribes to nothing — but it is
-  // worth a second opinion from the hosted model before giving up on the turn.
+  // Silence is a successful local answer. Only a missing or failed
+  // recognizer (null) permits sending the recording off this Mac.
   const local = speechSidecar(config);
   if (local) {
-    const heard = await local.transcribe(wavBase64);
-    if (heard) return heard;
+    const heard = await local.transcribe(wavBase64, householdHint(config));
+    if (heard !== null) return heard;
   }
 
+  console.warn("[mirror] local stt unavailable — using hosted transcription");
   try {
     return await transcribeViaEndpoint(wavBase64, config, STT_MODEL);
   } catch (err) {
     console.warn(`[mirror] voxtral stt failed (${(err as Error).message}) — whisper fallback`);
     return transcribeViaEndpoint(wavBase64, config, STT_FALLBACK_MODEL);
   }
+}
+
+/**
+ * For a recording that may not have been meant for the mirror: this Mac only,
+ * never a hosted service, and with no hint, which would nudge the recognizer
+ * into hearing the name. Null when local recognition is not available.
+ */
+export async function transcribeLocally(wavBase64: string, config: Config): Promise<string | null> {
+  if (Math.floor((wavBase64.length * 3) / 4) > MAX_UTTERANCE_BYTES) return null;
+  return (await speechSidecar(config)?.transcribe(wavBase64, "")) ?? null;
 }
 
 async function transcribeViaEndpoint(
@@ -77,18 +106,16 @@ async function transcribeViaEndpoint(
   return (json.text ?? "").trim();
 }
 
-/**
- * One resident sidecar per process, serving both synthesis and recognition. It
- * holds a ~325 MB ONNX graph plus a lazily-loaded Whisper model, so a second
- * instance would double the footprint for no benefit; it is created on first
- * use and only when local speech is actually configured.
- */
+// One recognizer for the mirror. Kokoro can join it on demand without
+// loading a second copy of the recognizer.
 let sidecar: SpeechSidecar | null = null;
 
 function speechSidecar(config: Config): SpeechSidecar | null {
   if (!mirrorConfig(config).kokoro_enabled) return null;
   if (!sidecar) {
     const candidate = new SpeechSidecar(config);
+    // Look up the current voice again after an idle unload or a crash.
+    candidate.deferKokoro = () => engineOf(mirrorVoice(config).voice) === "phonon";
     if (!candidate.installed()) {
       // Name what is missing once, at first use, then stop trying. Silently
       // running on the slower hosted path would look like Kokoro "not helping".
@@ -103,19 +130,82 @@ function speechSidecar(config: Config): SpeechSidecar | null {
   return sidecar;
 }
 
+let phonon: PhononHandle | null = null;
+
+function phononSpeech(voice: string): PhononHandle {
+  phonon ??= sharedPhonon("mirror", { voice });
+  return phonon;
+}
+
+/** The mirror's own override if it has a usable one, else the call voice. */
+export function mirrorVoice(config: Config): VoiceSettings {
+  const mirror = mirrorConfig(config);
+  const callsOn = config.facetime?.enabled || config.voice_lab?.enabled;
+  const untuned = {
+    voice: callsOn ? config.facetime.kokoro_voice || DEFAULT_CALL_VOICE : mirror.kokoro_voice,
+    speed: 1,
+  };
+  const dataDir = config.paths?.data_dir;
+  const tuned = dataDir
+    ? new VoiceSettingsStore(join(dataDir, "calls", "voice.json"), untuned).get()
+    : untuned;
+  if (!mirror.voice) return tuned;
+  const own = validVoiceSettings({ voice: mirror.voice, speed: tuned.speed });
+  if (own.ok) return own.settings;
+  log.warn("mirror", "[mirror] voice ignored", { error: own.error });
+  return tuned;
+}
+
+export function mirrorVoiceKey(config: Config): string {
+  const { voice, speed } = mirrorVoice(config);
+  return `${voice}@${speed}`;
+}
+
+/** One line in the mirror's voice, on this Mac. Null when no local engine can. */
+async function sayLocally(text: string, config: Config, kokoro: SpeechSidecar) {
+  const { voice, speed } = mirrorVoice(config);
+  const say = routeVoice({
+    phonon: async (line, name, pace) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), PHONON_WAIT_MS);
+      });
+      try {
+        return await Promise.race([phononSpeech(name).synthesize(line, name, pace), late]);
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+    kokoro: (line, name, pace) => kokoro.synthesize(line, name, pace),
+    fallbackVoice: mirrorConfig(config).kokoro_voice,
+    warn: (message, fields) => log.warn("mirror", message, fields),
+  });
+  return say(text, voice, speed);
+}
+
 /**
  * Start local speech ahead of the utterance. Called on a wake, so the model
  * loads overlap with the person speaking. No-op when local speech is disabled,
  * unprovisioned or already loaded.
  */
 export async function warmLocalSpeech(config: Config): Promise<void> {
-  await speechSidecar(config)?.warmup();
+  const local = speechSidecar(config);
+  if (!local) return;
+  const { voice } = mirrorVoice(config);
+  await Promise.all([
+    mirrorConfig(config).local_stt_model || engineOf(voice) === "kokoro"
+      ? local.warmup()
+      : undefined,
+    engineOf(voice) === "phonon" ? phononSpeech(phononName(voice)).warmup() : undefined,
+  ]);
 }
 
 /** Release the sidecar's memory on daemon shutdown. */
 export function stopLocalTts(): void {
   sidecar?.stop();
   sidecar = null;
+  phonon?.stop();
+  phonon = null;
 }
 
 export async function synthesizeSpeech(
@@ -124,7 +214,7 @@ export async function synthesizeSpeech(
 ): Promise<{ base64: string; format: "wav"; engine?: "local" | "hosted"; engineMs?: number }> {
   const local = speechSidecar(config);
   if (local) {
-    const audio = await local.synthesize(text, mirrorConfig(config).kokoro_voice);
+    const audio = await sayLocally(text, config, local);
     // The Pi enforces its own payload ceiling, so oversized audio would be
     // rejected at the bridge; fall back rather than spend a round trip on it.
     if (audio && audio.pcm.length > 0 && audio.pcm.length <= MAX_TTS_BYTES) {
@@ -138,7 +228,8 @@ export async function synthesizeSpeech(
         engineMs: audio.synthesisMs,
       };
     }
-    if (audio) console.warn("[mirror] kokoro produced an out-of-bounds payload — hosted fallback");
+    if (audio)
+      console.warn("[mirror] local speech produced an out-of-bounds payload — hosted fallback");
     // A null result was already logged by synthesize(); the hosted path follows.
   }
 

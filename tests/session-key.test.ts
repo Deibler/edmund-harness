@@ -78,7 +78,7 @@ describe("chatIdFromKey", () => {
 });
 
 describe("isSubagentSession", () => {
-  // The MCP server uses this to withhold spawn/handoff/deep-research tools
+  // The MCP server uses this to withhold the tools that start helpers
   // from spawned workers — the depth cap that stops agent-spawns-agent
   // recursion. The EDMUND_AGENT env-flag path is exercised implicitly in the
   // real subprocess, not here.

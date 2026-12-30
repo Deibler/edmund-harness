@@ -64,9 +64,9 @@ function service(args: string, job: Job = {}): { code: number; calls: string[]; 
   writeFileSync(join(repo, "data", "db", "calls.db"), "");
   const fake = join(dir, "fake");
   mkdirSync(fake);
-  writeFileSync(join(fake, "state"), job.state ?? "loaded");
-  writeFileSync(join(fake, "polls"), "0");
-  writeFileSync(join(fake, "refused"), "0");
+  writeFileSync(join(fake, "state"), `${job.state ?? "loaded"}\n`);
+  writeFileSync(join(fake, "polls"), "0\n");
+  writeFileSync(join(fake, "refused"), "0\n");
   writeFileSync(join(fake, "calls"), "");
   const run = Bun.spawnSync(
     [
@@ -76,12 +76,16 @@ function service(args: string, job: Job = {}): { code: number; calls: string[]; 
        source "$1"
        F="$2"
        launchctl() {
-         echo "$*" | sed -e 's|gui/[0-9]*|gui/N|' -e "s|$HOME|~|" >> "$F/calls"
-         local state; state=$(cat "$F/state")
+         # No program is started here: a wait polls this twenty times over, and
+         # on a busy machine a few forks a poll took the test past its limit.
+         local line="$*" tilde='~'
+         line="\${line//gui\\/$UID/gui/N}"
+         echo "\${line//$HOME/$tilde}" >> "$F/calls"
+         local state; read -r state < "$F/state"
          case "$1" in
            print)
              if [ "$state" = unloading ]; then
-               local polls; polls=$(( $(cat "$F/polls") + 1 )); echo "$polls" > "$F/polls"
+               local polls; read -r polls < "$F/polls"; polls=$((polls + 1)); echo "$polls" > "$F/polls"
                if [ "\${STUCK:-}" != 1 ] && [ "$polls" -gt "\${UNLOAD_POLLS:-2}" ]; then echo gone > "$F/state"; return 113; fi
                state=loaded
              fi
@@ -92,7 +96,7 @@ function service(args: string, job: Job = {}): { code: number; calls: string[]; 
            bootout) [ "$state" = gone ] && return 3; echo unloading > "$F/state" ;;
            bootstrap)
              if [ "$state" != gone ]; then echo "Bootstrap failed: 5: Input/output error" >&2; return 5; fi
-             local refused; refused=$(cat "$F/refused")
+             local refused; read -r refused < "$F/refused"
              if [ "$refused" -lt "\${REFUSE_LOADS:-0}" ]; then echo $((refused + 1)) > "$F/refused"; echo "Bootstrap failed: 5: Input/output error" >&2; return 5; fi
              echo loaded > "$F/state" ;;
          esac

@@ -48,7 +48,7 @@ export function callEnvelopeBlock(input: CallEnvelopeInput): string {
     '- Say numbers, times and amounts the way they are said aloud ("seven thirty", "about twenty dollars").',
     "- When they say several things in a row, answer them together in one reply, not one by one.",
     '- Never leave them waiting in silence. Answer out loud first; anything else (remembering something, a note, a text) comes after your spoken reply. If a tool has to come first, write a few words before it ("On it.", "One sec."): they are spoken while it runs.',
-    "- On a call you cannot run commands, fetch pages or search the web yourself. Anything like that, or anything slower than a few seconds, goes to a background agent with spawn_agent; keep talking while it works. Its result comes back to you here while you're still on the call.",
+    "- On a call you cannot run commands, fetch pages or search the web yourself. Anything like that, or anything slower than a few seconds, goes to a helper with start_job; keep talking while it works. What it finds comes back to you here while you're still on the call.",
     // "(or anyone else)" stood here, and a report meant for the person who
     // asked for a call was texted to the person called (2026-11-12).
     `- send_message texts ${who}, the same person you are talking to, for anything better read than heard: a link, an address, a list. It reaches no one else; message_contact is how you tell another person something.`,

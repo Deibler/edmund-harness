@@ -42,7 +42,7 @@ import {
 } from "./incidents.ts";
 import { askJudge } from "./judge.ts";
 import { type LockdownDeps, lockdownOff, lockdownOn, runShell } from "./lockdown.ts";
-import { type Annotate, type WatchServer, serveWatch } from "./server.ts";
+import { type Annotate, type HelperPosts, type WatchServer, serveWatch } from "./server.ts";
 import { Watch } from "./service.ts";
 
 export type WatchRuntimeDeps = {
@@ -62,6 +62,8 @@ export type WatchRuntimeDeps = {
   logsDir: string;
   /** A line to put beside a tool's result (see `Annotate` in server.ts). */
   annotate?: Annotate;
+  /** What waits in the channel for a helper on Codex (see `HelperPosts`). */
+  helperPosts?: HelperPosts;
 };
 
 export type WatchRuntime = {
@@ -443,7 +445,7 @@ export function startWatch(deps: WatchRuntimeDeps): WatchRuntime {
           return { ok: false, error: `unknown action ${action}` };
       }
     },
-    deps.annotate,
+    { annotate: deps.annotate, helperPosts: deps.helperPosts },
   );
   log.info("watch", "listening for worker tool calls", { port: server.address.port });
 

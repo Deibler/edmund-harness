@@ -23,6 +23,8 @@ export type Session = {
   topics: Topics;
   /** What they have put away (state/closing.ts). */
   closed: string[];
+  /** On the page of a group (src/group/), which: there everything is looked at and nothing can be done. */
+  group: { name: string | null } | null;
   /** Whether Edmund is there to answer. */
   up: boolean;
   /** Whether the site itself can be reached. */
@@ -39,6 +41,7 @@ const NOTHING = {
   doing: {},
   topics: { items: [], sorting: false },
   closed: [],
+  group: null,
 };
 
 export const session = createStore<Session>({

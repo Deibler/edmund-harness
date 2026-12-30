@@ -1,8 +1,9 @@
-/** Reading a conversation while it goes on: where the page stands, and a reply half written. */
 import { describe, expect, test } from "bun:test";
 import { invitation } from "../dashboard/user-web/src/chat/signin/invitation.ts";
 import { standAt } from "../dashboard/user-web/src/chat/thread/follow.ts";
 import { plainWords } from "../dashboard/user-web/src/lib/format.ts";
+/** Reading a conversation while it goes on: where the page stands, and a reply half written. */
+import { isBoard } from "../dashboard/user-web/src/lib/gl/liquid.ts";
 import { closeMarks, withoutEmptyBullet } from "../dashboard/user-web/src/lib/writing.ts";
 
 describe("where the page stands", () => {
@@ -73,4 +74,11 @@ describe("a reply half written", () => {
   for (const [name, text, shown] of cases) {
     test(name, () => expect(closeMarks(text)).toBe(shown));
   }
+});
+
+test("a button and a field with its button are filled; a board is filled where it says", () => {
+  // As React writes `data-drop` with no value.
+  const plain = "true";
+  expect([[plain], [plain, plain]].map(isBoard)).toEqual([false, false]);
+  expect([["clear"], ["metal", ""], ["", "", ""]].map(isBoard)).toEqual([true, true, true]);
 });

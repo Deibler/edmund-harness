@@ -37,6 +37,7 @@ export type MirrorSection = {
   model: string;
   effort: "" | "low" | "medium" | "high" | "xhigh" | "max";
   default_ttl_seconds: number;
+  compact_at_tokens: number;
 };
 
 export type RadarOmegaSection = {
@@ -66,6 +67,8 @@ const MIRROR_DEFAULTS: MirrorSection = {
   model: "",
   effort: "",
   default_ttl_seconds: 300,
+  // Read by core's compaction, so the default has to live here too.
+  compact_at_tokens: 80_000,
 };
 
 const RADAROMEGA_DEFAULTS: RadarOmegaSection = {

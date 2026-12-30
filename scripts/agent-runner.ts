@@ -3,53 +3,72 @@
  * Worker that wraps a single sub-agent model invocation.
  *
  * Args (via env, since we launch detached):
- *   AGENT_ID, AGENT_TASK, AGENT_SANDBOX, AGENT_RESULT, AGENT_LOG,
+ *   AGENT_ID, AGENT_SANDBOX, AGENT_RESULT, AGENT_LOG,
  *   EDMUND_DATA_DIR (for agents.db + mcp.json)
  *
  * Lifecycle:
  *   1. Claim the agents row (pending → running, pid=self). A row already
  *      settled (the reaper gave up on a slow start, or a cancel) exits here.
- *   2. Spawn the CLI selected by EDMUND_AGENT_MODEL with the task as user
- *      prompt and a focused system prompt (no iMessage persona — the agent
- *      is a worker, not Edmund).
- *   3. Stream stdout to log; capture the final assistant text; stamp a
- *      heartbeat on the row so the reaper can tell quiet from working.
- *   4. Write final text to the result file.
- *   5. Settle the row (status=done|failed) and, if this runner settled it,
- *      wake the parent. SIGTERM (reaper, cancel) writes what the agent had so
- *      far as a partial result instead.
+ *   2. Spawn the CLI selected by EDMUND_AGENT_MODEL with the task and where
+ *      its job stands, and a focused system prompt (agents/helper-prompt.ts:
+ *      the agent is a helper, not Edmund).
+ *   3. Pass on what is posted in the job's channel as it works, stream its
+ *      output to the log, and stamp a heartbeat on the row so the reaper can
+ *      tell quiet from working.
+ *   4. Write what it handed in to the result file and settle the row. It is
+ *      done only if it called finish_work; one that stopped without is asked
+ *      once, and then has failed, with its last words kept. Edmund hears of
+ *      either from the job's channel (agents/news.ts). SIGTERM (reaper,
+ *      cancel) writes what the agent had so far as a partial result instead.
  *
  * An agent whose row names an engine (types.ts AgentEngine) runs that
  * engine's CLI instead: the integration that provides it says how
  * (contracts.ts AgentEngineContract), in the conversation's folder, with the
  * brief beside the agent (brief.md) as its rules, and hands back what the run
- * generated before the parent is woken.
+ * generated. It has none of our tools, so its clean exit hands its work in.
  *
- * The parent can message a running agent (agents/inbox.ts). What arrives is
- * delivered when the CLI's current run ends, by carrying its conversation on
- * with the messages; a message marked interrupt stops the current step first.
+ * A helper that is a copy of the conversation (agents/copy.ts) runs what that
+ * conversation runs, on a fork of it and in its folder, with a helper's tools.
+ *
+ * A Claude helper hears a post at its next step (agents/live-input.ts). A
+ * Codex one hears it at its next step through the watch's hook
+ * (src/watch/server.ts), an engine when its current run ends, and both hear
+ * an urgent one by being stopped and carried on with it.
  *
  * A run can be cut off without being ended: the machine shuts down, or
  * `edmund stop` pauses it. Nobody settled the row then, so this runner leaves
  * it active and marked, and the next daemon starts a runner for it again
  * (src/agents/resume.ts) with AGENT_RESUMED=1 and, when the CLI had named its
  * conversation, AGENT_RESUME_SESSION: the same conversation is continued
- * rather than the task begun again.
- *
- * The parent Edmund process polls agents.db via list_agents / check_agent
- * / read_agent_result to see progress and surface results to the user.
+ * rather than the task begun again. A helper that had ended and that Edmund
+ * has more for is started the same way, with AGENT_MORE=1 instead.
  */
 
 import { type ChildProcess, spawn } from "node:child_process";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { followUpPrompt, peekInbox, takeInbox } from "../src/agents/inbox.ts";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { postAsHelper } from "../src/agents/channel.ts";
+import { copyArgs, copyModel, costCarried, readCopy } from "../src/agents/copy.ts";
+import { startAgainIfSpokenTo } from "../src/agents/direct.ts";
+import { Feed } from "../src/agents/feed.ts";
+import {
+  BEGUN_AGAIN_NOTE,
+  HAND_IN_PROMPT,
+  MORE_PROMPT,
+  NOT_CONTINUED_NOTE,
+  RESUME_PROMPT,
+  STEP_STOPPED_PROMPT,
+  firstPrompt,
+  helperSystemPrompt,
+} from "../src/agents/helper-prompt.ts";
+import { JobStore } from "../src/agents/job-store.ts";
+import { LiveInput } from "../src/agents/live-input.ts";
 import { agentRecorder } from "../src/agents/record.ts";
 import {
   agentBriefPath,
   configuredAgentModel,
-  notifyParent,
   parentSandboxOf,
+  settled,
 } from "../src/agents/spawn.ts";
 import { AgentStore } from "../src/agents/store.ts";
 import { MODEL_ENGINE } from "../src/agents/types.ts";
@@ -64,7 +83,6 @@ import {
   parseCodexJsonLine,
 } from "../src/codex/runner.ts";
 import { type Config, loadConfig } from "../src/config/config.ts";
-import { CronStore } from "../src/cron/store.ts";
 import type { AgentEngineRun } from "../src/integrations/contracts.ts";
 import { loadEngine } from "../src/integrations/engines.ts";
 import { initRegistryFromConfig } from "../src/integrations/registry.ts";
@@ -75,10 +93,12 @@ import {
   isolatedSettingsArgs,
   workerSettings,
 } from "../src/model/direct-env.ts";
+import { helperMcpConfig } from "../src/model/mcp-config.ts";
 import type { ModelEffort } from "../src/model/profile.ts";
 import {
   type HostAccess,
   disallowedBuiltinTools,
+  parseSessionTier,
   pluginDirArgs,
   pluginDirsFromEnv,
 } from "../src/security/policy.ts";
@@ -88,12 +108,12 @@ import {
   type PlanTokens,
   planTokensSince,
   recordSpend,
+  resumedRunSpend,
 } from "../src/spend/ledger.ts";
 import { installLogSinkFromEnv } from "../src/util/log-sink.ts";
 import { log } from "../src/util/log.ts";
 
 const id = must("AGENT_ID");
-const task = must("AGENT_TASK");
 const sandbox = must("AGENT_SANDBOX");
 const resultPath = must("AGENT_RESULT");
 const logPath = must("AGENT_LOG");
@@ -103,60 +123,8 @@ const dataDir = must("EDMUND_DATA_DIR");
 // lifecycle shows up in the shared audit trail (the per-agent agent.log
 // still captures the full stream; this just surfaces lifecycle hits).
 installLogSinkFromEnv(`agent[${id}] `, { session: `agent:${id}` });
-log.info("agent", "runner starting", { id, task: task.slice(0, 120) });
-
-const store = new AgentStore(dataDir);
-if (!store.claimRunning(id, process.pid)) {
-  log.info("agent", "row already settled before start; not running", { id });
-  process.exit(0);
-}
-
-const hostAccessFromEnv: HostAccess =
-  process.env.EDMUND_HOST_ACCESS === "full" ? "full" : "sandboxed";
-
-// Which CLI runs this agent, from the row, so a run resumed after a restart
-// runs on the engine it began on.
-const engineName = store.get(id)?.engine ?? MODEL_ENGINE;
-const engineRun: AgentEngineRun | null =
-  engineName === MODEL_ENGINE ? null : await prepareEngineRun(engineName);
-
-const mcpConfig = join(dataDir, "run", "mcp.json");
-const teamShared = process.env.AGENT_TEAM_SHARED;
-const teamId = process.env.AGENT_TEAM_ID;
-const role = process.env.AGENT_ROLE;
-
-const teamLines = teamShared
-  ? [
-      ``,
-      `You are part of an agent team (team_id: ${teamId}, role: ${role ?? "member"}).`,
-      `Team shared scratch: ${teamShared}`,
-      `- READ from ${teamShared} at startup to pick up work other members have already deposited.`,
-      `- WRITE intermediate deliverables there (e.g. \`${teamShared}/scout-links.json\`) so downstream teammates can consume them.`,
-      `- Name files by role so readers know what's what (\`<role>-<artifact>.<ext>\`).`,
-      `- Don't poll: do your part, drop your output in shared, produce your final text, exit.`,
-    ]
-  : [];
-
-const systemPrompt = [
-  `You are a sub-agent working on behalf of Edmund's iMessage assistant.`,
-  `You are NOT Edmund and NOT talking to a user directly; your parent will relay results.`,
-  ``,
-  `Task:`,
-  task,
-  ``,
-  `Your scratch workspace: ${sandbox}`,
-  ...teamLines,
-  ``,
-  "Instructions:",
-  "- Do the task in as few steps as possible. Use skills when relevant (call list_skills).",
-  "- Read web pages with web_fetch, not curl or a script: when a site turns it away it tries other readers, and a script stops there. A page it could not read is not to be forced: use another source.",
-  "- The send_message and send_attachment tools will not reach the user from here; don't call them. Produce your output as your final assistant text. It will be written to your result file and returned to the parent.",
-  `- Be concise. Your final text IS the deliverable. If the task is "summarize X", reply with the summary. If it's "research X and list sources", reply with the list.`,
-  "- If the task is impossible or needs clarification, say so in your final text. Don't loop on dead ends.",
-].join("\n");
-
 // Appended, never reopened empty: a resumed run adds to the log of the run
-// that was cut off.
+// that was cut off. Up here, because a run that cannot start says why in it.
 const appendLog = (line: string): void => {
   try {
     appendFileSync(logPath, `${new Date().toISOString()} ${line}\n`);
@@ -165,12 +133,51 @@ const appendLog = (line: string): void => {
   }
 };
 
+const store = new AgentStore(dataDir);
+if (!store.claimRunning(id, process.pid)) {
+  log.info("agent", "row already settled before start; not running", { id });
+  process.exit(0);
+}
+const helper = store.get(id)!;
+const task = helper.task;
+log.info("agent", "runner starting", { id, name: helper.name, task: task.slice(0, 120) });
+const jobs = new JobStore(store);
+const job = helper.teamId ? jobs.get(helper.teamId) : null;
+/** What it has not read in its job's channel. */
+const feed = job ? new Feed(jobs, job.id, id) : null;
+const handedIn = (): boolean => store.get(id)?.reportSeq != null;
+
+const hostAccessFromEnv: HostAccess =
+  process.env.EDMUND_HOST_ACCESS === "full" ? "full" : "sandboxed";
+
+// Which CLI runs this agent, from the row, so a run resumed after a restart
+// runs on the engine it began on.
+const engineName = helper.engine;
+const engineRun: AgentEngineRun | null =
+  engineName === MODEL_ENGINE ? null : await prepareEngineRun(engineName);
+
+/** Set when it carries on a copy of the conversation that started it. */
+const copy = helper.copy ? readCopy(resolve(sandbox)) : null;
+if (helper.copy && !copy)
+  failBeforeStart("the copy of the conversation it was to start from is gone");
+
+const mcpConfig = helperMcpConfig(dataDir, parseSessionTier(process.env.EDMUND_SESSION_TIER));
+const teamShared = process.env.AGENT_TEAM_SHARED;
+const systemPrompt = helperSystemPrompt(helper, job, teamShared);
+/** What was said and settled where the work came from (mcp/tools/helper-background.ts). */
+const background =
+  !engineRun && existsSync(agentBriefPath(resolve(sandbox)))
+    ? readFileSync(agentBriefPath(resolve(sandbox)), "utf8")
+    : "";
+
 appendLog(`[agent-runner] id=${id} pid=${process.pid} starting`);
 
 /** For the spend ledger and the log. An engine's CLI reports its own at init. */
-let model = engineRun ? engineRun.model : configuredAgentModel();
+let model = engineRun ? engineRun.model : copy ? copyModel(copy) : configuredAgentModel();
 const effort = modelEffort(process.env.EDMUND_AGENT_EFFORT ?? process.env.EDMUND_EFFORT);
-const backend = engineRun ? "engine" : backendForModel(model);
+const backend = engineRun ? "engine" : copy ? "claude" : backendForModel(model);
+/** What a copy had cost before it was one: the CLI counts on from there. */
+const carriedUsd = copy ? costCarried(copy) : undefined;
 /**
  * The Codex invocation, for a new thread or to carry one on. The thread is
  * kept (not ephemeral): a run that is cut off, or that its parent sends a
@@ -193,53 +200,61 @@ const codexArgs = (resumeSessionId?: string): string[] =>
     // tool calls too, as it does a Claude sub-agent's (workerSettings below).
     watchHooks: codexWatchHookArgs(readWatchAddress(dataDir), `agent:${id}`),
   });
+/** The settings of a helper's own process. It has the same shell its parent has,
+ *  so the watch sees its tool calls too. No compaction hook: it has no chat to
+ *  restore. */
+const ownSettings = isolatedSettingsArgs(
+  workerSettings(dataDir, `agent:${id}`, { postCompact: false }),
+);
 const args = engineRun
   ? engineRun.args()
   : backend === "codex"
     ? codexArgs()
-    : [
-        "-p",
-        "--output-format",
-        "stream-json",
-        "--input-format",
-        "text",
-        "--verbose",
-        "--permission-mode",
-        "bypassPermissions",
-        // Same host-access policy as the parent worker: the daemon put the
-        // mode in the environment the MCP server (which spawned us) inherits.
-        "--disallowedTools",
-        disallowedBuiltinTools(hostAccessFromEnv, false),
-        "--model",
-        model,
-        "--effort",
-        effort,
-        "--mcp-config",
-        mcpConfig,
-        // Only the file's servers — don't inherit user/project MCP servers.
-        "--strict-mcp-config",
-        // A sub-agent has the same shell its parent has, so the watch sees
-        // its tool calls too. No compaction hook: it has no chat to restore.
-        ...isolatedSettingsArgs(
-          workerSettings(dataDir, `agent:${id}`, {
-            postCompact: false,
-          }),
-        ),
-        ...pluginDirArgs(
-          pluginDirsFromEnv(process.env.EDMUND_PLUGIN_DIRS),
-          hostAccessFromEnv,
-          false,
-        ),
-        "--append-system-prompt",
-        systemPrompt,
-      ];
+    : copy
+      ? copyArgs(copy, ["--mcp-config", mcpConfig, ...ownSettings])
+      : [
+          "-p",
+          "--output-format",
+          "stream-json",
+          // Its input stays open: posts in the channel reach it as it works
+          // (agents/live-input.ts).
+          "--input-format",
+          "stream-json",
+          "--replay-user-messages",
+          "--verbose",
+          "--permission-mode",
+          "bypassPermissions",
+          // Same host-access policy as the parent worker: the daemon put the
+          // mode in the environment the MCP server (which spawned us) inherits.
+          "--disallowedTools",
+          disallowedBuiltinTools(hostAccessFromEnv, false),
+          "--model",
+          model,
+          "--effort",
+          effort,
+          "--mcp-config",
+          mcpConfig,
+          // Only the file's servers — don't inherit user/project MCP servers.
+          "--strict-mcp-config",
+          ...ownSettings,
+          ...pluginDirArgs(
+            pluginDirsFromEnv(process.env.EDMUND_PLUGIN_DIRS),
+            hostAccessFromEnv,
+            false,
+          ),
+          "--append-system-prompt",
+          systemPrompt,
+        ];
 
 // Started again after being cut off (see the header).
 const resumed = process.env.AGENT_RESUMED === "1";
-const resumeSession = resumed ? process.env.AGENT_RESUME_SESSION?.trim() || null : null;
+/** It had ended, and Edmund has more for it (store.reopen). */
+const more = process.env.AGENT_MORE === "1";
+const resumeSession = resumed || more ? process.env.AGENT_RESUME_SESSION?.trim() || null : null;
 /** A conversation this agent was started to carry on (AgentInput.continueSession),
  *  on its first start only: a later one resumes its own. */
-const continueSession = !resumed ? process.env.AGENT_CONTINUE_SESSION?.trim() || null : null;
+const continueSession =
+  !resumed && !more ? process.env.AGENT_CONTINUE_SESSION?.trim() || null : null;
 /** Flags that carry the named conversation on. A conversation the other CLI
  *  made cannot be opened ([claude].agent_model changed in between): that run
  *  fails at once and the task is begun fresh, below. */
@@ -250,24 +265,15 @@ const resumeArgs = (session: string): string[] =>
       ? codexArgs(session)
       : ["--resume", session, ...args];
 
-/** What a resumed conversation is told. Its task is still in its system prompt. */
-const RESUME_PROMPT = [
-  "You were stopped part-way through this task when the machine or the assistant's service was restarted, and you have now been started again.",
-  "Nothing you had running survived: a command that was in flight did not finish, and any background process you started is gone.",
-  "Your conversation so far is above and your files are on disk. Check what is already done, then carry on from where you stopped and finish the task.",
-  "Your final text is still the deliverable.",
-].join(" ");
 /** An engine's CLI is given its task as the prompt, not in a system prompt,
  *  so a resumed one is told it again. */
-const resumePrompt = engineRun ? `${RESUME_PROMPT}\n\nThe task, again:\n${task}` : RESUME_PROMPT;
-/** What a continuation is told when the conversation it was to carry on is gone. */
-const NOT_CONTINUED_NOTE =
-  "(This was meant to carry on an earlier conversation, which could not be opened. Work from this task and the files already in your working directory.)";
-/** At most this many rounds of messages are delivered to one run. */
+const resumePrompt = engineRun
+  ? `${RESUME_PROMPT}\n\nThe task, again:\n${task}`
+  : more
+    ? MORE_PROMPT
+    : RESUME_PROMPT;
+/** At most this many rounds of posts are delivered to a CLI that takes one prompt. */
 const MAX_FOLLOW_UPS = 20;
-/** What a task begun again is told, when its conversation could not be continued. */
-const BEGUN_AGAIN_NOTE =
-  "(An earlier run of this task was cut off by a restart before it finished. Your workspace may already hold work from it: look before redoing anything.)";
 
 /** What the CLI prints when the model it was given does not exist or is not
  *  available to this account. Ten agents failed this way. */
@@ -277,8 +283,8 @@ const MODEL_UNAVAILABLE =
 let lastAssistantText = "";
 /** What the Codex run now going has written, working notes included. */
 let codexMessages: CodexAgentMessage[] = [];
-/** What Codex said went wrong, when the run ended on an error and not an answer. */
-let codexError: string | null = null;
+/** What the CLI said went wrong, when the run ended on an error. */
+let runError: string | null = null;
 /** Whether the CLI process now running has said anything as the assistant. */
 let sawAssistant = false;
 let reportedCostUsd: number | null = null;
@@ -293,13 +299,13 @@ let lastStderr = "";
 /** The files the engine's run left (finishEngine), once asked. Declared up
  *  here: the run settles in top-level code before the functions below. */
 let engineFiles: string[] | null = null;
-/** Set when this runner stopped the CLI to deliver a message marked interrupt. */
-let interruptedForInbox = false;
+/** Set when this runner stopped a CLI that takes one prompt, for an urgent post. */
+let interruptedForPost = false;
 const runnerStartedAt = Date.now();
 // Liveness for the reaper: any CLI output counts. One write per interval.
 const HEARTBEAT_EVERY_MS = 10_000;
-/** How often a running CLI's inbox is checked for a message marked interrupt. */
-const INBOX_POLL_MS = 2_000;
+/** How often a running helper's channel is looked at. */
+const CHANNEL_POLL_MS = 1_000;
 let lastHeartbeatMs = 0;
 const heartbeat = (): void => {
   const now = Date.now();
@@ -318,16 +324,34 @@ let stopping = false;
 const record = agentRecorder(dirname(logPath));
 
 let proc: ChildProcess | null = null;
+/** The open input of the Claude run now going. */
+let live: LiveInput | null = null;
+/** What a CLI that takes one prompt was given to read, until it answers. */
+let givenTo = 0;
 
-/** Run the CLI once on a prompt, and resolve with its exit code. */
-function runCli(cliArgs: string[], prompt: string): Promise<number | null> {
+/** The CLI said our tool server did not come up. Without it a helper can work
+ *  and cannot post, ask or hand anything in. */
+let toolsMissing = false;
+const HARNESS_SERVER = "edmund-harness";
+
+/** Run the CLI on a prompt, and resolve with its exit code. `upTo` is how far
+ *  in the channel the prompt reads. */
+async function runCli(cliArgs: string[], prompt: string, upTo = 0): Promise<number | null> {
+  const code = await runOnce(cliArgs, prompt, upTo);
+  if (!toolsMissing || sawAssistant || stopping) return code;
+  appendLog("[agent-runner] its tools did not load; starting the CLI once more");
+  return runOnce(cliArgs, prompt, upTo);
+}
+
+function runOnce(cliArgs: string[], prompt: string, upTo: number): Promise<number | null> {
   return new Promise((done) => {
     sawAssistant = false;
     codexMessages = [];
-    codexError = null;
+    runError = null;
     let stdoutBuf = "";
-    interruptedForInbox = false;
-    const cwd = engineRun ? engineRun.cwd : resolve(sandbox);
+    interruptedForPost = false;
+    // A conversation is found by the folder it was had in, so a copy works there.
+    const cwd = engineRun ? engineRun.cwd : copy ? copy.cwd : resolve(sandbox);
     const sessionEnv = {
       EDMUND_SESSION_KEY: `agent:${id}`,
       EDMUND_TASK: "",
@@ -346,21 +370,37 @@ function runCli(cliArgs: string[], prompt: string): Promise<number | null> {
       },
     );
     proc = child;
-    // A message marked interrupt stops the current step (SIGINT keeps the
-    // conversation up to its last finished step); it is delivered next.
-    const inboxWatch = setInterval(() => {
-      if (interruptedForInbox || stopping) return;
-      if (peekInbox(sandbox).some((m) => m.interrupt)) {
-        interruptedForInbox = true;
-        appendLog("[agent-runner] interrupting the CLI to deliver a message");
+    // A CLI that dies with a message half written to it is its exit's to report.
+    child.stdin?.on("error", (err) => appendLog(`[agent-runner] input: ${err.message}`));
+    let watch: ReturnType<typeof setInterval>;
+    if (backend === "claude") {
+      const input = new LiveInput(
+        (line) => child.stdin?.write(line),
+        () => child.stdin?.end(),
+        feed,
+        handedIn,
+        (what) => appendLog(`[agent-runner] ${what}`),
+      );
+      live = input;
+      input.send(prompt, upTo);
+      watch = setInterval(() => input.poll(), CHANNEL_POLL_MS);
+    } else {
+      live = null;
+      givenTo = upTo;
+      child.stdin?.write(prompt);
+      child.stdin?.end();
+      // An urgent post stops the current step (SIGINT keeps the conversation
+      // up to its last finished step); it is delivered next.
+      watch = setInterval(() => {
+        if (interruptedForPost || stopping || !feed?.next({ after: givenTo })?.urgent) return;
+        interruptedForPost = true;
+        appendLog("[agent-runner] interrupting the CLI to deliver an urgent post");
         try {
           child.kill("SIGINT");
         } catch {}
-      }
-    }, INBOX_POLL_MS);
-    child.on("exit", () => clearInterval(inboxWatch));
-    child.stdin?.write(prompt);
-    child.stdin?.end();
+      }, CHANNEL_POLL_MS);
+    }
+    child.on("exit", () => clearInterval(watch));
     child.stdout?.on("data", (chunk: Buffer) => {
       heartbeat();
       stdoutBuf += chunk.toString("utf8");
@@ -375,11 +415,19 @@ function runCli(cliArgs: string[], prompt: string): Promise<number | null> {
       appendLog(`[stderr] ${chunk}`);
     });
     child.on("error", (err) => {
-      appendLog(`[agent-runner] the CLI could not be started: ${err.message}`);
+      clearInterval(watch);
+      lastStderr = `the CLI could not be started: ${err.message}`;
+      appendLog(`[agent-runner] ${lastStderr}`);
       done(127);
     });
     child.on("exit", (code) => done(code));
   });
+}
+
+/** The model has begun to answer: it has what its prompt told it. */
+function answered(): void {
+  sawAssistant = true;
+  if (givenTo > 0) feed?.seen(givenTo);
 }
 
 function readLine(line: string): void {
@@ -405,8 +453,13 @@ function readLine(line: string): void {
       } catch (err) {
         appendLog(`[agent-runner] could not record the session id: ${String(err).slice(0, 200)}`);
       }
+      toolsMissing =
+        evt.mcp_servers?.some((s) => s.name === HARNESS_SERVER && s.status === "failed") ?? false;
+      if (toolsMissing && !sawAssistant) proc?.kill("SIGTERM");
+    } else if (evt.type === "user" && evt.isReplay && evt.uuid) {
+      live?.taken(evt.uuid);
     } else if (evt.type === "assistant" && evt.message?.content) {
-      sawAssistant = true;
+      answered();
       for (const part of evt.message.content) {
         if (part.type === "text" && typeof part.text === "string") {
           lastAssistantText = part.text;
@@ -415,6 +468,8 @@ function readLine(line: string): void {
     } else if (evt.type === "result") {
       if (typeof evt.result === "string") lastAssistantText = evt.result;
       if (typeof evt.total_cost_usd === "number") reportedCostUsd = evt.total_cost_usd;
+      runError = evt.is_error ? (evt.result ?? evt.subtype ?? "the CLI reported an error") : null;
+      live?.turnEnded(evt.is_error === true);
     } else if (backend === "codex") {
       readCodexEvent(parseCodexJsonLine(line));
     }
@@ -438,13 +493,13 @@ function readCodexEvent(event: CodexJsonEvent | null): void {
     event.item?.type === "agent_message" &&
     typeof event.item.text === "string"
   ) {
-    sawAssistant = true;
+    answered();
     codexMessages.push({ text: event.item.text, phase: event.item.phase });
     // The deliverable is the final answer. A working note stands in only
     // while there is no answer, so a run stopped part-way keeps what it had.
     lastAssistantText = codexTurnReply(codexMessages).reply || event.item.text;
   } else if (event.type === "turn.completed") {
-    codexError = null;
+    runError = null;
     codexTotals =
       codexThreadTotals({
         input_tokens: event.usage?.input_tokens,
@@ -452,7 +507,7 @@ function readCodexEvent(event: CodexJsonEvent | null): void {
         output_tokens: event.usage?.output_tokens,
       }) ?? codexTotals;
   } else if (event.type === "turn.failed" || event.type === "error") {
-    codexError =
+    runError =
       typeof event.error === "string"
         ? event.error
         : (event.error?.message ?? event.message ?? "codex reported an error");
@@ -472,9 +527,7 @@ process.on("SIGTERM", () => {
   if (stopping) return;
   stopping = true;
   const row = store.get(id);
-  const active = row?.status === "pending" || row?.status === "running";
-  if (active) {
-    store.markInterrupted(id);
+  if (store.markInterrupted(id, process.pid)) {
     appendLog("[agent-runner] SIGTERM with the run still active: cut off, to be resumed");
   } else {
     const why = row?.stopReason ?? "stopped by a signal before it finished";
@@ -487,30 +540,45 @@ process.on("SIGTERM", () => {
   process.exit(143);
 });
 
-const freshArgs = args;
+/** A prompt with what came in the channel meanwhile, and how far it reads. */
+function withUnread(prompt: string): [string, number] {
+  const unread = feed?.next();
+  return unread ? [`${prompt}\n\n${unread.text}`, unread.upTo] : [prompt, 0];
+}
+/** Begin the task: it, what lies behind it, and where the job stands. */
+function begin(note = ""): Promise<number | null> {
+  const upTo = job ? jobs.lastSeq(job.id) : 0;
+  const prompt = firstPrompt(jobs, helper, job, { background, sharedDir: teamShared });
+  const from = copy ? ["--resume", copy.session, "--fork-session", ...args] : args;
+  return runCli(from, prompt + (note && `\n\n${note}`), upTo);
+}
+
 let exitCode: number | null;
 if (resumeSession) {
   appendLog(`[agent-runner] resuming conversation ${resumeSession}`);
-  log.info("agent", "resuming a run that was cut off", { id, session: resumeSession });
-  exitCode = await runCli(resumeArgs(resumeSession), resumePrompt);
-  if (exitCode !== 0 && !sawAssistant && !stopping) {
+  log.info("agent", more ? "taking up a helper's work again" : "resuming a run that was cut off", {
+    id,
+    session: resumeSession,
+  });
+  exitCode = await runCli(resumeArgs(resumeSession), ...withUnread(resumePrompt));
+  if (exitCode !== 0 && !sawAssistant && !toolsMissing && !stopping) {
     // The conversation is not there to continue (its transcript was removed,
     // or was never written). The workspace is, so the task is begun again.
     appendLog("[agent-runner] the conversation could not be resumed; beginning the task again");
-    exitCode = await runCli(freshArgs, `${task}\n\n${BEGUN_AGAIN_NOTE}`);
+    exitCode = await begin(more ? NOT_CONTINUED_NOTE : BEGUN_AGAIN_NOTE);
   }
 } else if (continueSession) {
   appendLog(`[agent-runner] carrying on conversation ${continueSession}`);
-  exitCode = await runCli(resumeArgs(continueSession), task);
-  if (exitCode !== 0 && !sawAssistant && !stopping) {
+  exitCode = await runCli(resumeArgs(continueSession), ...withUnread(task));
+  if (exitCode !== 0 && !sawAssistant && !toolsMissing && !stopping) {
     appendLog("[agent-runner] the conversation could not be carried on; beginning the task fresh");
-    exitCode = await runCli(freshArgs, `${task}\n\n${NOT_CONTINUED_NOTE}`);
+    exitCode = await begin(NOT_CONTINUED_NOTE);
   }
 } else {
   if (resumed) log.info("agent", "beginning again a run that was cut off", { id });
-  exitCode = await runCli(freshArgs, resumed ? `${task}\n\n${BEGUN_AGAIN_NOTE}` : task);
+  exitCode = await begin(resumed ? BEGUN_AGAIN_NOTE : "");
 }
-exitCode = await deliverFollowUps(exitCode);
+if (backend !== "claude") exitCode = await deliverFollowUps(exitCode);
 // A shutdown signals the CLI and this runner together, and the CLI's exit can
 // be seen before the runner's own signal is. Settling at once would record a
 // run that was cut off as one that failed. The handler above exits when the
@@ -523,126 +591,124 @@ if (!stopping && store.get(id)?.interruptedAt != null) {
 }
 if (!stopping) settle(exitCode);
 
+/**
+ * The run is over. Only `finish_work` makes it done: a helper that ended any
+ * other way did not hand its work in, however finished its words read. An
+ * engine's CLI has no tools of ours, so its exit is what says so for it.
+ */
 function settle(code: number | null): void {
-  // A Codex run that fails says why in an error event, not as the assistant.
-  const raw = lastAssistantText.trim() || (code !== 0 ? (codexError ?? "").trim() : "");
-  const modelUnavailable = MODEL_UNAVAILABLE.test(raw);
-  const text = modelUnavailable
-    ? `This sub-agent could not start: the configured agent model (${model}) is unavailable to the CLI, which said: "${raw}". Spawning another agent will fail the same way. Do the work yourself, and tell the operator to fix [claude].agent_model in config.toml.`
-    : raw ||
-      (lastStderr
-        ? `(agent produced no final text; the CLI's last error output: ${lastStderr})`
-        : "(agent produced no final text)");
   const files = finishEngine();
-  // A message that arrived as the run ended was never heard; say so.
-  const unheard = takeInbox(sandbox);
-  writeFileSync(resultPath, text + filesSection(files));
-  const status = code === 0 ? "done" : "failed";
-  const settledHere =
-    store.finishIfActive(
-      id,
-      status,
-      code,
-      modelUnavailable ? `agent model ${model} is unavailable` : null,
-    ) !== null;
+  const words = lastAssistantText.trim();
+  if (engineRun && code === 0 && words && !handedIn()) {
+    postAsHelper(jobs, helper, {
+      kind: "done",
+      body: { result: words, files, unchecked: "it cannot say; look the work over" },
+    });
+  }
+  const seq = store.get(id)?.reportSeq;
+  const report = seq ? jobs.getPost(seq) : null;
+  const result = report?.kind === "done" ? report.body.result : words;
+  writeFileSync(resultPath, (result || "(it left no words)") + filesSection(files));
+  const why = report ? null : whyNot(code, runError ?? "");
+  const settledHere = store.immediate(() => {
+    // Only from `running`: one that was stopped and given more to do since is
+    // waiting for its next runner.
+    if (!store.finishIfActive(id, report ? "done" : "failed", code, why, "running")) return false;
+    if (report && startAgainIfSpokenTo(jobs, helper)) {
+      appendLog("[agent-runner] Edmund wrote as it ended; it goes on with that");
+    }
+    return true;
+  });
   // The reaper or a cancel settled the row and signalled the whole group,
   // and the CLI's exit reached this runner before its own SIGTERM did: the
-  // handler above never runs. Without its note the parent hears "stopped"
-  // and reads a result that looks complete.
+  // handler above never runs.
   const stoppedBy = settledHere ? null : (store.get(id)?.stopReason ?? null);
   if (stoppedBy) writeFileSync(resultPath, stoppedResult(stoppedBy) + filesSection(files));
   appendLog(
-    `[agent-runner] exit code=${code} status=${status} result_chars=${text.length}${reportedCostUsd !== null ? ` cost_usd=${reportedCostUsd.toFixed(4)}` : ""}${settledHere ? "" : " (already settled elsewhere)"}`,
+    `[agent-runner] exit code=${code} ${report ? "work handed in" : `failed: ${why}`}${reportedCostUsd !== null ? ` cost_usd=${reportedCostUsd.toFixed(4)}` : ""}${settledHere ? "" : " (already settled elsewhere)"}`,
   );
-  // Spend accounting: persist the CLI-reported cost on the agent row and
-  // ledger it against the PARENT session (that's the conversation that
-  // asked for this work).
+  bookSpend();
+  if (settledHere) settled(store, dataDir, id);
+  process.exit(stoppedBy ? 143 : report ? 0 : (code ?? 1) || 1);
+}
+
+/** Why a run that handed nothing in ended. */
+function whyNot(code: number | null, said: string): string {
+  if (toolsMissing) {
+    return "its tool server did not start, so it could not post, ask or hand anything in. That is a fault here and not in the task: do the work yourself, and tell the operator";
+  }
+  if (MODEL_UNAVAILABLE.test(said || lastAssistantText)) {
+    return `the configured agent model (${model}) is unavailable to the CLI, and another helper would fail the same way: do the work yourself, and tell the operator to fix [claude].agent_model in config.toml. It said: ${(said || lastAssistantText).slice(0, 300)}`;
+  }
+  if (said) return `its CLI reported: ${said.slice(0, 300)}`;
+  if (code !== 0) return `its CLI exited with ${code}${lastStderr ? `: ${lastStderr}` : ""}`;
+  return "it ended without reporting: it never called finish_work, and was asked to once";
+}
+
+/** The run's cost, against the conversation that asked for the work. */
+function bookSpend(): void {
   try {
     if (reportedCostUsd !== null) store.setCostUsd(id, reportedCostUsd);
-    const agentRow = store.get(id);
-    if (agentRow) {
-      recordSpend(dataDir, {
-        sessionKey: agentRow.parentSessionKey,
-        // A page built for an ideation counts against the ideation budget
-        // (src/ideation/ideator.ts weeklyIdeationSpend), not as an ordinary agent.
-        subsystem: process.env.EDMUND_SPEND_SUBSYSTEM === "ideation" ? "ideation" : "agent",
-        model,
-        costUsd: reportedCostUsd,
-        ...(backend === "codex"
-          ? {
-              planTokens: planTokensSince(codexTotalsBefore, codexTotals),
-              planAllowance: codexThread ? allowanceForThread(codexThread) : null,
-            }
-          : {}),
-        durMs: Date.now() - runnerStartedAt,
-      });
-    }
+    recordSpend(dataDir, {
+      sessionKey: helper.parentSessionKey,
+      // A page built for an ideation counts against the ideation budget
+      // (src/ideation/ideator.ts weeklyIdeationSpend), not as an ordinary agent.
+      subsystem: job?.quiet ? "ideation" : "agent",
+      model,
+      costUsd: reportedCostUsd,
+      // Claude reports what its conversation has cost since it began, so a run
+      // that carried one on is booked by the rise.
+      ...(backend === "claude" && reportedCostUsd !== null
+        ? resumedRunSpend({
+            ok: true,
+            totalCostUsd: reportedCostUsd,
+            claudeSessionId: store.get(id)?.cliSessionId ?? undefined,
+            resumedProcess: Boolean(resumeSession ?? continueSession),
+            carriedUsd,
+          })
+        : {}),
+      ...(backend === "codex"
+        ? {
+            planTokens: planTokensSince(codexTotalsBefore, codexTotals),
+            planAllowance: codexThread ? allowanceForThread(codexThread) : null,
+          }
+        : {}),
+      durMs: Date.now() - runnerStartedAt,
+    });
   } catch (err) {
     appendLog(`[agent-runner] spend accounting error: ${String(err).slice(0, 200)}`);
   }
-
-  // Proactive delivery: wake the parent so Edmund relays the result. Only
-  // the runner that settled the row reports it (the reaper or a cancel may
-  // have got there first), and a team reports once, when it has settled.
-  if (settledHere) {
-    const agent = store.get(id);
-    if (agent) {
-      notifyParent({
-        store,
-        crons: new CronStore(dataDir),
-        dataDir,
-        agent,
-        note: completionNote(modelUnavailable, files, unheard.length),
-        log: (line) => appendLog(`[agent-runner] ${line}`),
-      });
-    }
-  }
-
-  process.exit(stoppedBy ? 143 : (code ?? 1));
 }
 
 /**
- * Deliver messages that arrived for this agent, by carrying its conversation
- * on with them, until none are left. Returns the last run's exit code.
+ * For a CLI that takes one prompt and nothing after it: pass on what came in
+ * the channel by carrying its conversation on, until nothing is left, and ask
+ * once for work that was not handed in. Returns the last run's exit code.
  */
 async function deliverFollowUps(code: number | null): Promise<number | null> {
   let last = code;
+  let asked = false;
   for (let round = 0; round < MAX_FOLLOW_UPS && !stopping; round++) {
     // A run this runner interrupted ended with SIGINT's code on purpose.
-    if (last !== 0 && !interruptedForInbox) return last;
-    if (peekInbox(sandbox).length === 0) return interruptedForInbox ? 0 : last;
+    if (last !== 0 && !interruptedForPost) return last;
+    // An engine's last words are its result, so its end is not talked past.
+    const unread = feed?.next({ onlyMine: handedIn() || engineRun !== null }) ?? null;
+    // The watch's answer handed the urgent post over just as this runner
+    // stopped the step for it: it has been read, and the work goes on.
+    const stoppedAfterRead = interruptedForPost && !unread && !handedIn();
+    const ask = !unread && !stoppedAfterRead && !engineRun && !handedIn() && !asked;
+    if (!unread && !ask && !stoppedAfterRead) return interruptedForPost ? 0 : last;
     const session = store.get(id)?.cliSessionId;
     if (!session) {
-      appendLog("[agent-runner] messages arrived but this run cannot be carried on; left unheard");
+      appendLog("[agent-runner] this run cannot be carried on; what came is left unread");
       return last;
     }
-    const messages = takeInbox(sandbox);
-    appendLog(`[agent-runner] delivering ${messages.length} message(s) from the parent`);
-    for (const m of messages) record.told(m.text);
-    last = await runCli(resumeArgs(session), followUpPrompt(messages));
+    if (ask) asked = true;
+    if (unread) appendLog(`[agent-runner] passing on ${unread.count} post(s)`);
+    const say = unread?.text ?? (stoppedAfterRead ? STEP_STOPPED_PROMPT : HAND_IN_PROMPT);
+    last = await runCli(resumeArgs(session), say, unread?.upTo ?? 0);
   }
   return last;
-}
-
-/** What the parent's completion wake-up adds to its standard text. */
-function completionNote(
-  modelUnavailable: boolean,
-  files: readonly string[],
-  unheard: number,
-): string | undefined {
-  const parts: string[] = [];
-  if (modelUnavailable) parts.push(`the configured agent model (${model}) is unavailable`);
-  if (files.length > 0) {
-    parts.push(
-      `it generated ${files.length} file${files.length === 1 ? "" : "s"}, already in this conversation's folder: ${files.join(", ")}. Look at each before you send it; send_attachment delivers the ones the person should see`,
-    );
-  }
-  if (unheard > 0) {
-    parts.push(
-      `${unheard} message${unheard === 1 ? "" : "s"} you sent it arrived as it finished and ${unheard === 1 ? "was" : "were"} not heard`,
-    );
-  }
-  return parts.length > 0 ? parts.join(". ") : undefined;
 }
 
 /**
@@ -687,23 +753,11 @@ async function prepareEngineRun(name: string): Promise<AgentEngineRun> {
   }
 }
 
-/** Settle a run that cannot start, tell the parent, and exit. */
+/** Settle a run that cannot start, and exit. */
 function failBeforeStart(why: string): never {
   writeFileSync(resultPath, `This agent could not start: ${why}.`);
   appendLog(`[agent-runner] cannot start: ${why}`);
-  if (store.finishIfActive(id, "failed", 1, why) !== null) {
-    const agent = store.get(id);
-    if (agent) {
-      notifyParent({
-        store,
-        crons: new CronStore(dataDir),
-        dataDir,
-        agent,
-        note: why,
-        log: (line) => appendLog(`[agent-runner] ${line}`),
-      });
-    }
-  }
+  if (store.finishIfActive(id, "failed", 1, why) !== null) settled(store, dataDir, id);
   process.exit(1);
 }
 
@@ -759,7 +813,13 @@ type StreamEvent = {
   model?: string;
   message?: { content?: Array<{ type: string; text?: string }> };
   result?: string;
+  is_error?: boolean;
   total_cost_usd?: number;
+  uuid?: string;
+  /** The CLI repeating back a message it was sent. */
+  isReplay?: boolean;
+  /** On `init`: how each tool server came up. */
+  mcp_servers?: Array<{ name: string; status: string }>;
 };
 
 function must(name: string): string {

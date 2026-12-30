@@ -44,6 +44,8 @@ export type PublishedMirrorAsset = {
 export async function publishMirrorAsset(
   filePath: string,
   config: Config,
+  /** Pictures that are replaced often go in a set, which the mirror tidies. */
+  set?: "newsreel",
 ): Promise<PublishedMirrorAsset> {
   const stats = statSync(filePath);
   if (!stats.isFile()) throw new Error("mirror asset path is not a regular file");
@@ -62,7 +64,7 @@ export async function publishMirrorAsset(
   const hash = createHash("sha256").update(bytes).digest("hex").slice(0, 24);
   const safeExt = /^[.][a-z0-9]{1,8}$/.test(ext) ? ext : "";
   const name = `${hash}${safeExt}`;
-  const url = `http://${mirrorConfig(config).host}:${mirrorConfig(config).port}/asset?name=${encodeURIComponent(name)}`;
+  const url = `http://${mirrorConfig(config).host}:${mirrorConfig(config).port}/asset?name=${encodeURIComponent(name)}${set ? `&set=${set}` : ""}`;
   const response = await fetch(url, {
     method: "POST",
     headers: {
@@ -90,6 +92,25 @@ export async function publishMirrorAsset(
     size: bytes.length,
     ...(treatment ? { treatment } : {}),
   };
+}
+
+/**
+ * Removes the newsreel pictures the mirror no longer needs: all but these, and
+ * whatever it has on the glass. With no list it removes nothing, and succeeding
+ * then means this mirror can tidy up at all.
+ */
+export async function keepNewsreelAssets(config: Config, keep?: string[]): Promise<void> {
+  const { host, port, token } = mirrorConfig(config);
+  const response = await fetch(`http://${host}:${port}/asset/newsreel/keep`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ keep }),
+    signal: AbortSignal.timeout(20_000),
+  });
+  const payload = (await response.json().catch(() => null)) as { ok?: unknown } | null;
+  if (!response.ok || payload?.ok !== true) {
+    throw new Error(`mirror could not tidy newsreel pictures: HTTP ${response.status}`);
+  }
 }
 
 export function mirrorComponentForAsset(

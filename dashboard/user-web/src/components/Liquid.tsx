@@ -6,7 +6,9 @@ export type LiquidHandle = Pick<Handle, "touch" | "touchAt" | "stir">;
 
 /**
  * Liquid glass behind the controls inside it: those marked `data-drop`. Of
- * more than two, the one marked "metal" is filled with it. Where it cannot be drawn they keep a plain look from styles/liquid.css.
+ * more than two, the one marked "metal" is filled with it, and one marked
+ * "clear" is only glass. Where it cannot be drawn they keep a plain look from
+ * styles/liquid.css.
  */
 export function Liquid({
   children,

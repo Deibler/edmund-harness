@@ -291,7 +291,10 @@ describe("beside a tool result", () => {
       },
       async () => ({ ok: true }),
       () => "k3y",
-      (session, call, response) => b.note(session, call.tool, call.input, response)?.note ?? null,
+      {
+        annotate: (session, call, response) =>
+          b.note(session, call.tool, call.input, response)?.note ?? null,
+      },
     );
     const post = (response: unknown, key = "k3y") =>
       hooks.answer(
@@ -318,7 +321,7 @@ describe("beside a tool result", () => {
         { before: async () => ({ allow: true }), after },
         async () => ({}),
         () => "k",
-        annotate,
+        { annotate },
       ).answer(
         new Request("http://watch.invalid/post/s", {
           method: "POST",

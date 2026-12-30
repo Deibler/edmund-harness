@@ -44,8 +44,12 @@ const INDEX_FILE = "index.ts";
 type ChannelCapabilities = {
   /** Enqueue an inbound message; same debounce/lock path iMessage uses. */
   pipeline: unknown;
+  /** A message from this handle is on its way: start the session's model. */
+  prepareTurn?: (sessionKey: SessionKey, fromHandle: string) => void;
   /** Abort the in-flight model turn for a session. Returns false if none. */
   interruptTurn: (sessionKey: SessionKey, reason: string) => boolean;
+  /** Show the running turn more of what was said; true once it has it. */
+  addToTurn?: (sessionKey: SessionKey, text: string) => Promise<boolean>;
   /** Register lifecycle observers for turns belonging to this channel. */
   setLifecycle: (lifecycle: unknown) => void;
   /** Register the channel as the delivery target for its own sessions. */

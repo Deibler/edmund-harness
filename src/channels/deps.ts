@@ -48,7 +48,7 @@ export type Deps = {
   locks?: SessionLocks;
   /** Live Mirror-only projection of the authoritative model/turn lifecycle. */
   mirrorLifecycle?: {
-    onStarted: (turnId: string) => void | Promise<void>;
+    onStarted: (turnId: string, msgGuids?: string[]) => void | Promise<void>;
     onActivity: (
       turnId: string,
       phase: "thinking" | "working" | "responding",

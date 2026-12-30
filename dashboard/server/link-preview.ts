@@ -5,9 +5,10 @@ import { join } from "node:path";
 
 type Preview = {
   /** The page built for it (dashboard/user-web). */
-  built: "chat.html" | "index.html";
+  built: "chat.html" | "group.html" | "index.html";
   title: string;
   about: string;
+  /** Its address on the site. */
   picture: string;
   /** The picture in words, for whoever does not see it. */
   shows: string;
@@ -15,27 +16,37 @@ type Preview = {
 
 const FIELD = "The name Edmund over a field to write to him in.";
 
-/** None of it is about the person: whoever has the link's address can read it. */
+/** Whoever has the link's address can read it, so none of it is about the person. A
+ *  link to a job has a title and a line that were written to be read by anyone. */
+type Own = Pick<Preview, "title" | "about"> & Partial<Pick<Preview, "picture" | "shows">>;
+
 const PREVIEWS = {
   site: {
     built: "chat.html",
     title: "Edmund",
     about: "Your conversation with Edmund, on your computer as well as in Messages.",
-    picture: "card.jpg",
+    picture: "/brand/card.jpg",
     shows: FIELD,
   },
   invitation: {
     built: "chat.html",
     title: "Your conversation with Edmund",
     about: "Pick up where you left off, on this device. The link works once.",
-    picture: "card-open.jpg",
+    picture: "/brand/card-open.jpg",
     shows: "Pick up where you left off.",
+  },
+  group: {
+    built: "group.html",
+    title: "What Edmund is working on",
+    about: "Everything he is doing for the group, as it happens.",
+    picture: "/brand/card.jpg",
+    shows: FIELD,
   },
   portal: {
     built: "index.html",
     title: "Your page with Edmund",
     about: "What Edmund has made for you, what is coming up, and your account.",
-    picture: "card.jpg",
+    picture: "/brand/card.jpg",
     shows: FIELD,
   },
 } satisfies Record<string, Preview>;
@@ -45,7 +56,7 @@ const [WIDTH, HEIGHT] = [1200, 630];
 
 /** Read by Messages, Teams, Slack and the rest. They need whole addresses. */
 function tagsFor({ title, about, picture, shows }: Preview, origin: string, path?: string): string {
-  const image = `${origin}/brand/${picture}`;
+  const image = `${origin}${picture}`;
   const tags: Array<[kind: "property" | "name", key: string, value: string]> = [
     ["name", "description", about],
     ["property", "og:type", "website"],
@@ -65,8 +76,14 @@ function tagsFor({ title, about, picture, shows }: Preview, origin: string, path
     ["name", "twitter:image", image],
     ["name", "twitter:image:alt", shows],
   ];
-  return tags.map(([kind, key, value]) => `<meta ${kind}="${key}" content="${value}" />`).join("");
+  return tags
+    .map(([kind, key, value]) => `<meta ${kind}="${key}" content="${attribute(value)}" />`)
+    .join("");
 }
+
+/** Part of it was written by a model. */
+const attribute = (text: string) =>
+  text.replace(/[&"<>]/g, (c) => ({ "&": "&amp;", '"': "&quot;", "<": "&lt;", ">": "&gt;" })[c]!);
 
 /**
  * A built page with its preview, or null when it has not been built. `path` is
@@ -77,8 +94,10 @@ export async function pageWithPreview(p: {
   page: keyof typeof PREVIEWS;
   origin: string;
   path?: string;
+  /** What a link to a job says in place of the page's own words. */
+  job?: Own;
 }): Promise<string | null> {
-  const preview = PREVIEWS[p.page];
+  const preview = { ...PREVIEWS[p.page], ...p.job };
   const built = join(p.distDir, preview.built);
   if (!existsSync(built)) return null;
   const html = await Bun.file(built).text();

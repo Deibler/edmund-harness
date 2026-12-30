@@ -117,7 +117,7 @@ describe("the store's record of fires in flight", () => {
 
 describe("a scheduled turn cut off by the daemon stopping", () => {
   test("is launched again at the next start, told that it had begun, and fired once only", async () => {
-    const job = due("A sub-agent you spawned has finished: the tide chart is in your sandbox.");
+    const job = due("News from your helpers. The tide chart is in your sandbox.");
     const first = daemon();
     await tick();
     expect(first.fired).toEqual([[job.id, { cutOff: false }]]);
@@ -202,8 +202,7 @@ describe("which cut-off fires are launched again", () => {
   test("a reminder, a result and the model's own poke are", () => {
     for (const systemEvent of [
       "Reminder: stand up",
-      "A sub-agent you spawned has finished.",
-      "An agent team has finished.",
+      "News from your helpers.",
       "Background tool job bg_9 finished.",
       "Self-poke: check whether the build passed",
       "[Retry 1/3] Reminder: stand up",

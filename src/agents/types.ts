@@ -3,7 +3,7 @@
  * task on Edmund's behalf while the main iMessage loop stays responsive.
  *
  * Agents are scoped to a parent session (the iMessage conversation that
- * spawned them) and optionally a team (Phase 2). Their result files and
+ * spawned them) and to a job (job-types.ts). Their result files and
  * work directories live inside the parent's sandbox so a per-conversation
  * cleanup naturally reaps stale agents too.
  */
@@ -57,6 +57,17 @@ export type Agent = {
    *  `pending` meanwhile, so everything that asks whether work is still coming
    *  is right about it. */
   queuedAt: number | null;
+  /** Set while it waits for a trigger to start it (agents/triggers.ts). It is
+   *  in line too, and does not move up until this is cleared. */
+  heldAt: number | null;
+  /** A copy of the conversation that started it (agents/copy.ts). */
+  copy: boolean;
+  /** What the channel and the person call it. One of a kind in its job. */
+  name: string | null;
+  /** What it says it is doing, in a line. */
+  statusLine: string | null;
+  /** The post it handed its work in with; null until it has. */
+  reportSeq: number | null;
 };
 
 /** When the daemon's reaper stops an agent. */
@@ -69,10 +80,16 @@ export type AgentLimits = {
   maxRunMs: number;
 };
 
+/** What it takes to carry a Claude conversation on in a second process: its id,
+ *  and the arguments its own process was started with (claude/worker-file.ts). */
+export type ConversationCopy = { session: string; argv: string[]; cwd: string };
+
 export type AgentInput = {
   parentSessionKey: string;
   task: string;
+  /** The job it works on. Without one it gets a job of its own. */
   teamId?: string;
+  name?: string;
   role?: string;
   title?: string;
   /** Default MODEL_ENGINE. */
@@ -87,4 +104,10 @@ export type AgentInput = {
   continueSession?: string;
   /** On record, but not started: too many are running. */
   waiting?: boolean;
+  /** On record, but not started until a trigger says so. */
+  held?: boolean;
+  /** Start from a copy of this conversation rather than from nothing. */
+  copyOf?: ConversationCopy;
+  /** Nobody is woken for it (Job.quiet). */
+  quiet?: boolean;
 };

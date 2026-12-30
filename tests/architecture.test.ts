@@ -53,7 +53,7 @@ const LAYERS: { name: string; modules: string[] }[] = [
   { name: "the model runtime", modules: ["alerts", "gating", "model"] },
   {
     name: "what a turn reads and schedules",
-    modules: ["cron", "persona", "research", "skills", "topics"],
+    modules: ["cron", "persona", "skills", "topics"],
   },
   { name: "what a turn recalls", modules: ["memory"] },
   { name: "the website", modules: ["webchat"] },

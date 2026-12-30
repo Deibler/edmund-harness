@@ -56,6 +56,8 @@ export function follow(
   first: HTMLElement | null = null,
 ): Follow {
   const began = performance.now();
+  // It is never moved back up, so it has to be up there to begin with.
+  if (first) view.scrollTop = 0;
   let following = true;
   /** The row that is not scrolled past. None: the end itself is followed. */
   let cap = first;
@@ -74,7 +76,9 @@ export function follow(
   function goal(): number {
     const now = { at: view.scrollTop, end: end(), height: view.clientHeight };
     if (!cap?.isConnected) return standAt(now, null);
-    return standAt(now, { top: now.at + topOf(cap), height: cap.offsetHeight });
+    // What it opened at is read from its first line, however long it is.
+    const tall = cap === first ? 0 : cap.offsetHeight;
+    return standAt(now, { top: now.at + topOf(cap), height: tall });
   }
 
   function look(): void {

@@ -67,6 +67,18 @@ describe("the size of the page", () => {
   });
 });
 
+test("a thread that is looked at cannot be pulled to one side", () => {
+  // The glass under the field is drawn past the window, and a finger could drag the whole job
+  // off by that much (2026-12-29). A long path in a post did the same to what was said.
+  const css = readFileSync(join(STYLES, "read-only.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const rules = [...css.matchAll(/([^{};]+)\{([^{}]*)\}/g)];
+  const of = (selector: string) => rules.find(([, s]) => s!.trim() === selector)?.[2];
+  // Not hidden: what is hidden can still be scrolled.
+  expect(of(".page[data-read-only]")).toContain("overflow-x: clip;");
+  expect(of(".read-only")).toContain("overflow-wrap: anywhere;");
+  expect(of(".read-only .code-block pre")).toContain("white-space: pre-wrap;");
+});
+
 test("no button is asked to limit its own lines: Safari does not", () => {
   const limited = new Set<string>();
   for (const name of readdirSync(STYLES)) {

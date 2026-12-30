@@ -54,6 +54,7 @@ import {
   sessionFilePath,
 } from "./session-compact.ts";
 import { ensureSessionLink } from "./session-store.ts";
+import { noteWorker } from "./worker-file.ts";
 import {
   type ModelActivity,
   type WorkerResult,
@@ -360,6 +361,8 @@ export type RunInput = {
    * sandbox), so what it sends goes to the chat.
    */
   ownSession?: boolean;
+  /** Start the worker this turn would use and stop there: no model call. */
+  prepareOnly?: boolean;
   /**
    * Guest-access tier for this session's sender, resolved by the turn
    * pipeline (src/guests/access.ts). Present ⇒ the worker gets the guest
@@ -471,6 +474,7 @@ export async function runClaude(
   const personaChanged =
     existing?.systemPromptHash != null && existing.systemPromptHash !== currentFingerprint;
   if (
+    !input.prepareOnly &&
     existing?.claudeSessionId &&
     existing.systemPromptHash != null &&
     existing.systemPromptHash !== currentFingerprint
@@ -491,7 +495,8 @@ export async function runClaude(
   // turn.ts after the spawn, and the next turn will stamp then.
   const own = input.ownSession === true;
   if (!own && existing && existing.systemPromptHash !== currentFingerprint) {
-    store.setSystemPromptHash(input.sessionKey, currentFingerprint);
+    // Starting a worker ahead is not a turn, so it moves no baseline.
+    if (!input.prepareOnly) store.setSystemPromptHash(input.sessionKey, currentFingerprint);
   }
   // A fresh session is started only when the caller asks for one (runModel
   // does on a provider switch). Everything below resumes this id, so it is
@@ -601,7 +606,7 @@ export async function runClaude(
     "--permission-mode",
     "bypassPermissions",
     // Workers must not spawn Claude Code subagents — the harness has its own
-    // agent system (spawn_agent/spawn_team) with tracking and completion
+    // agent system (start_job) with tracking and completion
     // events. This replaces the old ~/.claude/settings.json `Deny(Task)`
     // rule, which was malformed (matched no tool) and only produced stderr
     // warnings on every worker spawn.
@@ -722,6 +727,9 @@ export async function runClaude(
       existingSessionId: resumeId,
     });
   }
+
+  // Only a resident worker can be started ahead of its turn.
+  if (input.prepareOnly) return { ok: true, reply: "", claudeSessionId: derivedId };
 
   // A compaction inside a run of its own is that run's, not the conversation's.
   const onCompaction = own ? undefined : compactionStamper(input.sessionKey, store);
@@ -993,6 +1001,14 @@ async function runViaPool(args: {
     return workerResultToRunResult(res);
   };
 
+  if (input.prepareOnly) {
+    const thread = args.existingSessionId
+      ? ["--resume", args.existingSessionId]
+      : ["--session-id", derivedId];
+    pool.prepare({ sessionKey: input.sessionKey, rebindKey, spawn: spawnFor(thread) });
+    return { ok: true, reply: "", claudeSessionId: thread[1]! };
+  }
+
   // Resume the prior session if we have one. (Reusing a warm worker means
   // `--resume` is paid only on the FIRST turn of that worker's life.)
   if (args.existingSessionId) {
@@ -1261,7 +1277,7 @@ function runProcess(
     log.debug("claude", "spawn args", { argv: args });
     const proc = spawn("claude", args, {
       stdio: ["pipe", "pipe", "pipe"],
-      env,
+      env: noteWorker(args, env, cwd),
       cwd,
       detached: true,
     });
@@ -1446,7 +1462,7 @@ function runProcess(
             .trim();
           if (text) lastAssistantText = text;
           // Log tool_use events so audit trail shows what the model called
-          // mid-turn (skills, send_message, spawn_agent, schedule_reminder, etc.).
+          // mid-turn (skills, send_message, start_job, schedule_reminder, etc.).
           for (const b of blocks) {
             if (b.type === "tool_use") {
               toolUseCount++;

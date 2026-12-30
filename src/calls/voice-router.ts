@@ -10,7 +10,7 @@
 
 import { engineOf, phononName } from "./voice-settings.ts";
 
-export type Audio = { pcm: Uint8Array; sampleRate: number };
+export type Audio = { pcm: Uint8Array; sampleRate: number; synthesisMs?: number };
 export type Synth = (text: string, voice: string, speed: number) => Promise<Audio | null>;
 
 export type VoiceRouterDeps = {

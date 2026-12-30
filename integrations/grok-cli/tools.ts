@@ -13,16 +13,16 @@
  *   grok_progress what a Grok agent has done so far, in plain words, and
  *                the images it has made, so the person can be told.
  *
- * A Grok agent is an ordinary agent row (engine "grok-cli"), so list_agents,
- * check_agent, read_agent_result and cancel_agent work on it unchanged.
+ * A Grok agent is an ordinary helper (engine "grok-cli") on a job of its own,
+ * so read_job and stop_job work on it unchanged.
  */
 
 import { readFileSync, statSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { z } from "zod";
 import { engineRefusal } from "../../src/agents/handoff.ts";
-import { postToAgent } from "../../src/agents/inbox.ts";
-import { agentBriefPath, spawnAgent } from "../../src/agents/spawn.ts";
+import { JobStore } from "../../src/agents/job-store.ts";
+import { agentBriefPath, ownEnv, spawnAgent } from "../../src/agents/spawn.ts";
 import { AgentStore } from "../../src/agents/store.ts";
 import { TaskTitle } from "../../src/agents/title.ts";
 import type { Agent } from "../../src/agents/types.ts";
@@ -75,13 +75,13 @@ const AgentInput = z
 
 const ProgressInput = z
   .object({
-    agent_id: z.string().min(1).describe("The Grok agent, from grok_agent or list_agents."),
+    agent_id: z.string().min(1).describe("The Grok agent, from grok_agent."),
   })
   .strict();
 
 const MessageInput = z
   .object({
-    agent_id: z.string().min(1).describe("The Grok agent, from grok_agent or list_agents."),
+    agent_id: z.string().min(1).describe("The Grok agent, from grok_agent."),
     message: z
       .string()
       .min(1)
@@ -152,7 +152,7 @@ export function grokCliTools(ctx: ToolContext): ToolDef[] {
     if (agent.engine !== ENGINE) {
       return {
         ok: false,
-        why: `${id} is a ${agent.engine} agent, not a Grok one: check_agent and read_agent_result work on it, the grok_ tools do not.`,
+        why: `${id} is not a Grok agent: read_job and post_to_job work on it, the grok_ tools do not.`,
       };
     }
     return { ok: true, agent };
@@ -161,7 +161,7 @@ export function grokCliTools(ctx: ToolContext): ToolDef[] {
   const started = (agent: Agent, what: string) =>
     text(
       [
-        `${what} ${agent.id}`,
+        `${what} ${agent.id} (job ${agent.teamId})`,
         `result file: ${agent.resultPath}`,
         "",
         `It works in this chat's folder. Tell the person now, in a line, that Grok is on it (an image takes a minute or two): never leave them waiting in silence. Then end your turn. Do NOT poll: you are woken with its report and any files it made when it finishes. When they ask how it is going: grok_progress("${agent.id}"). To add context or correct it meanwhile: grok_message("${agent.id}", ...).`,
@@ -187,14 +187,21 @@ export function grokCliTools(ctx: ToolContext): ToolDef[] {
         const refs = resolveFiles(ctx, args.reference_images ?? []);
         if (!refs.ok) return text(`reference_images: ${refs.why}`, true);
 
-        const agent = spawnAgent(agents(), ctx.dataDir, ctx.sandboxPath, {
-          parentSessionKey: threadOf(ctx),
-          task: args.task,
-          title: args.title,
-          role: "grok",
-          engine: ENGINE,
-          brief: grokBrief({ workspace: ctx.sandboxPath, skills, referenceImages: refs.files }),
-        });
+        const agent = spawnAgent(
+          agents(),
+          ctx.dataDir,
+          ctx.sandboxPath,
+          {
+            parentSessionKey: threadOf(ctx),
+            task: args.task,
+            title: args.title,
+            name: "Grok",
+            role: "grok",
+            engine: ENGINE,
+            brief: grokBrief({ workspace: ctx.sandboxPath, skills, referenceImages: refs.files }),
+          },
+          ownEnv,
+        );
         return started(agent, "started Grok agent");
       },
     },
@@ -230,7 +237,14 @@ export function grokCliTools(ctx: ToolContext): ToolDef[] {
         const agent = own.agent;
 
         if (agent.status === "pending" || agent.status === "running") {
-          postToAgent(agent.sandboxPath, args.message, { interrupt: args.interrupt });
+          new JobStore(agents()).post({
+            jobId: agent.teamId ?? "",
+            author: "edmund",
+            kind: "message",
+            body: { text: args.message },
+            to: agent.id,
+            urgent: args.interrupt,
+          });
           return text(
             args.interrupt
               ? `Interrupting ${agent.id}: it stops its current step within a few seconds and hears this next.`
@@ -262,15 +276,23 @@ export function grokCliTools(ctx: ToolContext): ToolDef[] {
         } catch {
           brief = grokBrief({ workspace: ctx.sandboxPath, skills: [], referenceImages: [] });
         }
-        const next = spawnAgent(agents(), ctx.dataDir, ctx.sandboxPath, {
-          parentSessionKey: threadOf(ctx),
-          task: `${args.message}\n\n(This carries on your earlier work in this conversation, agent ${agent.id}. Your final message is again your report to Edmund.)`,
-          title: agent.title ?? undefined,
-          role: "grok",
-          engine: ENGINE,
-          brief,
-          continueSession: agent.cliSessionId,
-        });
+        const next = spawnAgent(
+          agents(),
+          ctx.dataDir,
+          ctx.sandboxPath,
+          {
+            parentSessionKey: threadOf(ctx),
+            task: `${args.message}\n\n(This carries on your earlier work in this conversation, agent ${agent.id}. Your final message is again your report to Edmund.)`,
+            title: agent.title ?? undefined,
+            name: agent.name ?? "Grok",
+            role: "grok",
+            engine: ENGINE,
+            teamId: agent.teamId ?? undefined,
+            brief,
+            continueSession: agent.cliSessionId,
+          },
+          ownEnv,
+        );
         return started(next, `${agent.id} carries on as Grok agent`);
       },
     },

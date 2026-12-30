@@ -166,7 +166,7 @@ export function progressReport(input: {
   if (!running) {
     const when = input.finishedAt ? `${span(now - input.finishedAt)} ago` : "";
     lines.push(
-      `${id} finished (${status})${when ? ` ${when}` : ""}, after ${steps.length} steps. Its report: read_agent_result("${id}").`,
+      `${id} finished (${status})${when ? ` ${when}` : ""}, after ${steps.length} steps. Its report came to you when it finished.`,
     );
   } else if (!last) {
     lines.push(`${id} is starting up, ${span(now - input.startedAt)} in; no steps yet.`);

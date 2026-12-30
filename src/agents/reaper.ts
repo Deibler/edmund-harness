@@ -1,5 +1,4 @@
-import type { CronStore } from "../cron/store.ts";
-import { type LaunchEnvFor, PENDING_STALE_MS, killAgentProcess, notifyParent } from "./spawn.ts";
+import { PENDING_STALE_MS, killAgentProcess, settled } from "./spawn.ts";
 import type { AgentStore } from "./store.ts";
 import type { Agent, AgentLimits } from "./types.ts";
 
@@ -36,29 +35,24 @@ function stuckReason(agent: Agent, limits: AgentLimits, now = Date.now()): strin
  * first, from the status it was judged in (a pending row its runner claims
  * meanwhile is left for the next sweep), and the process stopped is the one
  * the settle found on the row. The runner's SIGTERM handler writes the
- * partial result without reporting the agent again, and the parent is told
- * why it stopped.
+ * partial result, and the job's channel says why it stopped.
  */
 export function reapStuckAgents(
   store: AgentStore,
-  crons: Pick<CronStore, "coalesceOnce" | "cancelPokes">,
   dataDir: string,
-  opts: { launchEnv?: LaunchEnvFor; limits?: AgentLimits; now?: number } = {},
+  opts: { limits?: AgentLimits; now?: number } = {},
 ): string[] {
   const limits = opts.limits ?? AGENT_LIMITS;
   const now = opts.now ?? Date.now();
   const reaped: string[] = [];
   for (const a of store.listStuck(limits, now)) {
     const reason = stuckReason(a, limits, now);
-    const settled = store.finishIfActive(a.id, "failed", null, reason, a.status);
-    if (!settled) continue;
-    if (settled.pid) killAgentProcess(settled.pid);
-    console.warn(`[agents] reaper: ${a.id} ${reason}; killed pid=${settled.pid ?? "-"}`);
+    const was = store.finishIfActive(a.id, "failed", null, reason, a.status);
+    if (!was) continue;
+    if (was.pid) killAgentProcess(was.pid);
+    console.warn(`[agents] reaper: ${a.id} ${reason}; killed pid=${was.pid ?? "-"}`);
     reaped.push(a.id);
-    const row = store.get(a.id);
-    if (row) {
-      notifyParent({ store, crons, dataDir, agent: row, note: reason, launchEnv: opts.launchEnv });
-    }
+    settled(store, dataDir, a.id);
   }
   return reaped;
 }

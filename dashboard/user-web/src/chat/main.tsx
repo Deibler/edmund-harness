@@ -12,7 +12,6 @@ holdPageSize();
 startPreferences();
 startCover();
 followKeyboard();
-// An invitation always asks first: the browser may still be signed in as someone else.
 if (!takeTicket()) void start();
 
 createRoot(document.getElementById("root") as HTMLElement).render(<App />);

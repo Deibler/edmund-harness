@@ -1,3 +1,4 @@
+import { basename } from "node:path";
 import { Hono } from "hono";
 import { conversationKey } from "../../../src/sessions/key.ts";
 import { conversationOf } from "./conversation.ts";
@@ -5,8 +6,8 @@ import type { ChatEnv, ChatParts } from "./deps.ts";
 import { numberIn } from "./guard.ts";
 import { serveFile, serveOptions } from "./serve-file.ts";
 
-/** The files in the conversation of whoever is signed in: from Messages, and from here. */
-export function fileRoutes({ deps, attachments, previews }: ChatParts): Hono<ChatEnv> {
+/** The files in the conversation of whoever is signed in: from Messages, from here, and from their jobs. */
+export function fileRoutes({ deps, attachments, previews, jobs }: ChatParts): Hono<ChatEnv> {
   const app = new Hono<ChatEnv>();
 
   app.get("/text/:id", async (c) => {
@@ -30,6 +31,14 @@ export function fileRoutes({ deps, attachments, previews }: ChatParts): Hono<Cha
     if (!message || !file) return c.text("not found", 404);
     const from = { sessionKey, fromEdmund: message.fromMe };
     return serveFile(c.req.raw, previews, { ...file, ...from }, serveOptions(c));
+  });
+
+  app.get("/job/:helper/:index", async (c) => {
+    const { sessionKey } = c.get("device");
+    const path = jobs.file(sessionKey, c.req.param("helper"), Number(c.req.param("index")));
+    if (!path) return c.text("not found", 404);
+    const file = { path, name: basename(path), sessionKey, fromEdmund: true };
+    return serveFile(c.req.raw, previews, file, serveOptions(c));
   });
 
   return app;

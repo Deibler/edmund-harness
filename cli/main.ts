@@ -56,7 +56,7 @@ ${color.bold("Observe")}
   ${color.cyan("dashboard")}    dashboard URL, --pin, --logs [--follow]
   ${color.cyan("cron")}         list / delete scheduled jobs
   ${color.cyan("sessions")}     list / reset / heal / invoke / rerun / compact / wipe / brownnose
-  ${color.cyan("agents")}       list sub-agents (--status)
+  ${color.cyan("agents")}       helpers and tool jobs: list, read a channel, post, stop
   ${color.cyan("skills")}       list / search / install / approve marketplace skills
   ${color.cyan("announce")}     feature log — tell regulars about a new capability
   ${color.cyan("credits")}      generation credits — list / show / mode / grant / pause / apply / liability

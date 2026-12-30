@@ -88,12 +88,9 @@ export function startBuild(
         task: builderTask(row, name),
         role: "ideation",
         title: row.title,
+        quiet: true,
       },
-      undefined,
-      (key, sandbox) => ({
-        ...toolEnv(deps.config, key, sandbox),
-        EDMUND_SPEND_SUBSYSTEM: "ideation",
-      }),
+      (key, sandbox) => toolEnv(deps.config, key, sandbox),
     );
     deps.store.setAgent(row.id, agent.id);
     log.info("ideation", "build started", {

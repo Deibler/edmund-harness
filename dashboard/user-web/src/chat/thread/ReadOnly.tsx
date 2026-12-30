@@ -21,23 +21,33 @@ export function ReadOnly({
   line: ReactNode;
   /** Why nothing can be written here. */
   why: string;
-  actions: ReactNode;
+  actions?: ReactNode;
   children: ReactNode;
 }) {
   return (
     <section className="read-only">
       <ThreadHead icon={icon} title={title} line={line} />
       <div className="flex min-h-0 flex-1 flex-col">{children}</div>
-      <footer>
-        <p>
-          <EyeIcon />
-          <span>
-            <strong>Read only</strong>
-            <span className="why">. {why}</span>
-          </span>
-        </p>
-        <div>{actions}</div>
-      </footer>
+      <NotHere why={why}>{actions}</NotHere>
     </section>
+  );
+}
+
+/** What a group's page says of itself: whoever has its link can only look. */
+export const IN_GROUP = "To ask for something, text the group.";
+
+/** In the place of the field: why there is none, and what can be done instead. */
+export function NotHere({ why, children }: { why: string; children?: ReactNode }) {
+  return (
+    <footer>
+      <p>
+        <EyeIcon />
+        <span>
+          <strong>Read only</strong>
+          <span className="why">. {why}</span>
+        </span>
+      </p>
+      {children ? <div>{children}</div> : null}
+    </footer>
   );
 }

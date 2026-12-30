@@ -2,21 +2,17 @@ import { spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CronStore } from "../cron/store.ts";
 import { settleIdeationBuild } from "../ideation/settle.ts";
 import { directClaudeEnv } from "../model/direct-env.ts";
 import { genId } from "../util/ids.ts";
 import { hasRoom, isWaiting, maxRunningFromEnv } from "./capacity.ts";
-import { consumeFollowOnMarker, teamSharedDirFor } from "./follow-on.ts";
-import {
-  agentCompletionMessage,
-  queueCompletionWakeUp,
-  teamCompletionMessage,
-} from "./messages.ts";
+import { writeCopy } from "./copy.ts";
+import { JobStore } from "./job-store.ts";
+import type { Job, Stopper } from "./job-types.ts";
 import type { AgentStore } from "./store.ts";
 import { type Agent, type AgentInput, MODEL_ENGINE } from "./types.ts";
 
-/** A member that never claimed `running` after this long had a spawn failure.
+/** One that never claimed `running` after this long had a spawn failure.
  *  60s, not 10: bun + CLI cold start runs long on a loaded machine. */
 export const PENDING_STALE_MS = 60_000;
 
@@ -49,36 +45,101 @@ export type LaunchEnvFor = (
   parentSandbox: string,
 ) => Record<string, string>;
 
-const ownEnv: LaunchEnvFor = () => directClaudeEnv();
+/** For a caller that runs in the conversation's own tool server, and so has its
+ *  settings. Anything in the daemon passes toolEnv (model/mcp-config.ts); there
+ *  is no default, because the one that forgot ran its helper on none of them. */
+export const ownEnv: LaunchEnvFor = () => directClaudeEnv();
 
+/** Start one helper: on the job it names, or on a job of its own. */
 export function spawnAgent(
   store: AgentStore,
   dataDir: string,
   parentSandbox: string,
   input: AgentInput,
-  teamSharedDir?: string,
-  launchEnv: LaunchEnvFor = ownEnv,
+  launchEnv: LaunchEnvFor,
 ): Agent {
-  const env = launchEnv(input.parentSessionKey, parentSandbox);
-  // Counted and put on record in one step: a team, or two conversations at
-  // once, would otherwise all see the same free place.
-  const agent = store.immediate(() => {
-    const model = (input.engine ?? MODEL_ENGINE) === MODEL_ENGINE;
-    const waiting = model && !hasRoom(store, maxRunningFromEnv(env));
-    return reserveAgent(store, parentSandbox, { ...input, waiting }, env);
+  return spawnHelpers(store, dataDir, parentSandbox, [input], launchEnv)[0]!;
+}
+
+/**
+ * Start helpers together. They are counted and put on record in one step: two
+ * conversations at once would otherwise see the same free place, and a job
+ * could be seen with its first helper finished and its second not there yet.
+ * `alongside` is in the same step: what they are to wait for (triggers.ts).
+ */
+export function spawnHelpers(
+  store: AgentStore,
+  dataDir: string,
+  parentSandbox: string,
+  inputs: AgentInput[],
+  launchEnv: LaunchEnvFor,
+  alongside: () => void = () => {},
+): Agent[] {
+  const jobs = new JobStore(store);
+  const reserved = store.immediate(() => {
+    const rows = inputs.map((input) => {
+      const env = launchEnv(input.parentSessionKey, parentSandbox);
+      const model = (input.engine ?? MODEL_ENGINE) === MODEL_ENGINE;
+      const waiting = model && !hasRoom(store, maxRunningFromEnv(env));
+      const job = jobFor(jobs, input);
+      const name = uniqueName(jobs, job.id, input.name ?? input.title ?? input.role ?? "Helper");
+      const agent = reserveAgent(
+        store,
+        parentSandbox,
+        { ...input, name, teamId: job.id, waiting },
+        env,
+      );
+      return { agent, input, env };
+    });
+    alongside();
+    return rows;
   });
-  if (isWaiting(agent)) {
-    console.log(`[agents] ${agent.id} waits for a place task="${agent.task.slice(0, 80)}"`);
-    return agent;
+  for (const { agent, input, env } of reserved) {
+    if (isWaiting(agent)) {
+      const what = agent.heldAt === null ? "a place" : "a trigger";
+      console.log(`[agents] ${agent.id} waits for ${what} task="${agent.task.slice(0, 80)}"`);
+      continue;
+    }
+    // A continuation carries on the CLI's conversation with the new task as
+    // its next prompt. Its row already holds that conversation's id, so a run
+    // a restart cuts off is resumed in it like any other (relaunchAgent).
+    const launch = input.continueSession
+      ? { ...env, AGENT_CONTINUE_SESSION: input.continueSession }
+      : env;
+    launchAgent(store, dataDir, agent, launch);
   }
-  // A continuation carries on the CLI's conversation with the new task as
-  // its next prompt. Its row already holds that conversation's id, so a run
-  // a restart cuts off is resumed in it like any other (relaunchAgent).
-  const launch = input.continueSession
-    ? { ...env, AGENT_CONTINUE_SESSION: input.continueSession }
-    : env;
-  launchAgent(store, dataDir, agent, launch, launchEnv, teamSharedDir);
-  return agent;
+  return reserved.map((r) => r.agent);
+}
+
+/** The job a helper is for, open again if it had ended. */
+function jobFor(jobs: JobStore, input: AgentInput): Job {
+  if (input.teamId) {
+    const job = jobs.get(input.teamId);
+    if (!job) throw new Error(`no such job: ${input.teamId}`);
+    jobs.reopen(job.id);
+    return job;
+  }
+  const words = input.task.replace(/\s+/g, " ").trim();
+  return jobs.create({
+    sessionKey: input.parentSessionKey,
+    title: input.title?.trim() || (words.length > 60 ? `${words.slice(0, 59).trimEnd()}…` : words),
+    // A page built unasked for someone is given to them another way (settled).
+    quiet: input.quiet,
+  });
+}
+
+/** The channel and the person tell helpers apart by name, so no two share one. */
+function uniqueName(jobs: JobStore, jobId: string, wanted: string): string {
+  const name = wanted.replace(/\s+/g, " ").trim().slice(0, 40) || "Helper";
+  const taken = new Set(jobs.agents.listTeam(jobId).map((a) => a.name?.toLowerCase()));
+  let n = 1;
+  while (taken.has((n === 1 ? name : `${name} ${n}`).toLowerCase())) n++;
+  return n === 1 ? name : `${name} ${n}`;
+}
+
+/** Where the helpers of a job leave files for each other. */
+function sharedDirOf(agentSandbox: string, jobId: string): string {
+  return join(parentSandboxOf(agentSandbox), "teams", jobId, "shared");
 }
 
 /** An agent's standing instructions beyond its task (AgentInput.brief). */
@@ -99,8 +160,8 @@ function reserveAgent(
   input: AgentInput,
   env: Record<string, string>,
 ): Agent {
-  // The agent model is not what runs an engine's agent.
-  if ((input.engine ?? MODEL_ENGINE) === MODEL_ENGINE) {
+  // The agent model is not what runs an engine's agent, or a copy.
+  if ((input.engine ?? MODEL_ENGINE) === MODEL_ENGINE && !input.copyOf) {
     const model = configuredAgentModel(env);
     const problem = agentModelProblem(model);
     if (problem) {
@@ -113,6 +174,7 @@ function reserveAgent(
   const agentDir = join(parentSandbox, "agents", id);
   mkdirSync(agentDir, { recursive: true });
   if (input.brief) writeFileSync(agentBriefPath(agentDir), input.brief);
+  if (input.copyOf) writeCopy(agentDir, input.copyOf);
   return store.create(input, {
     id,
     sandboxPath: agentDir,
@@ -127,13 +189,12 @@ function launchAgent(
   dataDir: string,
   agent: Agent,
   baseEnv: Record<string, string>,
-  launchEnv: LaunchEnvFor,
-  teamSharedDir?: string,
 ): void {
+  const shared = agent.teamId ? sharedDirOf(agent.sandboxPath, agent.teamId) : null;
+  if (shared) mkdirSync(shared, { recursive: true });
   const env: Record<string, string> = {
     ...baseEnv,
     AGENT_ID: agent.id,
-    AGENT_TASK: agent.task,
     AGENT_SANDBOX: agent.sandboxPath,
     AGENT_RESULT: agent.resultPath,
     AGENT_LOG: agent.logPath,
@@ -141,9 +202,7 @@ function launchAgent(
     // The runner logs beside the daemon (log-sink.ts).
     ...(process.env.EDMUND_LOGS_DIR ? { EDMUND_LOGS_DIR: process.env.EDMUND_LOGS_DIR } : {}),
   };
-  if (teamSharedDir) env.AGENT_TEAM_SHARED = teamSharedDir;
-  if (agent.role) env.AGENT_ROLE = agent.role;
-  if (agent.teamId) env.AGENT_TEAM_ID = agent.teamId;
+  if (shared) env.AGENT_TEAM_SHARED = shared;
 
   const child = spawn("bun", [RUNNER_SCRIPT], {
     env,
@@ -153,24 +212,21 @@ function launchAgent(
 
   child.on("error", (err) => {
     console.error(`[agents] spawn error for ${agent.id}: ${err.message}`);
-    markFailedAndNotify(store, dataDir, agent.id, `spawn error: ${err.message}`, launchEnv);
+    markFailed(store, dataDir, agent.id, `it could not be started: ${err.message}`);
   });
-  // Which start of the run this is. A run whose runner was killed can be
-  // taken back to `pending` by a resume before this process hears of the
-  // death: that row is waiting for a later runner, not for this one.
-  const launchOf = agent.resumeCount;
+  // Whether this start of the run is still the one the row waits for. A run
+  // whose runner was killed can be taken back to `pending` by a resume, or by
+  // more to do (store.reopen), before this process hears of the death.
   child.on("exit", (code, signal) => {
     if (code === null && signal) {
       const current = store.get(agent.id);
-      if (current && current.status === "pending" && current.resumeCount === launchOf) {
+      if (
+        current?.status === "pending" &&
+        current.resumeCount === agent.resumeCount &&
+        current.resumedAt === agent.resumedAt
+      ) {
         console.error(`[agents] child for ${agent.id} died via signal=${signal} before starting`);
-        markFailedAndNotify(
-          store,
-          dataDir,
-          agent.id,
-          `child died via signal=${signal} before runner started`,
-          launchEnv,
-        );
+        markFailed(store, dataDir, agent.id, `it was killed (${signal}) before it started`);
       }
     }
   });
@@ -190,14 +246,14 @@ export function launchFromLine(
   launchEnv: LaunchEnvFor,
 ): void {
   const env = launchEnv(agent.parentSessionKey, parentSandboxOf(agent.sandboxPath));
-  launchAgent(
-    store,
-    dataDir,
-    agent,
-    agent.cliSessionId ? { ...env, AGENT_CONTINUE_SESSION: agent.cliSessionId } : env,
-    launchEnv,
-    agent.teamId ? teamSharedDirFor(agent.sandboxPath, agent.teamId) : undefined,
-  );
+  if (agent.resumedAt !== null) env.AGENT_MORE = "1";
+  if (agent.cliSessionId) {
+    // Its own conversation when it has run before; otherwise the one it was
+    // started to carry on.
+    const as = agent.resumedAt !== null ? "AGENT_RESUME_SESSION" : "AGENT_CONTINUE_SESSION";
+    env[as] = agent.cliSessionId;
+  }
+  launchAgent(store, dataDir, agent, env);
 }
 
 /**
@@ -219,197 +275,67 @@ export function relaunchAgent(
     AGENT_RESUMED: "1",
   };
   if (cliSessionId) env.AGENT_RESUME_SESSION = cliSessionId;
-  launchAgent(
-    store,
-    dataDir,
-    agent,
-    env,
-    launchEnv,
-    agent.teamId ? teamSharedDirFor(agent.sandboxPath, agent.teamId) : undefined,
-  );
+  launchAgent(store, dataDir, agent, env);
 }
 
-export type TeamMember = { role: string; task: string; title?: string };
-
-/**
- * Spawn a coordinated team. All members share a `team_id`, a shared-scratch
- * directory they can read/write, and a team-completion event fires once
- * when the last member settles (done | failed). Individual member
- * completions are silent.
- */
-export function spawnTeam(
-  store: AgentStore,
-  dataDir: string,
-  parentSandbox: string,
-  parentSessionKey: string,
-  members: TeamMember[],
-  opts?: {
-    /** Pre-reserved team id (genId("team")) so the caller can mkdir the
-     *  shared dir and embed its REAL absolute path in member tasks before
-     *  spawning (deep_research does this — no placeholder seam). */
-    teamId?: string;
-  },
-): { teamId: string; agents: Agent[]; sharedDir: string } {
-  if (members.length === 0) throw new Error("team must have at least one member");
-  const teamId = opts?.teamId ?? genId("team");
-  const teamDir = join(parentSandbox, "teams", teamId);
-  const sharedDir = join(teamDir, "shared");
-  mkdirSync(sharedDir, { recursive: true });
-
-  const agents = members.map((m) =>
-    spawnAgent(
-      store,
-      dataDir,
-      parentSandbox,
-      {
-        parentSessionKey,
-        task: m.task,
-        role: m.role,
-        title: m.title,
-        teamId,
-      },
-      sharedDir,
-    ),
-  );
-
-  console.log(`[agents] spawned team ${teamId} with ${agents.length} members`);
-  return { teamId, agents, sharedDir };
-}
-
-/**
- * Mark an agent failed AND wake the parent, so Edmund hears about the dead
- * agent instead of silently losing track of it. Spawn failures used to mark
- * the row and never notify: the parent waited for a result that never came.
- */
-function markFailedAndNotify(
-  store: AgentStore,
-  dataDir: string,
-  agentId: string,
-  reason: string,
-  launchEnv: LaunchEnvFor,
-): void {
+/** A helper that never got going. Its job says so (store.finishIfActive). */
+function markFailed(store: AgentStore, dataDir: string, agentId: string, reason: string): void {
   try {
-    if (!store.finishIfActive(agentId, "failed", null, reason)) return;
-  } catch (dbErr) {
-    console.error(`[agents] failed to mark ${agentId} as failed: ${String(dbErr)}`);
-    return;
+    if (store.finishIfActive(agentId, "failed", null, reason)) settled(store, dataDir, agentId);
+  } catch (err) {
+    console.error(`[agents] could not mark ${agentId} as failed: ${String(err)}`);
   }
-  const agent = store.get(agentId);
-  if (!agent) return;
-  notifyParent({ store, crons: new CronStore(dataDir), dataDir, agent, note: reason, launchEnv });
 }
 
 /**
- * Tell the parent session an agent settled. Call only after winning
- * `finishIfActive`, so each agent is reported once whichever path settled
- * it (the runner's exit or SIGTERM, the reaper, a spawn failure).
- *
- * A solo agent queues a completion wake-up. A team member settles quietly
- * until the whole team has; then a follow-on marker (deep_research's
- * synthesizer) spawns the next stage, or the one team-done event goes out.
+ * Call after winning `finishIfActive`. Edmund hears of an ordinary helper from
+ * its job's channel (news.ts), whoever settled it. A page built unasked for
+ * someone (src/ideation/) is settled here: a failure goes nowhere, and a page
+ * that passed its check is offered to him at an hour that person takes messages.
  */
-export function notifyParent(args: {
-  store: AgentStore;
-  crons: Pick<CronStore, "coalesceOnce" | "cancelPokes">;
-  dataDir: string;
-  agent: Agent;
-  note?: string;
-  log?: (line: string) => void;
-  /** Env a follow-on stage starts from; see LaunchEnvFor. */
-  launchEnv?: LaunchEnvFor;
-  /** Test seam: runs inside the team decision, once the team is settled. */
-  duringTeamDecision?: () => void;
-}): void {
-  const { store, crons, dataDir, agent } = args;
-  const say = args.log ?? ((line: string) => console.log(`[agents] ${line}`));
-  const launchEnv = args.launchEnv ?? ownEnv;
+export function settled(store: AgentStore, dataDir: string, agentId: string): void {
+  const agent = store.get(agentId);
   try {
-    // A page built unasked for someone (src/ideation/) is not a result to
-    // relay: a failure goes nowhere, and a page that passed its check is
-    // offered to Edmund at an hour that person accepts messages.
-    if (settleIdeationBuild(dataDir, agent)) {
-      say(`settled ideation build ${agent.id} (${agent.status}); no completion wake-up`);
-      return;
-    }
-    if (!agent.teamId) {
-      const pokes = queueCompletionWakeUp(
-        crons,
-        agent.parentSessionKey,
-        agentCompletionMessage(agent.id, agent.task, agent.status, args.note),
-      );
-      say(`queued completion wake-up for ${agent.id} (canceled ${pokes} stale poke(s))`);
-      return;
-    }
-    const teamId = agent.teamId;
-    const sharedDir = teamSharedDirFor(agent.sandboxPath, teamId);
-    // One decision per team, under the write lock. Two members settling at
-    // once (in two runner processes) both saw the team settled: one took the
-    // follow-on marker and spawned the synthesizer, the other found no
-    // marker before the synthesizer's row existed and sent team-done early,
-    // and the synthesizer's own result was then never reported. Taking the
-    // marker and inserting the follow-on's row, or claiming team-done, in one
-    // transaction means the second member sees the synthesizer in flight.
-    const decision = store.immediate(() => {
-      const neverStarted = store.failStalePending(teamId, PENDING_STALE_MS);
-      if (!store.teamFullySettled(teamId)) return { kind: "in-flight", neverStarted } as const;
-      args.duringTeamDecision?.();
-      const spec = consumeFollowOnMarker(sharedDir);
-      if (spec) {
-        const env = launchEnv(spec.parentSessionKey, spec.parentSandbox);
-        try {
-          const followOn = reserveAgent(
-            store,
-            spec.parentSandbox,
-            {
-              parentSessionKey: spec.parentSessionKey,
-              task: spec.task,
-              role: spec.role,
-              teamId,
-            },
-            env,
-          );
-          return { kind: "follow-on", followOn, env, neverStarted } as const;
-        } catch (err) {
-          // The team is still done; report what it has rather than hang.
-          say(`team ${teamId}: follow-on ${spec.role} could not start: ${String(err)}`);
-        }
-      }
-      const kind = store.claimTeamDone(teamId) ? "team-done" : "reported";
-      return { kind, neverStarted } as const;
-    });
-    if (decision.neverStarted > 0) {
-      say(`team ${teamId}: ${decision.neverStarted} member(s) never started, marked failed`);
-    }
-    if (decision.kind === "in-flight") {
-      say(`team ${teamId} still has members in flight`);
-    } else if (decision.kind === "follow-on") {
-      launchAgent(store, dataDir, decision.followOn, decision.env, launchEnv, sharedDir);
-      say(
-        `team ${teamId} settled; spawned follow-on ${decision.followOn.role} (${decision.followOn.id})`,
-      );
-    } else if (decision.kind === "team-done") {
-      const pokes = queueCompletionWakeUp(
-        crons,
-        agent.parentSessionKey,
-        teamCompletionMessage(teamId, store),
-      );
-      say(`team ${teamId} settled; queued team-done (canceled ${pokes} stale poke(s))`);
+    if (agent && settleIdeationBuild(dataDir, agent)) {
+      console.log(`[agents] settled ideation build ${agent.id} (${agent.status})`);
     }
   } catch (err) {
-    console.error(`[agents] notify error for ${agent.id}: ${String(err).slice(0, 200)}`);
+    console.error(`[agents] settle error for ${agentId}: ${String(err).slice(0, 200)}`);
   }
 }
 
 /**
  * Cancel an agent: settle it as canceled, then stop the process the settle
- * found on the row. Its runner's SIGTERM handler keeps the partial result
- * and does not report it. False when it had already settled.
+ * found on the row. Its runner's SIGTERM handler keeps the partial result.
+ * False when it had already settled.
  */
-export function cancelAgent(store: AgentStore, id: string, reason: string): boolean {
-  const settled = store.finishIfActive(id, "canceled", null, reason);
-  if (!settled) return false;
-  if (settled.pid) killAgentProcess(settled.pid);
+export function cancelAgent(store: AgentStore, id: string, reason: string, by: Stopper): boolean {
+  const was = store.finishIfActive(id, "canceled", null, reason, undefined, by);
+  if (!was) return false;
+  if (was.pid) killAgentProcess(was.pid);
   return true;
+}
+
+/**
+ * Stop a whole job. Returns how many helpers were still going. It ends and
+ * they do in one write, so nothing on it starts meanwhile, and Edmund hears of
+ * it unless he did it.
+ */
+export function stopJob(store: AgentStore, jobId: string, reason: string, by: Stopper): number {
+  const jobs = new JobStore(store);
+  const stopped = store.immediate(() => {
+    const ended = jobs.end(jobId, by);
+    jobs.endTriggers(jobId);
+    const was = store
+      .listTeam(jobId)
+      .flatMap((a) => store.finishIfActive(a.id, "canceled", null, reason, undefined, by) ?? []);
+    if (ended && by !== "edmund") {
+      jobs.post({ jobId, author: "harness", kind: "over", body: {} });
+    }
+    return was;
+  });
+  for (const { pid } of stopped) if (pid) killAgentProcess(pid);
+  return stopped.length;
 }
 
 /**

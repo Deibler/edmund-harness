@@ -1,10 +1,10 @@
-import type { Context, MiddlewareHandler } from "hono";
+import type { Context, Env, MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { fromSomeoneSignedIn } from "../../../src/util/access-log.ts";
 import { networkOf } from "../../../src/util/network-of.ts";
 import { RateLimiter } from "../../../src/web/rate-limit.ts";
-import type { ChatDeps, ChatEnv } from "./deps.ts";
+import type { ChatDeps, ChatEnv, GroupEnv } from "./deps.ts";
 
 /**
  * What every request to the website passes before anything answers it.
@@ -99,11 +99,11 @@ export function callerOf(c: Context, bits?: 48 | 64): string {
   return networkOf(c.req.header("cf-connecting-ip") ?? "local", bits);
 }
 
-export function limit(
+export function limit<E extends Env = ChatEnv>(
   max: number,
   windowMs: number,
-  key: (c: Context<ChatEnv>) => string,
-): MiddlewareHandler<ChatEnv> {
+  key: (c: Context<E>) => string,
+): MiddlewareHandler<E> {
   const limiter = new RateLimiter({ max, windowMs });
   return async (c, next) =>
     limiter.allow(key(c))
@@ -147,8 +147,8 @@ export function deviceOf(c: Context, deps: ChatDeps) {
  * in a minute, and that is no reason for everybody to need a new link. So is
  * somebody blocked, who has everything back when they are let in again.
  */
-export function stillAdmitted(deps: ChatDeps, sessionKey: string): boolean {
-  const why = deps.refuses(sessionKey);
+export function stillAdmitted(deps: ChatDeps, sessionKey: string, refuses = deps.refuses): boolean {
+  const why = refuses(sessionKey);
   if (why === "person" || why === "lockdown") deps.access.signOut(sessionKey);
   return why === null;
 }
@@ -169,6 +169,27 @@ export function signedInOnly(deps: ChatDeps): MiddlewareHandler<ChatEnv> {
     }
     fromSomeoneSignedIn(c.req.raw);
     c.set("device", device);
+    return next();
+  };
+}
+
+// --- a group's page ---
+
+/** The group whose key a request has. The page sends it as a header: it is no cookie, so
+ *  no other site can cause a request with it, and somebody in two groups can look at both. */
+export function groupOf(c: Context, deps: ChatDeps): string | null {
+  const key = /^Bearer ([\w-]{43})$/.exec(c.req.header("authorization") ?? "")?.[1];
+  const group = key ? deps.access.groupOf(key) : null;
+  return group && stillAdmitted(deps, group, deps.refusesGroup) ? group : null;
+}
+
+/** Only with the key of a group he answers in, and only to look. */
+export function withGroupKey(deps: ChatDeps): MiddlewareHandler<GroupEnv> {
+  return async (c, next) => {
+    const group = groupOf(c, deps);
+    if (!group) return c.json({ error: "This link has ended." }, 401);
+    fromSomeoneSignedIn(c.req.raw);
+    c.set("group", group);
     return next();
   };
 }

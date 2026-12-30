@@ -2,7 +2,7 @@ import type { Config } from "../config/config.ts";
 import type { ChatDb } from "../imessage/db.ts";
 import { loadPortalSecret } from "../portal/token.ts";
 import { log } from "../util/log.ts";
-import { accessFor } from "./access.ts";
+import { accessFor, invitationLasts } from "./access.ts";
 import { mayUseWebsite, siteOrigin } from "./admission.ts";
 import { isWebInbound } from "./session.ts";
 
@@ -60,7 +60,7 @@ const again = (atMs: number) =>
 
 const facts = (config: Config, host: string) =>
   [
-    `Your website, if they ask about it or take you up on it: this same conversation, open in a browser. Nothing to install, no account, no password. send_chat_link texts them a link and a short code; the code is for a computer without Messages, typed in at ${host}. Either works once, within ${config.webchat.link_minutes} minutes, and you can always send another.`,
+    `Your website, if they ask about it or take you up on it: this same conversation, open in a browser. Nothing to install, no account, no password. send_chat_link texts them a link and a short code; the code is for a computer without Messages, typed in at ${host}. Either works once, within ${invitationLasts(config.webchat.link_minutes)}, and you can always send another.`,
     `It opens their conversation with you and nobody else's; group chats are not there. A browser stays signed in until it goes ${config.webchat.idle_days} days unused${config.webchat.announce_sign_in ? ", they get a text at every sign-in" : ""}, and you can sign it out for them. There they can paste or drop in pictures and files, copy a draft or a table with one press, download what you made, and see what you are working on. Hide swaps the page for plain notes at once.`,
     "On a computer their employer runs, the employer may block the site or be able to see what is on it. Say so if they ask whether it is private there.",
   ].join("\n");

@@ -60,6 +60,7 @@ export function takeNextInLine(store: AgentStore, max: number, now = Date.now())
         if (theirs < (busy.get(line[next]!.parentSessionKey) ?? 0)) next = i;
       }
       const [agent] = line.splice(next, 1);
+      // One that waits for a trigger as well does not leave the line.
       const started = store.leaveLine(agent!.id, now);
       if (!started) continue;
       count++;

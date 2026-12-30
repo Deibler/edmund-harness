@@ -21,7 +21,7 @@ const TIE_ROOM = 20;
 const AROUND = 15;
 const SEARCH_HITS = 40;
 
-const fileOf = (name: string, bytes: number | null, url: string | null): ChatFile => {
+export const fileOf = (name: string, bytes: number | null, url: string | null): ChatFile => {
   const kind = kindOf(name);
   return { name, kind: kind === "other" ? "file" : kind, mime: mimeOf(name), bytes, url };
 };

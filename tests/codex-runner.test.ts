@@ -142,9 +142,13 @@ describe("Codex exec arguments", () => {
     }
   });
 
-  test("maps max effort to Codex's xhigh ceiling", () => {
-    const args = buildCodexExecArgs({ ...BASE, effort: "max" });
-    expect(args).toContain('model_reasoning_effort="xhigh"');
+  test("passes every effort level through as configured, max included", () => {
+    for (const effort of ["low", "medium", "high", "xhigh", "max"] as const) {
+      const args = buildCodexExecArgs({ ...BASE, effort });
+      expect(args.filter((arg) => arg.startsWith("model_reasoning_effort="))).toEqual([
+        `model_reasoning_effort="${effort}"`,
+      ]);
+    }
   });
 
   test("passes an explicit model context window to Codex", () => {

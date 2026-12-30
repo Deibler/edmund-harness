@@ -7,12 +7,35 @@
   .page[data-read-only] {
     max-width: none;
     height: 100%;
+    /* The glass under a field is drawn past it on every side (components/Liquid.tsx).
+       That is no room to pull the page into. */
+    overflow-x: clip;
     padding: 0;
+  }
+  /* Nor down, except in a window so low that the field is only reached that way. */
+  @media (min-height: 32rem) {
+    .page[data-read-only] {
+      overflow-y: clip;
+    }
   }
   .read-only {
     display: flex;
     height: 100%;
     flex-direction: column;
+    /* Paths and links break, so nothing said here can be pulled sideways. */
+    overflow-wrap: anywhere;
+  }
+  .read-only .code-block pre {
+    white-space: pre-wrap;
+  }
+  /* Columns of one width: left to their words, a long path squeezes the others to letters.
+     From five on they would be letters all the same, and the table scrolls in its own box. */
+  .read-only .table-scroll table:not(:has(th:nth-child(5))) {
+    table-layout: fixed;
+    overflow-wrap: anywhere;
+  }
+  .read-only .table-scroll :is(th, td) {
+    padding-inline: 0.625em;
   }
   /* What a thread is, over it: a task's window has this too (chat/thread/ThreadHead.tsx) */
   .thread-head,
@@ -79,11 +102,12 @@
   }
   .read-only > footer > div {
     display: flex;
+    flex-wrap: wrap;
     gap: 0.5rem;
   }
   /* Beside its buttons there is room for two words */
   @media (max-width: 39.99rem) {
-    .read-only > footer .why {
+    .read-only > footer:has(> div) .why {
       display: none;
     }
   }
@@ -112,6 +136,18 @@
   }
   .shell:has(> main[data-read-only])::before {
     opacity: 1;
+  }
+
+  /* The page of a group (src/group/): its tasks, as wide as the page of one of them */
+  .group-tasks {
+    max-width: calc(var(--reading-width) - 3rem);
+    margin-inline: auto;
+  }
+  .group-tasks > .working-here + section {
+    margin-top: 1.75rem;
+  }
+  .group-tasks > .read-only {
+    height: auto;
   }
 
   /* The first lines of something long */

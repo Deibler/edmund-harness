@@ -1,6 +1,7 @@
 import type { Task } from "@api/chat/types";
 import { PlusIcon } from "lucide-react";
 import { CloseMark } from "../parts/Close";
+import { isJob } from "../state/address";
 import { usePlace } from "../state/place";
 import { useSession } from "../state/session";
 import { newTask } from "../state/tasks";
@@ -24,7 +25,7 @@ export function TasksBranch() {
       <div className="rail-item">
         <RailRow
           icon={<Icon />}
-          active={page === "tasks" || page === "work" || page === "agent"}
+          active={page === "tasks" || page === "work" || isJob(page)}
           tour="tasks"
           note={running > 0 ? <WorkingCount running={running} /> : null}
           onClick={() => show("tasks")}

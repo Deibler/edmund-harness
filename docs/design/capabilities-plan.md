@@ -126,6 +126,9 @@ boundary and the background indexer not stalling main reply path.
 
 ## 3. Deep research (as a skill)
 
+*Built, then folded into jobs on 2026-12-29: there is no `deep_research` tool.
+Research is a job with a helper for each angle (`docs/helpers.md`).*
+
 **Pitch.** A research skill: query → plan → parallel sub-agents fetch
 → reduce → iMessage-fied summary + full brief shared via instant-share.
 

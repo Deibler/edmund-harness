@@ -1,4 +1,11 @@
+import { groupKey } from "./place";
+
 /** Requests to the site's own server. The cookie goes along by itself; no script here can read it. */
+
+/** A group's page has the key in its address for one, and asks where nothing but that is taken. */
+const FROM = groupKey
+  ? { base: "/api/group", headers: { Authorization: `Bearer ${groupKey}` } }
+  : { base: "/api", headers: undefined };
 
 export class ApiError extends Error {
   constructor(
@@ -24,7 +31,7 @@ const TOO_MANY = 429;
 /** Asked too often, a question waits as long as it is told to and is asked again. */
 async function ask(url: string, init?: RequestInit): Promise<Response> {
   for (let tries = 1; ; tries++) {
-    const res = await fetch(url, init);
+    const res = await fetch(url, init ?? { headers: FROM.headers });
     if (res.status !== TOO_MANY || init || tries === TRIES) return res;
     const wait = Number(res.headers.get("retry-after")) || tries * 2;
     await new Promise((go) => setTimeout(go, Math.min(wait, LONGEST_WAIT_S) * 1_000));
@@ -35,7 +42,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
   try {
     // A file has an address of its own; everything else is under /api.
-    res = await ask(path.startsWith("/files/") ? path : `/api${path}`, init);
+    res = await ask(path.startsWith("/files/") ? path : `${FROM.base}${path}`, init);
   } catch {
     throw new ApiError(OFFLINE, 0);
   }

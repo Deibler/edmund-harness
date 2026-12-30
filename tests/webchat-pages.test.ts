@@ -13,6 +13,7 @@ const move = (by: number) => {
   for (const f of heard) f();
 };
 const globals: Record<string, unknown> = {
+  document: { documentElement: { dataset: {} } },
   location: {
     get hash() {
       return steps[now]!.hash;

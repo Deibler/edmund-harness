@@ -42,8 +42,11 @@ export function clearResources(): void {
   store.set((now) => Object.fromEntries(Object.keys(now).map((path) => [path, NOTHING])));
 }
 
-export function useResource<T>(path: string): { data: T | null; error: string | null } {
-  const entry = useStore(store, (s) => s[path] ?? NOTHING);
-  useEffect(() => refresh(path), [path]);
+/** Null reads nothing. */
+export function useResource<T>(path: string | null): { data: T | null; error: string | null } {
+  const entry = useStore(store, (s) => (path && s[path]) || NOTHING);
+  useEffect(() => {
+    if (path) refresh(path);
+  }, [path]);
   return entry as { data: T | null; error: string | null };
 }

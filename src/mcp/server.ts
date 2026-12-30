@@ -15,7 +15,6 @@ import { humanMs, log, snippet } from "../util/log.ts";
 import { protectStdout } from "../util/stdio-safety.ts";
 import { type ToolContext, loadToolContext } from "./context.ts";
 import { skillAnnotator } from "./skill-standing.ts";
-import { agentTools } from "./tools/agents.ts";
 import { backgroundTools } from "./tools/background.ts";
 import { blindCheckTools } from "./tools/blind-check.ts";
 import { brownNoseTools } from "./tools/brown-nose.ts";
@@ -24,12 +23,13 @@ import { connectionTools } from "./tools/connections.ts";
 import { contactsTools } from "./tools/contacts.ts";
 import { cronTools } from "./tools/cron.ts";
 import { daemonTools } from "./tools/daemon.ts";
-import { deepResearchTools } from "./tools/deep-research.ts";
 import { errandTools } from "./tools/errands.ts";
 import { generationTools } from "./tools/generation.ts";
 import { grokBotTools } from "./tools/grokbot.ts";
+import { HELPER_TOOLS, helperTools } from "./tools/helper.ts";
 import { historyTools } from "./tools/history.ts";
 import { imessageActionTools } from "./tools/imessage-actions.ts";
+import { jobTools } from "./tools/jobs.ts";
 import { memoryTools } from "./tools/memory.ts";
 import { messageTools } from "./tools/message.ts";
 import { missionTools } from "./tools/missions.ts";
@@ -109,7 +109,7 @@ async function main() {
         {
           sessionKey: ctx.sessionKey,
           handle: process.env.EDMUND_SENDER_HANDLE ?? null,
-          isAgent: process.env.EDMUND_AGENT === "1",
+          isAgent: isSubagentSession(ctx.sessionKey),
         },
         ctx.config,
       )),
@@ -185,7 +185,11 @@ export async function callTool(
   const tool = toolMap.get(name);
   if (!tool) {
     log.warn("tool", "unknown tool", { name });
-    return { content: [{ type: "text", text: `unknown tool: ${name}` }], isError: true };
+    // A copy of Edmund remembers his tools, so it may well ask for one.
+    const why = toolMap.has("finish_work")
+      ? `a helper has no ${name}. Put what it was for in the channel (post_update, ask_question) or in your result (finish_work), and Edmund does it.`
+      : `unknown tool: ${name}`;
+    return { content: [{ type: "text", text: why }], isError: true };
   }
   let rawArgs = normalizeAliases(rawArguments, tool.inputSchema);
   let repairs: string[] = [];
@@ -247,7 +251,7 @@ export function withRepairs(result: ToolResult, repairs: string[]): ToolResult {
  * excluded tools — see docs/design/guest-access-plan.md).
  *
  * Two session-shaped reductions:
- *  - sub-agents lose spawn/handoff/deep-research (depth cap);
+ *  - helpers get the tools named for them (tools/helper.ts) and no others;
  *  - guest tiers keep only the conversational surface: this-chat messaging
  *    and typing, media understanding/generation, voice, web, and background
  *    jobs. Everything that reads the operator's world (history, semantic
@@ -281,7 +285,12 @@ export const CONTACT_TIER_EXCLUDED = new Set([
 ]);
 
 export function assembleCoreTools(ctx: ToolContext): ToolDef[] {
-  const tools = assembleByTier(ctx);
+  const all = assembleByTier(ctx);
+  // A helper gets what is named for it and nothing else, so a tool added
+  // later that reaches a person is not a helper's by default.
+  const tools = isSubagentSession(ctx.sessionKey)
+    ? [...all.filter((t) => HELPER_TOOLS.has(t.name)), ...helperTools(ctx)]
+    : all;
   if (ctx.sessionTier === "contact") return tools.filter((t) => !CONTACT_TIER_EXCLUDED.has(t.name));
   return tools;
 }
@@ -315,7 +324,7 @@ function assembleByTier(ctx: ToolContext): ToolDef[] {
     ...(guest ? [] : skillTools(ctx)),
     ...(guest ? [] : skillRegistryTools(ctx)),
     ...typingTools(ctx),
-    ...(subagent || guest ? [] : agentTools(ctx)),
+    ...(subagent || guest ? [] : jobTools(ctx)),
     ...(subagent || guest ? [] : callTools(ctx)),
     // The operator's own conversation only (see daemon.ts).
     ...(subagent || guest ? [] : daemonTools(ctx)),
@@ -323,7 +332,6 @@ function assembleByTier(ctx: ToolContext): ToolDef[] {
     // Hands a task to one of the owner's Grok Bots. Spends their Grok usage, so it
     // registers for their own DM session only (see grokbot.ts).
     ...(subagent || guest ? [] : grokBotTools(ctx)),
-    ...(subagent || guest ? [] : deepResearchTools(ctx)),
     ...generationTools(ctx),
     ...webTools(ctx),
     ...(guest ? [] : memoryTools(ctx)),
@@ -361,12 +369,10 @@ function assembleByTier(ctx: ToolContext): ToolDef[] {
 //   path, filepath: the 2026-05-17 send_attachment papercut.
 //   target_msg_guid: what the system prompt called react's `target_guid`
 //     until 2026-11-25; 10 of 20 react calls in a month used it.
-//   agent_id: 19 read_agent_result and check_agent calls in the same month.
 const TOOL_ALIASES: Record<string, string> = {
   path: "file_path",
   filepath: "file_path",
   target_msg_guid: "target_guid",
-  agent_id: "id",
 };
 
 /**

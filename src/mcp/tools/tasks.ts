@@ -36,7 +36,7 @@ export function taskTools(ctx: ToolContext): ToolDef[] {
     {
       name: "tasks",
       description:
-        "The tasks this person opened with you on your website: each a window of its own where you and they talk about one thing. It was you there, but this thread does not show it. Call it when they ask about one, or go on with something you two did there, before asking them to explain it. Without `task`: each one and where it stands. With one: everything said in it, word for word. For what your sub-agents are doing, use list_agents.",
+        "The tasks this person opened with you on your website: each a window of its own where you and they talk about one thing. It was you there, but this thread does not show it. Call it when they ask about one, or go on with something you two did there, before asking them to explain it. Without `task`: each one and where it stands. With one: everything said in it, word for word. For what your helpers are doing, use read_job.",
       inputSchema: TasksInput,
       handler: async (raw) => {
         const { task: called } = TasksInput.parse(raw);
