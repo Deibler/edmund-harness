@@ -105,7 +105,7 @@ export function jobTools(
         const { job, helpers } = startJob(given, args, copy);
         const waiting = helpers.filter((h) => isWaiting(h) && h.heldAt === null);
         // One link a job, given as it starts: none for helpers added to it.
-        const link = links && args.follow && !given ? await links.forNew(job, args.follow) : null;
+        const link = links && !given ? await links.forNew(job, args.follow) : null;
         return text(
           [
             `${given ? "added to" : "started"} job ${job.id}: "${job.title}"`,

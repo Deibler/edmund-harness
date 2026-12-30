@@ -58,16 +58,16 @@ helpers: he alone directs them.
 
 ## Following a job
 
-The website has a page for each job ([website.md](website.md#a-job)). Edmund can
-be given a link to it, `/job/<id>`, to put in the text where he says he is
-starting. He says with `follow` in `start_job` that a job is worth watching.
-Whether a link comes of it is decided from what is on record
-(`src/mcp/tools/job-link.ts`):
+The website has a page for each job ([website.md](website.md#a-job)). Edmund is
+given a link to it, `/job/<id>`, to put in the text where he says he is
+starting. He is not asked whether the job is worth one: while he was, 3 of 9 jobs
+people had asked for came with a link (2026-12-30). His part is the words on it,
+`follow` in `start_job`, and without them it has plain ones. The rest is decided
+from what is on record (`src/mcp/tools/job-link.ts`):
 
-- The job is expected to take 15 minutes or more, or has three helpers.
-- A message from a person started the turn. A scheduled job or one he began by
-  himself has none, and nor does a turn on the website, where the job shows
-  anyway.
+- They are there: their message started the turn, or they wrote in the last
+  hour. A morning's scheduled job has none, and nor does a turn on the website,
+  where the job shows anyway.
 - It is a direct message with someone who may use the website. Never a group.
 - One a job, as it starts, and none for helpers added later.
 - They have opened one of the last three, or looked at a job since. After three
@@ -75,8 +75,10 @@ Whether a link comes of it is decided from what is on record
 - They have not said they do not want them (`job_links`). That holds until they
   say otherwise.
 
-The link signs nobody in. What it shows whoever holds it is a title and a line
-Edmund wrote to be read by anyone, and a drawing of the team
+What signs the person in is added as the text goes out, with a code under it
+([website.md](website.md#who-gets-in-and-how)). Edmund never has either. What
+the link shows whoever holds it is a title and a line he wrote to be read by
+anyone, and a drawing of the team
 (`src/agents/job-card.ts`). The drawing says nothing that changes, because
 Messages keeps the first one it loads. The reply waits four seconds for it at
 most, and without it the link has the site's own picture.

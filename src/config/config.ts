@@ -1229,8 +1229,9 @@ export const ConfigSchema = z.object({
       port: z.number().int().positive().default(4750),
       /** Whose conversations may be opened there. Guests' never are. */
       tiers: z.array(z.enum(["operator", "contact"])).default(["operator", "contact"]),
-      /** How long an unused sign-in link works. It works once. */
-      link_minutes: z.number().int().positive().max(1_440).default(30),
+      /** How long an unused sign-in link works. It works once. A link to a job
+       *  carries one, and people come back to those hours later. */
+      link_minutes: z.number().int().positive().max(1_440).default(1_440),
       /** A browser not used for this many days is signed out. */
       idle_days: z.number().int().positive().default(14),
       /** A browser is signed out after this many days whatever its use. */

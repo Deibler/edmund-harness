@@ -14,6 +14,7 @@ import { JobStore } from "../src/agents/job-store.ts";
 import type { ToolContext } from "../src/mcp/context.ts";
 import { callTool } from "../src/mcp/server.ts";
 import { jobTools } from "../src/mcp/tools/jobs.ts";
+import type { SessionKey } from "../src/sessions/key.ts";
 import { StateStore } from "../src/sessions/store.ts";
 import { Chrome } from "../src/util/chrome.ts";
 import type { JobPicture } from "../src/webchat/wire.ts";
@@ -93,7 +94,6 @@ const helper = (name: string, more: object = {}) => ({
   ...more,
 });
 const follow = {
-  minutes: 25,
   card_title: "Saturday's roof",
   card_line: "When to work and what to buy",
 };
@@ -118,28 +118,41 @@ describe("Edmund is given a link", () => {
     expect(Buffer.from(links.picture(id)!).toString()).toBe("a picture");
   });
 
-  test("for a big one that is soon over, and not for a small one that is", async () => {
-    const soon = { ...follow, minutes: 5 };
-    const big = roof({ follow: soon, helpers: ["Ann", "Bo", "Cy"].map((n) => helper(n)) });
-    expect(linkIn((await call("start_job", big)).text)).toBeDefined();
-    const small = await call("start_job", roof({ follow: soon }));
-    expect(small.ok).toBe(true);
-    expect(linkIn(small.text)).toBeUndefined();
-    expect(links.of(newest().id)).toBeNull();
+  test("for the smallest one, and for one he gave no words for, in words that give nothing away", async () => {
+    const bare = roof({ follow: undefined, helpers: [helper("Forecast")] });
+    expect(linkIn((await call("start_job", bare)).text)).toBeDefined();
+    const { title, about } = links.of(newest().id)!;
+    expect([title, about].join(" ")).not.toMatch(/Sam|surprise|roof|Saturday/i);
   });
 
-  test("never for a job he did not mark, or helpers added to one", async () => {
-    expect(linkIn((await call("start_job", roof({ follow: undefined }))).text)).toBeUndefined();
-    const { id } = newest();
-    const more = { job: id, helpers: [helper("Plan")], follow };
+  test("once: not for helpers added to it", async () => {
+    await call("start_job", roof());
+    const more = { job: newest().id, helpers: [helper("Plan")], follow };
     expect(linkIn((await call("start_job", more)).text)).toBeUndefined();
   });
 
-  test("never in a turn nobody's message started", async () => {
+  test("in a turn nobody's message started, only while they are there", async () => {
     turnOf(null);
-    const { text } = await call("start_job", roof());
-    expect(text).toContain("No link this time");
-    expect(linkIn(text)).toBeUndefined();
+    /** They last wrote so long ago; the job is begun by a schedule, or by news of another. */
+    const wrote = (minutesAgo: number) => {
+      const state = new StateStore(site.world.dataDir);
+      state.upsertSession({
+        sessionKey: ROBIN as SessionKey,
+        claudeSessionId: "s",
+        chatGuid: "any;-;robin",
+        isGroup: false,
+        lastInboundMs: Date.now() - minutesAgo * 60_000,
+        lastOutboundMs: 0,
+      });
+      state.close();
+    };
+    const never = (await call("start_job", roof())).text;
+    expect(never).toContain("No link this time");
+    expect(linkIn(never)).toBeUndefined();
+    wrote(90);
+    expect(linkIn((await call("start_job", roof())).text)).toBeUndefined();
+    wrote(20);
+    expect(linkIn((await call("start_job", roof())).text)).toBeDefined();
   });
 
   test("never while they are on the website, where the job shows by itself", async () => {
@@ -202,8 +215,10 @@ describe("Edmund is given a link", () => {
   });
 
   test("when they ask, for a job that has none, and only one of their own", async () => {
-    await call("start_job", roof({ follow: undefined }));
+    turnOf(null);
+    await call("start_job", roof());
     const { id } = newest();
+    expect(links.of(id)).toBeNull();
     expect(await call("job_links", { wanted: true, job: id })).toMatchObject({ ok: false });
     const asked = await call("job_links", { wanted: true, job: id, card_title: "The roof" });
     expect(linkIn(asked.text)).toBe(`${ORIGIN}/job/${id}`);
@@ -212,10 +227,14 @@ describe("Edmund is given a link", () => {
     expect(await call("job_links", theirs, SAM)).toMatchObject({ ok: false });
   });
 
-  test("and is told they have to sign in, when they do", async () => {
-    expect((await call("start_job", roof())).text).toContain("send_chat_link");
-    site.world.signIn(PEOPLE.operator.handle);
-    expect((await call("start_job", roof())).text).not.toContain("send_chat_link");
+  test("and is told it signs them in, so that he sends no second link or code", async () => {
+    const started = (await call("start_job", roof())).text;
+    const asked = await call("job_links", { wanted: true, job: newest().id });
+    for (const text of [started, asked.text]) {
+      expect(text).toContain("signs them in by itself");
+      // The plain address: what signs them in is added on its way out (signed-links.ts).
+      expect(text).not.toContain("#");
+    }
   });
 });
 

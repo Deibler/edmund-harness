@@ -11,9 +11,9 @@ import { webChatDbPath } from "./store.ts";
  * permanent secret in an address, fine for settings and not for a whole
  * conversation):
  *
- *   an invitation   made by the assistant inside the person's own chat, so it
+ *   an invitation   made as a text goes to the person's own chat, so it
  *                   reaches only whoever holds that phone number or address.
- *                   Works once, for a few minutes. It is a long secret in a
+ *                   Works once, for a day unless config says less. It is a long secret in a
  *                   link's fragment, which browsers never send to a server, or
  *                   the same invitation as a short code to type on a computer
  *                   that has no Messages.
@@ -71,6 +71,13 @@ function newCode(): string {
 /** `XXX-XXX-XXX`, as it is shown. */
 function spelled(code: string): string {
   return code.match(/.{3}/g)!.join("-");
+}
+
+/** How long an unused invitation works, as it is said to people. */
+export function invitationLasts(minutes: number): string {
+  if (minutes === 1_440) return "a day";
+  if (minutes === 60) return "an hour";
+  return minutes % 60 === 0 ? `${minutes / 60} hours` : `${minutes} minutes`;
 }
 
 export type AccessLimits = {
@@ -145,8 +152,9 @@ export type OwedNotice = { id: string; sessionKey: string; label: string; atMs: 
 const DAY_MS = 86_400_000;
 /** `seen_ms` is written at most this often: it is read by days. */
 const SEEN_EVERY_MS = 60_000;
-/** Invitations a conversation may have open at once; a new one ends the oldest. */
-const OPEN_INVITATIONS = 3;
+/** Invitations a conversation may have open at once; a new one ends the oldest. Every
+ *  text with a link to the site has one, so it is more than a busy day of them. */
+const OPEN_INVITATIONS = 12;
 
 export class AccessStore {
   private readonly db: Database;

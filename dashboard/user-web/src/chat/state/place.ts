@@ -1,4 +1,4 @@
-import { type Page, type Place, addressOf, jobInPath, readAddress } from "./address";
+import { type Page, type Place, addressOf, jobInPath, keyInLink, readAddress } from "./address";
 import { createStore, useStore } from "./store";
 
 /**
@@ -10,6 +10,8 @@ import { createStore, useStore } from "./store";
 const TOP = "top";
 
 const linked = jobInPath(location.pathname);
+/** What signs them in, when they came by a link to a job. It is out of the address before anything else happens. */
+export const keyOfLink = linked && keyInLink(location.hash);
 if (linked) history.replaceState(history.state, "", addressOf(linked));
 
 const at = (): number => (history.state as { at?: number } | null)?.at ?? 0;

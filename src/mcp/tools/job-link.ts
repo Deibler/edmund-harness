@@ -4,10 +4,8 @@ import { JobLinks, jobLinkPath } from "../../agents/job-links.ts";
 import type { JobStore } from "../../agents/job-store.ts";
 import type { Job } from "../../agents/job-types.ts";
 import { starterOf } from "../../agents/trigger-text.ts";
-import { loadPortalSecret } from "../../portal/token.ts";
 import { isWithin, taskOf, threadOf } from "../../sessions/key.ts";
 import { StateStore } from "../../sessions/store.ts";
-import { accessFor } from "../../webchat/access.ts";
 import { mayUseWebsite, siteOrigin } from "../../webchat/admission.ts";
 import { WebChatStore } from "../../webchat/store.ts";
 import type { JobPicture } from "../../webchat/wire.ts";
@@ -15,14 +13,16 @@ import type { ToolContext } from "../context.ts";
 import type { ToolDef } from "./types.ts";
 
 /**
- * The link to follow a job by. Edmund says a job is worth following; whether a
- * link comes of it is decided here, from what is on record, because one that
- * comes too often is one nobody opens.
+ * The link to follow a job by. A job somebody is there for comes with one, and
+ * whether they are is decided here, from what is on record. Edmund is not asked:
+ * while he had to mark a job as worth following, he marked 3 of the 9 that
+ * people had asked him for, and they had to ask for the rest (2026-12-30).
+ *
+ * What signs them in is added when the text goes out (webchat/signed-links.ts).
  */
 
-/** A job is worth a link from this many minutes, or this many helpers. */
-const LONG_MINUTES = 15;
-const MANY_HELPERS = 3;
+/** Somebody who wrote this recently is there, though it was not a message that started the turn. */
+const THERE_MS = 60 * 60_000;
 /** The reply does not wait longer than this for the picture. */
 const PICTURE_MS = 4_000;
 
@@ -38,7 +38,6 @@ const forAnyone = (most: number) =>
 
 export const Follow = z
   .object({
-    minutes: z.number().int().min(1).max(600).describe("How long you expect the job to take."),
     card_title: forAnyone(48).describe(
       "The title on the link's picture, in two to six plain words. Anyone who sees the link can read it, so no names or addresses. If the job is private (health, money, family, a surprise), something that gives nothing away: 'Research for you'.",
     ),
@@ -48,13 +47,23 @@ export const Follow = z
   })
   .optional()
   .describe(
-    "Set for a job the person may want to watch: 15 minutes or more, or a big one with several helpers, that they asked for. You may be given a link, to put in the text where you say you are starting.",
+    "What the link to a new job says of it. Set it on every new job: the person is given a link to watch it by, for the text where you say you are starting.",
   );
 export type FollowArgs = NonNullable<z.infer<typeof Follow>>;
+
+/** For a job he gave no words for. Its own title was not written for anyone to read. */
+const PLAIN: FollowArgs = {
+  card_title: "Edmund is on it",
+  card_line: "See what he is doing for you, step by step.",
+};
 
 /** Whether this conversation can have links at all. */
 export const canFollow = (ctx: ToolContext): boolean =>
   siteOrigin(ctx.config) !== null && mayUseWebsite(ctx.config, ctx.sessionKey);
+
+/** Said wherever he is handed one, or he sends a sign-in link beside it. */
+const SIGNED =
+  "It signs them in by itself, and a code for a browser that asks is added under it as it goes out, so send no other link or code.";
 
 type Draw = typeof drawJobCard;
 
@@ -75,25 +84,20 @@ export function jobLinks(ctx: ToolContext, jobs: () => JobStore, draw: Draw = dr
   }
 
   /** What start_job adds about a link. */
-  async function forNew(job: Job, follow: FollowArgs): Promise<string> {
-    const why = whyNone(ctx, jobs(), job, follow.minutes);
+  async function forNew(job: Job, words: FollowArgs = PLAIN): Promise<string> {
+    const why = whyNone(ctx, jobs());
     if (why) return `No link this time: ${why}. Say nothing about one.`;
-    const link = await give(job, { title: follow.card_title, about: follow.card_line });
+    const link = await give(job, { title: words.card_title, about: words.card_line });
     return [
       `They can follow it here: ${link}`,
-      "Put that at the end of the text where you say you are starting, once, and never as a text of its own. Do not send it again. When the job is done, text them what came of it, not the link.",
-      ...(isSignedIn(ctx)
-        ? []
-        : [
-            "They are not signed in to your website anywhere, so it will ask them for a code: say you can text one (send_chat_link).",
-          ]),
+      `Put that at the end of the text where you say you are starting, once, and never as a text of its own. ${SIGNED} Do not send it again. When the job is done, text them what came of it, not the link.`,
     ].join("\n");
   }
 
   const tool: ToolDef = {
     name: "job_links",
     description:
-      "Links to follow a job on your website. start_job gives you one when it is worth it. Use this when they ask to see or follow a job, or say they do not want such links.",
+      "Links to follow a job on your website. start_job gives you one for each job they are there for. Use this when they ask to see or follow a job, or say they do not want such links.",
     inputSchema: z.object({
       wanted: z
         .boolean()
@@ -122,29 +126,22 @@ export function jobLinks(ctx: ToolContext, jobs: () => JobStore, draw: Draw = dr
       }
       links().wants(ctx.sessionKey, args.wanted);
       if (!args.wanted) return say("No more links to jobs, until they ask for one.");
-      if (!job) return say("Noted. The next job worth following comes with a link.");
+      if (!job) return say("Noted. The next job comes with a link.");
       const link = await give(job, {
         title: args.card_title ?? "",
         about: "What Edmund is working on for you.",
       });
-      return say(`${link}\nPut it in your reply.`);
+      return say(`${link}\nPut it in your reply. ${SIGNED}`);
     },
   };
 
   return { forNew, tool };
 }
 
-/** Why a job gets no link, or null. What Edmund expects of it is his word; the rest is on record. */
-function whyNone(ctx: ToolContext, jobs: JobStore, job: Job, minutes: number): string | null {
+/** Why a job gets no link, or null. All of it is on record. */
+function whyNone(ctx: ToolContext, jobs: JobStore): string | null {
   if (!canFollow(ctx)) return "this conversation has no website";
-  const team = jobs.agents.listTeam(job.id);
-  if (minutes < LONG_MINUTES && team.length < MANY_HELPERS) return "it will be over soon";
-  const state = new StateStore(ctx.dataDir);
-  try {
-    if (!state.turnSender(ctx.sessionKey)) return "nobody's message started this turn";
-  } finally {
-    state.close();
-  }
+  if (!isThere(ctx)) return "they are not waiting for it just now";
   if (isOnTheSite(ctx)) return "they are on your website, where the job shows by itself";
   return new JobLinks(jobs).whyNot(ctx.sessionKey);
 }
@@ -161,12 +158,15 @@ function isOnTheSite(ctx: ToolContext): boolean {
   }
 }
 
-function isSignedIn(ctx: ToolContext): boolean {
-  const access = accessFor(ctx.config.webchat, ctx.dataDir, loadPortalSecret(ctx.dataDir));
+/** They started this turn, or wrote not long ago: a job he begins on news of the last one is still theirs. */
+function isThere(ctx: ToolContext): boolean {
+  const state = new StateStore(ctx.dataDir);
   try {
-    return access.devices(ctx.sessionKey).length > 0;
+    if (state.turnSender(ctx.sessionKey)) return true;
+    const wrote = state.getSession(threadOf(ctx))?.lastInboundMs ?? 0;
+    return Date.now() - wrote < THERE_MS;
   } finally {
-    access.close();
+    state.close();
   }
 }
 

@@ -35,6 +35,7 @@ import { resolveTwilioCreds } from "../../sms/creds.ts";
 import { createSmsSender } from "../../sms/sender.ts";
 import { conversationIdFromKey, isSmsSession, smsChatGuidFor } from "../../sms/session.ts";
 import { assertPathSafe } from "../../util/path-safety.ts";
+import { signedLinks } from "../../webchat/signed-links.ts";
 import type { ToolContext } from "../context.ts";
 import type { ToolDef } from "./types.ts";
 
@@ -548,7 +549,7 @@ export function messageTools(ctx: ToolContext): ToolDef[] {
         const res = await sendMessage({
           to,
           isGroup,
-          text: cleaned,
+          text: signedLinks([cleaned], { handle: to, isGroup }, ctx)[0],
           chatGuid,
           replyTo,
           effect,
@@ -866,7 +867,7 @@ export function messageTools(ctx: ToolContext): ToolDef[] {
         const res = await sendMessage({
           to,
           isGroup,
-          text: args.caption,
+          text: signedLinks([args.caption ?? ""], { handle: to, isGroup }, ctx)[0],
           chatGuid,
           attachments: [path],
         });

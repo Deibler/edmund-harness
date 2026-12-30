@@ -157,8 +157,10 @@ describe("signing in", () => {
     expect((await open({ code: invite().code.toLowerCase().replaceAll("-", " ") })).status).toBe(
       200,
     );
-    const late = invite();
-    now += 31 * 60_000;
+    const [nearly, late] = [invite(), invite()];
+    now += 24 * 3_600_000 - 60_000;
+    expect((await open({ code: nearly.code })).status).toBe(200);
+    now += 2 * 60_000;
     expect((await open({ code: late.code })).status).toBe(403);
   });
 

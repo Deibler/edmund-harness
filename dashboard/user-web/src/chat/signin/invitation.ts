@@ -8,8 +8,10 @@
 export function invitation(
   hint: string | null,
   unanswered: boolean,
+  /** They came by a link to a job, and that is what opens. */
+  toJob = false,
 ): { line: string; label: string; press: "open" | "ask" | null } {
-  const label = "Open my conversation";
+  const label = toJob ? "See the work" : "Open my conversation";
   if (hint) {
     return { line: `Edmund's conversation with ${hint}, in this browser.`, label, press: "open" };
   }

@@ -29,7 +29,8 @@ conversation. Keys and defaults are in
 | | |
 |---|---|
 | Who | An iMessage DM of someone on the allowlist, in one of `tiers`. Never a guest, a group or the SMS line |
-| The link | `send_chat_link` texts it to the person's own chat and never shows it to the model. The secret is after the `#`, which a browser does not send to a server. It works once, for 30 minutes |
+| The link | `send_chat_link` texts it to the person's own chat and never shows it to the model. The secret is after the `#`, which a browser does not send to a server. It works once, within a day |
+| A link in any other text | Edmund writes the plain address, of the site or of a job. On its way to the person's own chat it is given the same secret, and the code goes under it (`src/webchat/signed-links.ts`). It is made for whoever the text goes to. A group, a guest and the SMS line get the plain address |
 | The code | Nine characters texted with the link, for a computer without Messages. The same invitation: using either uses both |
 | A browser | A random secret in a `__Host-` cookie no script can read, tied to one conversation. It ends after 14 days unused, after 90 days whatever its use, or when anyone signs it out |
 
@@ -56,7 +57,7 @@ secret is too long to guess and is looked up whatever the count says, so
 nobody can use up a real person's way in.
 
 **The link stays out of what is read.** The invitation is a text in the
-conversation, and for half an hour it opens it. Everything that reads the
+conversation, and until it is used or a day old it opens it. Everything that reads the
 conversation for the model, for search, for recall or for the topics passes it
 through `withoutSignIn` (`src/util/sign-in-text.ts`) first, before any match, so
 a search cannot find it a letter at a time either. `tests/sign-in-hidden.test.ts`
@@ -167,10 +168,12 @@ a link at `/job/<id>`.
   of step.
 - **The page asks every two seconds** while the job goes on, and is answered in
   a word when nothing has changed.
-- **The link signs nobody in** (`dashboard/server/chat/job-link.ts`). Signed
-  out, it asks for the code as the site does and then opens the job, also when
-  they come in by a sign-in link in another tab. Its preview has the title and
-  the picture made for it. For a job that is not there, or whose person may not
+- **The link opens the job** (`dashboard/server/chat/job-link.ts`). Where they
+  are signed in it goes straight there and leaves its secret unused. Anywhere
+  else one press signs them in: the page says whose conversation it is first, so
+  a preview cannot use the link up and nobody is moved into someone else's. Once
+  it has been used, or without its secret, it asks for a code and then opens the
+  job. Its preview has the title and the picture made for it. For a job that is not there, or whose person may not
   use the site, it is the site's own page, word for word.
 
 ## What Edmund is doing

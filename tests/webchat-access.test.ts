@@ -54,13 +54,13 @@ describe("an invitation", () => {
   });
 
   test("the oldest of too many open ones is closed", () => {
-    const all = Array.from({ length: 4 }, () => {
+    const all = Array.from({ length: 13 }, () => {
       now += 1;
       return access.invite(SAM);
     });
     expect(access.redeem({ ticket: all[0]!.ticket })).toBeNull();
     expect(access.redeem({ ticket: all[1]!.ticket })).toBe(SAM);
-    expect(access.redeem({ ticket: all[3]!.ticket })).toBe(SAM);
+    expect(access.redeem({ ticket: all[12]!.ticket })).toBe(SAM);
   });
 
   test("the code is long enough that guessing at it is hopeless", () => {

@@ -115,6 +115,15 @@ export type Liquid = {
   close: () => void;
 };
 
+/**
+ * Drops that stand beside each other, and not a field with its button or a
+ * button alone: more than two, or one marked as something. The mark by itself
+ * is "true" in the page and says nothing. Taken for a board, a button is never
+ * filled, and its light words stand on light glass.
+ */
+export const isBoard = (marks: readonly (string | undefined)[]): boolean =>
+  marks.length > 2 || marks.some((mark) => mark === "metal" || mark === "clear");
+
 /** `host` holds the canvas and the controls, which are marked `data-drop`. */
 export function startLiquid(canvas: HTMLCanvasElement, host: Element): Liquid | null {
   const paint = createPaint(canvas, FRAGMENT, true);
@@ -150,7 +159,7 @@ export function startLiquid(canvas: HTMLCanvasElement, host: Element): Liquid | 
       const [w, h] = [r.width / 2, r.height / 2];
       return [r.left - box.left + w, box.bottom - r.top - h, w, h];
     });
-    const board = controls.length > 2 || controls.some((el) => el.dataset.drop);
+    const board = isBoard(controls.map((el) => el.dataset.drop));
     const most = Math.sqrt(MOST_DOTS / (box.width * box.height));
     const scale = Math.min(devicePixelRatio, 2, most) * now.detail;
     paint.resize(box.width * scale, box.height * scale);

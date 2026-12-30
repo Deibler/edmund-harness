@@ -6,7 +6,7 @@ import { loadPortalSecret } from "../../portal/token.ts";
 import { chatIdFromKey, threadOf } from "../../sessions/key.ts";
 import { log } from "../../util/log.ts";
 import { assertPathSafe } from "../../util/path-safety.ts";
-import { type AccessStore, accessFor } from "../../webchat/access.ts";
+import { type AccessStore, accessFor, invitationLasts } from "../../webchat/access.ts";
 import { mayUseWebsite, siteOrigin } from "../../webchat/admission.ts";
 import { keepFile } from "../../webchat/files.ts";
 import { SentFiles } from "../../webchat/sent-files.ts";
@@ -147,7 +147,7 @@ export function websiteTools(ctx: ToolContext): ToolDef[] {
     {
       name: "send_chat_link",
       description:
-        "Text this person a sign-in link to your website, where this same conversation continues on a computer or any browser: every message so far, what you are working on, the files you made and what you remember about them. Use it when they ask for the link or the site, or want to talk from a computer. It sends the link and a short code to their phone itself and never shows them to you, so do not promise to paste a link. Each works once and soon expires, so send a new one whenever they ask.",
+        "Text this person a sign-in link to your website, where this same conversation continues on a computer or any browser: every message so far, what you are working on, the files you made and what you remember about them. Use it when they ask for the link or the site, or want to talk from a computer. It sends the link and a short code to their phone itself and never shows them to you, so do not promise to paste a link. Each works once, so send a new one whenever they ask. A link to a job needs none of this: it signs them in by itself.",
       inputSchema: z.object({}).strict(),
       handler: async () => {
         const invitation = withAccess((access) => access.invite(ctx.sessionKey));
@@ -163,7 +163,7 @@ export function websiteTools(ctx: ToolContext): ToolDef[] {
         if (!link.ok) return failed(`the link could not be sent: ${link.error}`);
         const code = await sendMessage({
           ...target,
-          text: `On another computer, go to ${new URL(origin).host} and enter ${invitation.code}. The link and the code work once, within ${webchat.link_minutes} minutes.`,
+          text: `On another computer, go to ${new URL(origin).host} and enter ${invitation.code}. The link and the code work once, within ${invitationLasts(webchat.link_minutes)}.`,
         });
         recordToolSend(ctx);
         log.info("webchat", "sent a sign-in link", { session: ctx.sessionKey });

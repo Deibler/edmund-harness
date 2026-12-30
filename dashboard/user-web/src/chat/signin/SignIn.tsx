@@ -5,6 +5,7 @@ import { ArrowRightIcon } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { invitedAs, signIn } from "../state/actions";
 import type { ApiError } from "../state/api";
+import { place } from "../state/place";
 import { start } from "../state/session";
 import { dropTicket, heldTicket } from "../state/ticket";
 import { keepWanted, openWanted } from "../state/wanted";
@@ -24,7 +25,7 @@ export function SignIn() {
   const [unanswered, setUnanswered] = useState(false);
   const glass = useRef<LiquidHandle>(null);
 
-  const invited = ticket ? invitation(hint, unanswered) : null;
+  const invited = ticket ? invitation(hint, unanswered, place.get().page === "job") : null;
   const waiting = busy || invited?.press === null;
   const refuse = (why: string) => {
     setError(why);

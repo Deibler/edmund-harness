@@ -79,3 +79,6 @@ export function jobInPath(path: string): Place | null {
   const id = /^\/job\/([a-z0-9]+)$/.exec(path)?.[1];
   return id ? { page: "job", id } : null;
 }
+
+/** What signs somebody in, after the # of a link that was texted to them. */
+export const keyInLink = (hash: string): string | null => /^#([\w-]{43})$/.exec(hash)?.[1] ?? null;

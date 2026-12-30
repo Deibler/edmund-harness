@@ -495,9 +495,22 @@ Thirteen things that are easy to get wrong:
   at work: the list it was made from had been cut first. Group, then ask
   (`asOne`, `begun`).
 - **Whether a link is given is decided from what is on record**, not by the model
-  (`src/mcp/tools/job-link.ts`): who started the turn, where it is answered,
-  whether the last three were opened. The model says only that a job is worth
-  watching. A new way to hand one out goes through `forNew` or `job_links`.
+  (`src/mcp/tools/job-link.ts`): whether they are there, where the turn is
+  answered, whether the last three were opened. For its first day it came only
+  with a job the model had marked as worth watching, and it marked 3 of the 9
+  that people had asked for; no rule of ours had refused one. A new way to hand
+  one out goes through `forNew` or `job_links`.
+- **A link to the website is signed as the text goes out**
+  (`src/webchat/signed-links.ts`), for whoever the text goes to. The model writes
+  the plain address and never has the key, its history shows the text as it wrote
+  it (`withoutSignIn`), and what we keep of a sent text is the plain one. A new
+  place that texts the model's words calls it; `tests/signed-links.test.ts` fails
+  for one that does not. The page still waits for a press: a preview that loads
+  the address would use the key up.
+- **Messages makes no preview card of what we send.** 1 of the 875 texts with a
+  link in December 2026 had one, and all 9 there ever were had been typed by hand.
+  The bridge sends text and files. So the picture made for a job is seen where the
+  link is pasted elsewhere, not in Messages.
 - **What a link shows is for anyone who holds it.** The title and the line are
   written for that, escaped where they enter the page, and nothing else of the
   job is on it. A job that is not there and one that may not be shown answer
