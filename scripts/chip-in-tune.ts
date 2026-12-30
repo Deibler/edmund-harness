@@ -11,6 +11,7 @@
  *   bun scripts/chip-in-tune.ts propose [n]      have him answer n more moments, several times each
  *   bun scripts/chip-in-tune.ts choose [port]    pick the line to send, or no response
  *   bun scripts/chip-in-tune.ts picks            what was picked
+ *   bun scripts/chip-in-tune.ts examples         show him the answers when he may join in
  *
  * Everything stays in data/evals/chip-in/ (gitignored). The labelling page
  * answers on this machine only, shows no scores, and stops when told it is
@@ -30,6 +31,11 @@
  * and he cannot look up what was said next; and he starts without the group's
  * running conversation, which already holds what came after. Each `propose` adds
  * moments nobody has answered. Answers stay with the lines they were given for.
+ *
+ * The answers are also what he is shown (src/gating/chip-in-examples.ts): each
+ * group its own, a few at a time. Finishing either page writes them, and so does
+ * `examples`. A line with a <placeholder> in it describes one and is left out;
+ * list the rows of any other that does in data/evals/chip-in/not-examples.json.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -41,6 +47,11 @@ import { keepQuietVeto, sanitizeOutbound } from "../src/channels/sanitize-outbou
 import { loadConfig } from "../src/config/config.ts";
 import { addressState, assistantName } from "../src/gating/address-check.ts";
 import { isAssistantMentioned } from "../src/gating/allowlist.ts";
+import {
+  type ChipInExample,
+  chipInExamples,
+  writeChipInExamples,
+} from "../src/gating/chip-in-examples.ts";
 import {
   type ChipInAnswer,
   askChipIn,
@@ -90,7 +101,8 @@ type Proposed = {
 type Choice = { line: string | null; own?: string; at: string };
 
 const config = loadConfig(process.env.EDMUND_CONFIG ?? "./config.toml");
-const dir = join(process.env.CHIP_IN_DATA ?? config.paths.data_dir, "evals", "chip-in");
+const dataDir = process.env.CHIP_IN_DATA ?? config.paths.data_dir;
+const dir = join(dataDir, "evals", "chip-in");
 const momentsPath = join(dir, "moments.json");
 const labelsPath = join(dir, "labels.json");
 const linesPath = join(dir, "lines.json");
@@ -336,7 +348,7 @@ function label(port: number, again = false): void {
       writeFileSync(labelsPath, JSON.stringify(labels, null, 1));
       return { saved: Object.keys(labels).length };
     },
-    () => `finished with ${Object.keys(labels).length} labels in ${labelsPath}`,
+    () => `finished with ${Object.keys(labels).length} labels in ${labelsPath}; ${keepExamples()}`,
   );
 }
 
@@ -381,6 +393,7 @@ async function pastTurn(row: number, kind: ChipInKind | null, recall: Recall) {
     senderLabel: person(msg.fromHandle),
     lastInboundMs: past.filter((l) => !l.fromMe).at(-1)?.timestampMs ?? null,
     isGroup: true,
+    chipInExamples: chipInExamples(dataDir, msg.chatGuid, { row, ms: msg.timestampMs }),
     participants: groupRoster(key, msg.chatGuid, deps),
     chatName: getChatDisplayName(chatDb, msg.chatGuid),
     contacts,
@@ -566,8 +579,31 @@ function choose(port: number): void {
       writeFileSync(choicesPath, JSON.stringify(choices, null, 1));
       return { saved: Object.keys(choices).length };
     },
-    () => `finished with ${Object.keys(choices).length} choices in ${choicesPath}`,
+    () =>
+      `finished with ${Object.keys(choices).length} choices in ${choicesPath}; ${keepExamples()}`,
   );
+}
+
+/** What he is shown from now on. A pick is the newer answer, so it outranks a label's line. */
+function keepExamples(): string {
+  const labels = read<Labelled>(labelsPath, {});
+  const choices = read<Record<string, Choice>>(choicesPath, {});
+  const not = new Set(read<number[]>(join(dir, "not-examples.json"), []));
+  const byChat: Record<string, ChipInExample[]> = {};
+  let kept = 0;
+  for (const row of new Set([...Object.keys(labels), ...Object.keys(choices)].map(Number))) {
+    const pick = choices[row];
+    const line = pick ? (pick.own ?? pick.line) : labels[row]?.line;
+    const msg = readMessage(chatDb, row);
+    if (line === undefined || line?.includes("<") || not.has(row) || !msg) continue;
+    const before = view(row)[0]!
+      .lines.slice(-3)
+      .map((l) => `${l.from}: ${l.text.replace(/\s+/g, " ").slice(0, 100)}`);
+    byChat[msg.chatGuid] ??= [];
+    byChat[msg.chatGuid]!.push({ row, ms: msg.timestampMs, before, line });
+    kept++;
+  }
+  return `${kept} examples for ${Object.keys(byChat).length} groups in ${writeChipInExamples(dataDir, byChat)}`;
 }
 
 function picks(): void {
@@ -641,7 +677,8 @@ else if (command === "report") report();
 else if (command === "propose") await propose(Number(arg ?? PROPOSE_FOR));
 else if (command === "choose") choose(Number(arg ?? 4777));
 else if (command === "picks") picks();
+else if (command === "examples") console.log(keepExamples());
 else
   console.log(
-    "usage: bun scripts/chip-in-tune.ts collect [days] | label [port] | again [port] | report | propose [n] | choose [port] | picks",
+    "usage: bun scripts/chip-in-tune.ts collect [days] | label [port] | again [port] | report | propose [n] | choose [port] | picks | examples",
   );

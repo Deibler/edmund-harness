@@ -104,6 +104,8 @@ export type EnvelopeContext = {
   /** Display name for the sender-in-chat block header. */
   autoRecallSenderLabel?: string;
   autoRecallLines?: string[];
+  /** For a turn nobody asked for: this group's own examples (gating/chip-in-examples.ts). */
+  chipInExamples?: string[];
   /**
    * Auto-recall "deep memory" block: hits older than the deep-split
    * boundary (default 30 days). Rendered as a separate block so the
@@ -196,7 +198,7 @@ function describeChipIn(kind: ChipInKind | null): string {
           : kind === "sharing"
             ? " Somebody shared something. Only say something if you can see what it is."
             : "";
-  return `nobody said your name and nobody is asking you. Friends are talking and you've been reading along.${moment} What matters is whether you have a line, not whether there's a gap. Think of a few different ones and send the one somebody in this chat would really have typed, or none. What lands best is catching one of them on something, the way only a friend who had been paying attention could: what they said earlier against what they say now, an answer that dodged the question, the hour it is, how often they've done this. So look back over who said what, and aim it at that one person. Have it right, keep it small and fond, and leave alone anything they're sore about. Next best: their last words handed back (flipped, taken literally, or just seconded); a word in somebody's defence; one short true fact that feeds the argument or the joke, with a quick lookup if you need it; a picture, when the bit calls for a prop. A line about yourself lands least. Two to eight words, usually, and thrown away. A polished one-liner reads as written: between clever and quick, go quick, and don't make the same kind of joke twice running. No offer, no recap, no explaining it, nothing about having been listening, and leave slurs alone, theirs included. If they're sorting out something practical between themselves, the exchange just closed, somebody is really having a bad time, or nothing comes, reply KEEP_QUIET. That is a good outcome here, and nobody will know.`;
+  return `nobody said your name and nobody is asking you. Friends are talking and you've been reading along.${moment} What matters is whether you have a line, not whether there's a gap. Think of a few different ones and send the one somebody in this chat would really have typed, or none. Two kinds of line land, about equally. One answers what was just said: the last words handed back (flipped, taken literally, or just seconded), a side taken, a deadpan yes. The other catches one of them on something, the way only a friend who had been paying attention could: what they said earlier against what they say now, an answer that dodged the question, the hour it is. Take whichever comes first, and don't go digging: a catch you had to look for reads as keeping receipts. Have it right, keep it small and fond, and leave alone anything they're sore about. Now and then: a word in somebody's defence; one short true fact that feeds the argument or the joke, with a quick lookup if you need it; a picture, when the bit calls for a prop. A line about yourself lands least. Two to eight words, usually, and thrown away. A polished one-liner reads as written: between clever and quick, go quick, and don't make the same kind of joke twice running. No offer, no recap, no explaining it, nothing about having been listening, and leave slurs alone, theirs included. If they're sorting out something practical between themselves, the exchange just closed, somebody is really having a bad time, or nothing comes, reply KEEP_QUIET. That is a good outcome here, and nobody will know.`;
 }
 
 function ordinal(n: number): string {
@@ -317,6 +319,12 @@ export function buildEnvelope(ctx: EnvelopeContext): string {
         ? "Recent thread:"
         : "Recent thread (you can react to — or thread an inline reply to — any message here, not only the latest):";
     context.push(`${scopeLine}${label}\n${ctx.historyLines.join("\n")}`);
+  }
+
+  if (ctx.chipInExamples && ctx.chipInExamples.length > 0 && isChipInTurn(ctx.messages)) {
+    context.push(
+      `What somebody in this chat wanted from you at other moments: the last few messages, then the line they picked or wrote, or nothing. Take the size and the tone from them. They were for those moments, so don't reuse one:\n${ctx.chipInExamples.join("\n")}`,
+    );
   }
 
   // What the conversation's notes say is settled about something this

@@ -13,6 +13,7 @@ import { buildEnvelope } from "../src/channels/envelope.ts";
 import { entryToInbound, parsePendingLine, toPendingEntry } from "../src/channels/session-queue.ts";
 import { passesGroupRegate } from "../src/channels/turn.ts";
 import { ConfigSchema } from "../src/config/config.ts";
+import { chipInExamples, writeChipInExamples } from "../src/gating/chip-in-examples.ts";
 import {
   ChipIn,
   type ChipInAnswer,
@@ -27,6 +28,7 @@ import { type InboundMessage, isChipInTurn } from "../src/imessage/types.ts";
 import { readMessage } from "../src/imessage/watcher.ts";
 import type { ToolContext } from "../src/mcp/context.ts";
 import { chipInTools } from "../src/mcp/tools/chip-in.ts";
+import { outsideAsides } from "../src/util/aside.ts";
 
 const CREW = "any;+;crew";
 const NOW = Date.now();
@@ -456,6 +458,55 @@ describe("the turn it starts", () => {
     expect(text).toContain("KEEP_QUIET");
     expect(text).not.toContain("Not named:");
     expect(envelope([msg()])).not.toContain("Chipping in:");
+  });
+
+  test("shows him what this group wanted before, and nobody else's", () => {
+    const day = 86_400_000;
+    const some = (from: number, n: number, line: (i: number) => string | null) =>
+      Array.from({ length: n }, (_, i) => ({
+        row: from + i,
+        ms: NOW - (i + 2) * day,
+        before: [`Sam: said ${from + i}`],
+        line: line(i),
+      }));
+    writeChipInExamples(dir, {
+      [CREW]: [
+        ...some(100, 20, (i) => `ours ${i}`),
+        ...some(200, 5, () => null),
+        { row: 300, ms: NOW - 1000, before: ["Sam: just now"], line: "the answer" },
+      ],
+      "any;+;other": some(400, 5, () => "theirs"),
+    });
+    const at = { row: 900, ms: NOW };
+    const shown = chipInExamples(dir, CREW, at);
+    expect(shown.filter((l) => l.includes("=> ours"))).toHaveLength(8);
+    expect(shown.filter((l) => l.endsWith("=> (nothing)"))).toHaveLength(2);
+    expect(shown.join()).not.toContain("theirs");
+    // One from the conversation in front of him would be the answer to it.
+    expect(shown.join()).not.toContain("the answer");
+    expect(chipInExamples(dir, CREW, at)).toEqual(shown);
+    expect(chipInExamples(dir, CREW, { ...at, row: 901 })).not.toEqual(shown);
+    expect(chipInExamples(dir, "any;+;nobody", at)).toEqual([]);
+    expect(chipInExamples(dir, "constructor", at)).toEqual([]);
+
+    const build = (m: InboundMessage) =>
+      buildEnvelope({
+        messages: [m],
+        isGroup: true,
+        senderLabel: "Friend",
+        lastInboundMs: null,
+        chipInExamples: shown,
+      });
+    expect(build(marked())).toContain(shown[0]!);
+    // It is ours, not something they said: a compaction leaves it out.
+    expect(outsideAsides(build(marked()))).not.toContain(shown[0]!);
+    expect(build(msg())).not.toContain(shown[0]!);
+  });
+
+  test("a file of examples that cannot be read costs him the examples, not the turn", () => {
+    writeChipInExamples(dir, {});
+    writeFileSync(join(dir, "state", "chip-in-examples.json"), "{ not json");
+    expect(chipInExamples(dir, CREW, { row: 1, ms: NOW })).toEqual([]);
   });
 
   test("is an ordinary turn once anybody in it wants him", () => {
