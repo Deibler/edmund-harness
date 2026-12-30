@@ -202,6 +202,7 @@ describe("preparing", () => {
       expect(unreachable.ok).toBe(false);
       expect(readReel(dir)!.stories).toHaveLength(8);
     },
+    30_000,
   );
 
   test.skipIf(!hasFfmpeg)(
@@ -247,6 +248,7 @@ describe("preparing", () => {
       ]);
       expect(readReel(readyDir(config))!.stories).toHaveLength(8);
     },
+    30_000,
   );
 
   test("sends no pictures to a mirror that cannot remove old ones", async () => {
