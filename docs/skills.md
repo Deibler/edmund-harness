@@ -68,7 +68,7 @@ always there when the turn is ready for it; when it is not, the turn waits
 mean no suggestion and nothing else.
 Each decision is logged with its top scores and without the message
 (`[skills] suggestion`). It is off by default because it sends message text
-to the model's provider. The embedder that was tried for this in August
+to the model's provider, though only to an endpoint that keeps none of it. The embedder that was tried for this in August
 could not tell a right match from a wrong one at any score.
 
 A skill's version is a hash of its whole folder, the frontmatter left out

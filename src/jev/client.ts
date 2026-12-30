@@ -42,11 +42,6 @@ export type JevOptions = {
   tries?: number;
   /** How long one try may take. Default 10 s. */
   attemptTimeoutMs?: number;
-  /**
-   * Only an endpoint that keeps nothing it is sent may answer. A model with no
-   * such endpoint refuses the request rather than using another.
-   */
-  zeroRetention?: boolean;
 };
 
 let inFlight = 0;
@@ -90,7 +85,10 @@ export async function askJev(
             model: o.model,
             state,
             questions,
-            ...(o.zeroRetention ? { provider: { zdr: true, data_collection: "deny" } } : {}),
+            // What is asked about is people's messages, so only an endpoint
+            // that keeps nothing it is sent may answer. A model with no such
+            // endpoint refuses. This was an option, and two callers left it out.
+            provider: { zdr: true, data_collection: "deny" },
           }),
           signal: AbortSignal.timeout(o.attemptTimeoutMs ?? ATTEMPT_TIMEOUT_MS),
         });

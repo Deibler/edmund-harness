@@ -46,9 +46,12 @@ groups.
 His turn opens with a `Chipping in:` note instead of the usual one about how he
 was addressed (`describeChipIn`, `src/channels/envelope.ts`). It says that nobody
 asked, what kind of moment it looked like, what tends to land and what to leave
-alone. What lands is taken from lines people in real groups said they would have
-wanted: the last words handed back, a dig at a friend who can take it, being one
-of them, a short fact that feeds the bit, a picture as a prop. A few words
+alone. What lands is taken from the lines people in real groups picked. Out of
+151 lines across 33 moments, one aimed at a particular person was picked 31% of
+the time, any other 16%, and one about himself 10%. So he is told to catch
+somebody on something they said or did first, then to hand their last words
+back, take somebody's side, add a short fact that feeds the bit or a picture as
+a prop, and to leave himself out of it. A few words
 to a line, or `KEEP_QUIET`. What he says, and whether, is his.
 
 Nobody is waiting for such a turn, so it owes nothing: no typing bubble, no
