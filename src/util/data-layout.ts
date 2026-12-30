@@ -301,6 +301,11 @@ export const DATA_LAYOUT: DataEntry[] = [
     "src/gating/chip-in.ts",
     "Each moment he could have joined a group's conversation, and what was decided.",
   ),
+  state(
+    "state/chip-in-examples.json",
+    "src/gating/chip-in-examples.ts",
+    "Lines people picked or wrote for him at past moments in their own group.",
+  ),
   state("state/chip-in-off.json", "src/gating/chip-in.ts", "Groups that told him to stay out."),
   state(
     "state/runtime-crash-cursor.json",

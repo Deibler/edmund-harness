@@ -48,11 +48,22 @@ was addressed (`describeChipIn`, `src/channels/envelope.ts`). It says that nobod
 asked, what kind of moment it looked like, what tends to land and what to leave
 alone. What lands is taken from the lines people in real groups picked. Out of
 151 lines across 33 moments, one aimed at a particular person was picked 31% of
-the time, any other 16%, and one about himself 10%. So he is told to catch
-somebody on something they said or did first, then to hand their last words
-back, take somebody's side, add a short fact that feeds the bit or a picture as
-a prop, and to leave himself out of it. A few words
+the time, any other 16%, and one about himself 10%. A note that put catching
+somebody first sent him looking for it, and over ten more moments the older
+note's lines were picked five times to one where both were on offer. The person
+picking called both right, only different. So he is given the two as equals:
+answer what was just said, or catch somebody on something when it comes by
+itself, and leave himself out of it. A few words
 to a line, or `KEEP_QUIET`. What he says, and whether, is his.
+
+He is also shown the answers themselves (`src/gating/chip-in-examples.ts`):
+eight moments with the line that was picked or written, and two where nothing
+was wanted, different ones each time. A group is only shown its own, because
+each comes with a few of that group's messages. One from the last day is left
+out. They are written to `data/state/chip-in-examples.json` when `label` or
+`choose` finishes, or by `examples`, and stay on this machine but for the turn
+they are shown in. A group nobody has answered for has none, and goes by the
+note alone.
 
 Nobody is waiting for such a turn, so it owes nothing: no typing bubble, no
 feature offered, no second try when it fails, and nothing kept to answer after
@@ -77,6 +88,7 @@ bun scripts/chip-in-tune.ts report       # what each threshold would have done
 bun scripts/chip-in-tune.ts propose      # his own turn on 20 past moments, four times each
 bun scripts/chip-in-tune.ts choose       # pick the line to send, or no response
 bun scripts/chip-in-tune.ts picks        # what was picked, and when he was right to stay quiet
+bun scripts/chip-in-tune.ts examples     # show him the answers; label and choose do it too
 ```
 
 `collect` covers every registered group, listed or not, and sends those moments

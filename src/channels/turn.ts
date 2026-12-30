@@ -11,6 +11,7 @@ import { deliverySettles, settleBurst } from "../cron/retry-marker.ts";
 import type { CronStore } from "../cron/store.ts";
 import type { GuestGateContext } from "../gating/allowlist.ts";
 import { gateInbound, isAssistantMentioned, stripMention } from "../gating/allowlist.ts";
+import { chipInExamples } from "../gating/chip-in-examples.ts";
 import { isOwnHandle } from "../gating/reflection.ts";
 import { grokTurnOf, isGrokAnyInbound } from "../grok/session.ts";
 import {
@@ -1248,6 +1249,12 @@ async function handleBatchInner(
       historyLines: historyBundle.lines,
       historyScope: historyBundle.scope,
       grokNote: grokTurn ? config.grok?.caller_note : undefined,
+      chipInExamples: isChipInTurn(cleaned)
+        ? chipInExamples(config.paths.data_dir, first.chatGuid, {
+            row: cleaned.at(-1)!.rowId,
+            ms: cleaned.at(-1)!.timestampMs,
+          })
+        : undefined,
       invocation: isChipInTurn(cleaned) ? undefined : historyBundle.invocation,
       // On a recovery catch-up turn, replace the routine pile-up nudge with the stronger
       // "you were offline — review like a person, reply once or stay silent" framing.
