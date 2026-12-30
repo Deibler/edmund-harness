@@ -35,6 +35,8 @@ export type ModelOneShotInput = {
    * it answered "permission denied" (measured 2026-12-18).
    */
   images?: string[];
+  /** Each event the CLI writes, as it comes, in that CLI's own shape. */
+  onEvent?: (event: Record<string, unknown>) => void;
 };
 
 /** Route satellite model calls through the same model-name convention as turns. */
@@ -215,6 +217,7 @@ function runCodexOneShot(
     const consume = (line: string) => {
       const event = parseCodexJsonLine(line);
       if (!event) return;
+      opts.onEvent?.(event);
       if (event.type === "item.completed" && event.item?.type === "agent_message") {
         if (typeof event.item.text === "string") {
           messages.push({ text: event.item.text, phase: event.item.phase });

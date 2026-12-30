@@ -441,6 +441,32 @@ export const SECTIONS: Section[] = [
     fields: [{ key: "stt_model", label: "STT model", kind: "text" }],
   },
   {
+    key: "web_search",
+    label: "Web search",
+    description:
+      "The engines `web_search` offers besides Brave. The two with a model run on that CLI's sign-in; empty leaves one out.",
+    fields: [
+      {
+        key: "openai_model",
+        label: "OpenAI's engine: model that runs it",
+        kind: "text",
+        help: "A gpt-* model. A small one finds the same pages. Needs the Codex CLI signed in.",
+      },
+      {
+        key: "claude_model",
+        label: "Claude's engine: model that runs it",
+        kind: "text",
+        help: "A Claude model. A small one is enough.",
+      },
+      {
+        key: "duckduckgo",
+        label: "DuckDuckGo, in this Mac's own browser",
+        kind: "bool",
+        help: "No key and no plan. Nothing shows on the screen.",
+      },
+    ],
+  },
+  {
     key: "openrouter",
     label: "OpenRouter",
     description: "Generation caps and default models.",
@@ -540,7 +566,7 @@ export const SECTIONS: Section[] = [
         key: "brave",
         label: "Brave Search",
         kind: "password",
-        help: "Enables the `web_search` MCP tool.",
+        help: "Brave's engine in `web_search`: the fastest, and the only one for news, images and videos.",
       },
     ],
   },

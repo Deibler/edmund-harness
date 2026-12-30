@@ -144,6 +144,8 @@ export function runClaudeOneShot(opts: {
   /** Extra env on top of directClaudeEnv(). */
   env?: Record<string, string>;
   cwd?: string;
+  /** Each line the CLI writes, as it comes: for a caller that wants what a tool brought back. */
+  onEvent?: (event: Record<string, unknown>) => void;
 }): Promise<OneShotResult> {
   return new Promise((resolve) => {
     const startedAt = Date.now();
@@ -185,8 +187,20 @@ export function runClaudeOneShot(opts: {
       });
     };
 
+    let told = 0;
     const onOut = (c: string) => {
       stdout += c;
+      if (!opts.onEvent) return;
+      for (let end = stdout.indexOf("\n", told); end !== -1; end = stdout.indexOf("\n", told)) {
+        const line = stdout.slice(told, end).trim();
+        told = end + 1;
+        if (!line.startsWith("{")) continue;
+        try {
+          opts.onEvent(JSON.parse(line) as Record<string, unknown>);
+        } catch {
+          // Not a whole event: the parser above passes over it too.
+        }
+      }
     };
     const onErr = (c: Buffer) => {
       stderr += c.toString("utf8");

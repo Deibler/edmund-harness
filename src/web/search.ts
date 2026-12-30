@@ -46,8 +46,10 @@ export type SearchHit = {
 
 export type SearchAnswer = {
   hits: SearchHit[];
-  /** Set when Brave corrected the spelling and searched for this instead. */
+  /** Set when the engine corrected the spelling and searched for this instead. */
   searchedFor?: string;
+  /** What the engine's own model wrote about the results. */
+  summary?: string;
   allowance: SearchAllowance | null;
 };
 
@@ -78,6 +80,13 @@ export class SearchError extends Error {
     super(message);
   }
 }
+
+/**
+ * The part of Brave's month kept for what only Brave can search: news,
+ * images, videos, a period. On 2026-12-27 one job's helpers used what was
+ * left of the month in an afternoon, and those went with it.
+ */
+export const BRAVE_KEPT_PERCENT = 15;
 
 const SPENT = new Set(["QUOTA_LIMITED", "USAGE_LIMIT_EXCEEDED", "CREDIT_EXHAUSTED"]);
 
@@ -323,7 +332,7 @@ function hitFrom(row: Row, kind: SearchKind): SearchHit | null {
   };
 }
 
-function plain(text: string): string {
+export function plain(text: string): string {
   return text
     .replace(/<\/?(?:strong|b|em|i)>/g, "")
     .replace(/&quot;/g, '"')

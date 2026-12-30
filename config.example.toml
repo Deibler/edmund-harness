@@ -619,6 +619,18 @@ stt_model = "whisper-1"
 # local_stt_model = "models/ggml-small.en.bin"
 # whisper_cli = "whisper-cli"
 
+# The search engines web_search offers besides Brave ([keys].brave). Edmund
+# picks one with `engine`, and with none picked they are asked in turn: Brave
+# first in a conversation while its month is paid for (it is the fastest),
+# last for helpers, and last once 15% of the month is left or the plan bills
+# each search. None of these has a search fee. The first two run on a CLI's own
+# sign-in and use its plan; the model only presses the button, so a small one
+# does, and "" leaves an engine out.
+[web_search]
+openai_model = ""                      # a gpt-* model, e.g. "gpt-6-luna"; needs the Codex CLI signed in
+claude_model = "claude-haiku-5-5"      # Claude's own web search, through Claude Code
+duckduckgo = false                     # DuckDuckGo in this Mac's own hidden browser: no key, no plan
+
 # OpenRouter powers the optional image, video, and audio generation tools.
 # Conversation turns run directly through the CLI selected by [claude].model.
 # Needs OPENROUTER_API_KEY in the environment when these tools are used.
@@ -662,8 +674,8 @@ stripe_product_id = ""        # prod_… — an existing Stripe Product every to
 stripe_tax_code = "txcd_10105001"   # tax code for the inline product (AI as a Service, personal use). Stripe Managed Payments refuses a product without one — set it on prod_… too
 
 # Cloudflare Browser Run — headless Chrome on Cloudflare's global network.
-# Besides the cf_* tools, web_fetch asks it for any page a site walls off from
-# a plain request, so it is worth setting even if nobody takes screenshots.
+# For the cf_* tools: screenshots, PDFs, pages kept as files. Reading a page
+# (web_fetch) and searching do not use it.
 # Create a token at: https://dash.cloudflare.com/profile/api-tokens with "Browser Rendering - Edit" permission.
 [cloudflare]
 account_id = ""
@@ -833,7 +845,7 @@ elevenlabs = ""
 # is spent. Page text from Brave's index (web_search kind "pages", and the
 # last resort of web_fetch) is paid by the call from the account's credit, half a
 # cent on 2026-12-25, and needs LLM Context switched on for the key. When the
-# allowance is spent, searches fall back to the model's built-in one.
+# allowance is spent, searches go to the engines under [web_search].
 brave = ""
 # For [credits] (per-person generation wallets). All three are required
 # before enabling it; each fails closed on its own when empty.

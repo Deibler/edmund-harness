@@ -1,7 +1,8 @@
 /**
  * `web_search` tells "too many this second" from "the allowance is spent".
- * The first is waited out. The second is said plainly, sends the model to
- * its built-in search, and reaches the operator: on 2026-12-23 it did none
+ * The first is waited out. The second is said plainly, goes to another engine
+ * (`search-engines.test.ts`) or to the model's built-in search where Brave is
+ * the only one, and reaches the operator: on 2026-12-23 it did none
  * of those, and search was out for a day and a half with nobody told.
  * The network and the clock are stand-ins.
  */
@@ -126,10 +127,10 @@ describe("asking", () => {
     );
     const answer = await ask(w);
     expect(answer.allowance).toMatchObject({ limit: 2000, remaining: 1999 });
-    const text = searchText("aple crisp", "web", answer);
+    const text = searchText("aple crisp", "web", answer, "brave");
     expect(text).toBe(
       [
-        'Search results for "aple crisp" (searched for "apple crisp"):',
+        'Search results for "aple crisp" (searched for "apple crisp"), from Brave:',
         "",
         "1. Crisp & crumble (2026-12-22)",
         "   https://e.example/a",
@@ -154,7 +155,7 @@ describe("asking", () => {
           }),
         ),
     );
-    const text = searchText("ship", "images", await ask(w, { kind: "images" }));
+    const text = searchText("ship", "images", await ask(w, { kind: "images" }), "brave");
     expect(text).toContain(
       "1. Ship (780x520)\n   https://e.example/page\n   image: https://e.example/ship.jpg",
     );
@@ -339,7 +340,10 @@ describe("the index as a reader", () => {
 
 describe("the tool, when one way of asking is spent", () => {
   const tool = () => {
-    const ctx = { config: { keys: { brave: "k" }, paths: { data_dir: dir } } };
+    const ctx = {
+      config: { keys: { brave: "k" }, paths: { data_dir: dir } },
+      sessionKey: "imessage:dm:+15550100007",
+    };
     return webTools(ctx as unknown as ToolContext).find((t) => t.name === "web_search")!;
   };
   const run = async (args: Record<string, unknown>, service: (path: string) => Response) => {

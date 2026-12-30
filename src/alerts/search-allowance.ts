@@ -8,7 +8,7 @@
  * (`writeSearchStanding`), and this reads it after a turn.
  */
 import { log } from "../util/log.ts";
-import { readSearchStanding } from "../web/search.ts";
+import { BRAVE_KEPT_PERCENT, readSearchStanding } from "../web/search.ts";
 
 /** Told once this much of the month's allowance is used. */
 const WARN_AT_PERCENT = 80;
@@ -38,7 +38,7 @@ export function searchAlert(
   // nothing that changes from search to search may stand there.
   if (trouble === "spent") {
     return {
-      text: `Web search is out: the Brave key's allowance for the month is used up.${resets} Until then searches fall back to the model's built-in one. To bring it back now, raise the limit or change plans at api-dashboard.search.brave.com.`,
+      text: `Web search is out: the Brave key's allowance for the month is used up.${resets} Until then ordinary searches go to the other engines, and there are no news, image or video ones. To bring it back now, raise the limit or change plans at api-dashboard.search.brave.com.`,
       everyMs: DAILY_MS,
     };
   }
@@ -53,7 +53,7 @@ export function searchAlert(
   if (used < WARN_AT_PERCENT) return null;
   const until = allowance.resetsAtMs ? ` for the month ending ${day(allowance.resetsAtMs)}` : "";
   return {
-    text: `Web search has used over ${WARN_AT_PERCENT}% of its allowance${until}. At zero, searches fall back to the model's built-in one. Left now: ${allowance.remaining} of ${allowance.limit}.`,
+    text: `Web search has used over ${WARN_AT_PERCENT}% of its allowance${until}. The last ${BRAVE_KEPT_PERCENT}% is kept for news, images and videos, and ordinary searches go to the other engines. Left now: ${allowance.remaining} of ${allowance.limit}.`,
     everyMs: ONCE_MS,
   };
 }
