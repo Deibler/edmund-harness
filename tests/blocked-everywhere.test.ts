@@ -706,6 +706,8 @@ describe("nothing goes round it", () => {
         "shows a page to the check that reads it before it is published",
       "src/memory/recall-socket.ts": "a unix socket between the harness's own processes",
       "src/watch/server.ts": "the workers' hooks call it, on loopback with a key",
+      "integrations/mirror/src/quick-tools.ts":
+        "a tool server for the mirror's quick model, on loopback with a key",
     };
     const serving = filesWith(/Bun\.serve\(/);
     expect(serving.filter((path) => path in NOT_PAGES)).toEqual(Object.keys(NOT_PAGES).sort());

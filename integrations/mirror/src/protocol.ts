@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { BlocksPropsSchema } from "./blocks.ts";
 
 export const MIRROR_PROTOCOL_VERSION = 2 as const;
 
@@ -57,11 +58,48 @@ const safeAssetUrl = z
     "URL must be an HTTPS URL or a local mirror asset URL",
   );
 
+const GameTeamSchema = z.object({
+  name: shortText,
+  logo: safeAssetUrl.optional(),
+  color: optionalShortText,
+  score: optionalShortText,
+});
+
 const TextPropsSchema = z.object({
   eyebrow: optionalShortText,
   title: optionalShortText,
   text: bodyText,
   tone: z.enum(["default", "muted", "accent", "success", "warning"]).default("default"),
+  /** Tonight's dinner, drawn over the whole glass; the text is what a screen
+   *  that does not know it shows. */
+  dinner: z
+    .object({
+      name: shortText,
+      detail: optionalShortText,
+      photo: safeAssetUrl.optional(),
+      start: optionalShortText,
+      eat: optionalShortText,
+    })
+    .optional(),
+  /** The followed team's game, drawn the same way. */
+  game: z
+    .object({
+      away: GameTeamSchema,
+      home: GameTeamSchema,
+      time: optionalShortText,
+      when: optionalShortText,
+      state: optionalShortText,
+      photo: safeAssetUrl.optional(),
+    })
+    .optional(),
+  /** A list in large type over the whole glass, a page at a time. */
+  list: z
+    .object({
+      title: optionalShortText,
+      items: z.array(z.object({ text: shortText, meta: optionalShortText })).max(60),
+      picture: safeAssetUrl.optional(),
+    })
+    .optional(),
 });
 
 /**
@@ -369,7 +407,25 @@ const WeatherIconSchema = z.preprocess((value) => {
   return undefined;
 }, z.enum(WEATHER_ICONS).optional()) as z.ZodType<(typeof WEATHER_ICONS)[number] | undefined>;
 
+/** The prepared weather screen (src/weather.ts). */
+const SkySchema = z.object({
+  kind: z.enum(["sun", "moon", "cloud", "fog", "rain-light", "rain-steady", "rain-heavy", "snow"]),
+  size: z.enum(["full", "rest"]),
+  temp: shortText,
+  line: shortText,
+  second: optionalShortText,
+  window: z.enum(["left", "right"]),
+  cover: z.literal("part").optional(),
+  sunriseMs: z.number().int().positive(),
+  sunsetMs: z.number().int().positive(),
+  fetchedAtMs: z.number().int().positive(),
+  stale: z.boolean(),
+  shownAtMs: z.number().int().positive(),
+  seconds: z.number().min(5).max(120),
+});
+
 const WeatherPropsSchema = z.object({
+  sky: SkySchema.optional(),
   location: shortText,
   temperature: shortText,
   condition: shortText,
@@ -781,6 +837,30 @@ const StoryListPropsSchema = z.object({
     )
     .min(1)
     .max(6),
+  /** The newsreel, prepared ahead of time (src/ready.ts). */
+  reel: z
+    .object({
+      preparedAtMs: z.number().int().positive(),
+      shownAtMs: z.number().int().positive(),
+      secondsEach: z.number().min(3).max(20),
+      stale: z.boolean(),
+      stories: z
+        .array(
+          z.object({
+            headline: shortText,
+            source: shortText,
+            publishedAtMs: z.number().int().positive(),
+            image: safeAssetUrl,
+            w: z.number().int().min(100).max(2_000),
+            h: z.number().int().min(100).max(2_000),
+            frame: z.number().int().min(100).max(1_920),
+            motion: z.enum(["push", "drift-left", "drift-right"]),
+          }),
+        )
+        .min(1)
+        .max(8),
+    })
+    .optional(),
 });
 
 const StatusPropsSchema = z.object({
@@ -823,7 +903,21 @@ export const MirrorComponentSpecSchema = z.discriminatedUnion("component", [
   z.object({ component: z.literal("agent_activity"), props: AgentActivityPropsSchema }),
   z.object({ component: z.literal("place_detail"), props: PlaceDetailPropsSchema }),
   z.object({ component: z.literal("code_diff"), props: CodeDiffPropsSchema }),
+  z.object({ component: z.literal("blocks"), props: BlocksPropsSchema }),
 ]);
+
+/** A choice a person made about one item. It beats the automatic arrangement
+ *  and stays with the id until they hand it back. Absent means automatic. */
+export const MirrorManualSchema = z.object({
+  /** Items given the same place stack in the order they were asked for. */
+  place: z.enum(["top", "middle", "bottom"]).optional(),
+  size: z.enum(["large", "medium", "small"]).optional(),
+  keep: z.literal(true).optional(),
+  hidden: z.literal(true).optional(),
+  /** When the place was asked for, so two in one place keep that order. */
+  at: z.number().int().positive().optional(),
+});
+export type MirrorManual = z.infer<typeof MirrorManualSchema>;
 
 const MirrorContentBaseSchema = z.object({
   id: ContentIdSchema,
@@ -834,6 +928,7 @@ const MirrorContentBaseSchema = z.object({
   priority: z.number().int().min(-100).max(100).default(0),
   expiresAtMs: z.number().int().positive().nullable(),
   protected: z.boolean().default(false),
+  manual: MirrorManualSchema.optional(),
   revision: z.number().int().nonnegative(),
   createdAtMs: z.number().int().positive(),
   updatedAtMs: z.number().int().positive(),
@@ -893,6 +988,8 @@ export const AgentFrameSchema = z.discriminatedUnion("type", [
     page: PageSchema,
     rotation: z.union([z.literal(0), z.literal(90), z.literal(180), z.literal(270)]),
     contents: z.array(MirrorContentSchema).max(64),
+    /** Things this agent can take that an older one cannot, e.g. "unsure". */
+    features: z.array(z.string().max(40)).max(8).optional(),
   }),
   z.object({
     ...frameBase,
@@ -924,6 +1021,9 @@ export const AgentFrameSchema = z.discriminatedUnion("type", [
     data: z.string().max(12_000_000),
     text: z.string().max(4_000).optional(),
     messageId: MessageIdSchema.optional(),
+    /** All of the reply said so far, and where this piece of it starts. */
+    caption: z.string().max(4_000).optional(),
+    captionFrom: z.number().int().min(0).max(4_000).optional(),
   }),
   z.object({
     ...frameBase,
@@ -986,6 +1086,8 @@ export const PiEventSchema = z.discriminatedUnion("type", [
     score: z.number().min(0).max(1).optional(),
     /** Which wake phrase matched, e.g. "edmund" or "hey_edmund". */
     label: z.string().max(80).optional(),
+    /** Set by a screen that is not sure it heard the name. */
+    unsure: z.boolean().optional(),
   }),
   z.object({
     v: z.literal(MIRROR_PROTOCOL_VERSION),
@@ -993,16 +1095,34 @@ export const PiEventSchema = z.discriminatedUnion("type", [
     id: MessageIdSchema,
     format: z.literal("wav"),
     data: z.string().max(12_000_000),
+    unsure: z.boolean().optional(),
+    /** Why the recording closed, and how quiet it had been by then. */
+    closed: z
+      .string()
+      .max(24)
+      .regex(/^[a-z0-9_-]+$/i)
+      .optional(),
+    quietMs: z.number().int().min(0).max(60_000).optional(),
+    /** When the screen's computer passed it on, by its own clock. */
+    atMs: z.number().int().positive().optional(),
   }),
   z.object({
     v: z.literal(MIRROR_PROTOCOL_VERSION),
     type: z.enum(["wake_timeout", "followup_timeout"]),
     id: MessageIdSchema,
+    unsure: z.boolean().optional(),
   }),
   z.object({
     v: z.literal(MIRROR_PROTOCOL_VERSION),
     type: z.literal("screen_status"),
     connected: z.boolean(),
+  }),
+  /** The screen's computer lost its microphone, or has it back. */
+  z.object({
+    v: z.literal(MIRROR_PROTOCOL_VERSION),
+    type: z.enum(["mic_missing", "mic_ok"]),
+    id: MessageIdSchema.optional(),
+    detail: z.string().max(240).optional(),
   }),
   z.object({
     v: z.literal(MIRROR_PROTOCOL_VERSION),
@@ -1010,6 +1130,9 @@ export const PiEventSchema = z.discriminatedUnion("type", [
     replyTo: MessageIdSchema,
     status: z.enum(["ok", "error"]),
     error: z.string().max(240).optional(),
+    /** How long the audio waited on the screen, and how long it played. */
+    queuedMs: z.number().int().min(0).max(600_000).optional(),
+    playedMs: z.number().int().min(0).max(600_000).optional(),
   }),
   z.object({
     v: z.literal(MIRROR_PROTOCOL_VERSION),
@@ -1165,5 +1288,11 @@ export function mirrorFrameId(prefix = "mirror"): string {
 }
 
 export function summarizeContent(content: MirrorContent): string {
-  return `${content.id} [${content.component} ${content.presentation} ${content.page}/${content.zone} ${content.lifespan} p=${content.priority} r=${content.revision}]`;
+  const hand = content.manual
+    ? ` by-hand: ${Object.entries(content.manual)
+        .filter(([key]) => key !== "at")
+        .map(([key, value]) => (value === true ? key : `${key}=${value}`))
+        .join(",")}`
+    : "";
+  return `${content.id} [${content.component} ${content.presentation} ${content.page}/${content.zone} ${content.lifespan} p=${content.priority} r=${content.revision}${hand}]`;
 }

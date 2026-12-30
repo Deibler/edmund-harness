@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Local speech for the mirror — synthesis and recognition — as a warm sidecar.
 
-Both directions live in one process on purpose: each holds a model that costs
-seconds to load and hundreds of megabytes to keep resident, and a voice turn
-uses them back to back. Two processes would double the memory and the
-supervision for no gain.
+Both directions live in one process on purpose: one supervisor, one idle
+unload. Recognition has its own thread, so it never waits behind synthesis.
+
+WHISPER_MODEL picks the recognizer: "parakeet" (or a parakeet repository id)
+for Parakeet on Metal, a faster-whisper size otherwise, "" for none.
 
     TTS  → {"id": "1", "text": "Good morning.", "voice": "af_heart", "speed": 1.0}
          ← {"id": "1", "ok": true, "pcm16": "<base64>", "rate": 24000, "ms": 358}
@@ -20,7 +21,8 @@ supervision for no gain.
          ← {"id": "3", "ok": true, "voices": ["af_alloy", ...]}
 
     STT  → {"id": "2", "stt": true, "wav": "<base64>"}
-         ← {"id": "2", "ok": true, "text": "what's the weather", "ms": 253}
+         ← {"id": "2", "ok": true, "text": "what's the weather", "ms": 190,
+            "queued_ms": 0, "audio_ms": 3100}
 
          ← {"id": "N", "ok": false, "error": "..."}
 
@@ -29,7 +31,8 @@ request order. Synthesized audio leaves as 24 kHz mono PCM16 — the same shape
 OpenRouter's /audio/speech returns, so the caller wraps either in one WAV header
 and the Pi cannot tell them apart.
 
-Recognition loads lazily: a mirror that only ever speaks never pays for Whisper.
+Recognition loads at boot, unless it is switched off. KOKORO_LAZY=1 keeps
+Kokoro out of memory until the first synthesis or voice listing request.
 
 stdout carries only protocol lines. Everything diagnostic goes to stderr,
 which the parent logs; onnxruntime and phonemizer both chatter there.
@@ -38,9 +41,12 @@ which the parent logs; onnxruntime and phonemizer both chatter there.
 from __future__ import annotations
 
 import base64
+import io
 import json
 import os
+import queue
 import sys
+import threading
 import time
 
 # Import-time chatter from onnxruntime/phonemizer would corrupt the protocol if
@@ -50,92 +56,204 @@ sys.stdout = sys.stderr
 
 
 def _emit(payload: dict) -> None:
-    _STDOUT.write(json.dumps(payload, separators=(",", ":")) + "\n")
-    _STDOUT.flush()
+    line = json.dumps(payload, separators=(",", ":")) + "\n"
+    # Both threads answer on one pipe; a line must go out whole.
+    with _EMIT_LOCK:
+        _STDOUT.write(line)
+        _STDOUT.flush()
 
 
 def _log(message: str) -> None:
     print(f"[kokoro] {message}", file=sys.stderr, flush=True)
 
 
-_whisper = None
-_whisper_failed = False
+_PARAKEET = "mlx-community/parakeet-tdt-0.6b-v2"
+_WHISPER = "base.en"
+_PROMPT = "Voice commands to Edmund, a smart mirror assistant."
+_RATE = 16_000
+_LAZY_KOKORO = os.environ.get("KOKORO_LAZY") == "1"
+_EMIT_LOCK = threading.Lock()
 
 
-def _load_whisper():
-    """Load the recognizer on first use, once, and never retry a hard failure.
+def _load_parakeet(name: str):
+    """Parakeet TDT on Metal, the recognizer calls already use (transcriber.py).
 
-    Deferred so a mirror that only speaks never pays the load, and cached
-    negatively so a missing dependency costs one log line rather than a stall on
-    every utterance — the caller falls back to the hosted endpoint either way.
+    It takes no prompt. Only weights already on this Mac are used: a 2.5 GB
+    download inside the boot would outlast it and take speech down as well.
     """
-    global _whisper, _whisper_failed
-    if _whisper is not None or _whisper_failed:
-        return _whisper
-    size = os.environ.get("WHISPER_MODEL", "base.en")
-    if not size:
+    repo = _PARAKEET if name == "parakeet" else name
+    import numpy as np
+    from huggingface_hub import try_to_load_from_cache
+
+    weights = try_to_load_from_cache(repo, "model.safetensors")
+    if not isinstance(weights, str):
+        raise RuntimeError(f"{repo} is not downloaded")
+    import mlx.core as mx
+    from parakeet_mlx import from_pretrained
+    from parakeet_mlx.audio import get_logmel
+
+    model = from_pretrained(os.path.dirname(weights))
+    # A second of silence either side keeps one-word replies from coming back empty.
+    pad = np.zeros(_RATE, dtype=np.float32)
+
+    def recognize(audio, prompt):
+        padded = mx.array(np.concatenate([pad, audio, pad]))
+        return model.generate(get_logmel(padded, model.preprocessor_config))[0].text.strip()
+
+    recognize(pad, None)
+    mx.set_cache_limit(256 * 1024 * 1024)
+    if _LAZY_KOKORO:
+        mx.clear_cache()  # Release the original weight buffers, as in transcriber.py.
+    return recognize
+
+
+def _load_whisper(size: str):
+    from faster_whisper import WhisperModel
+
+    model = WhisperModel(size, device="cpu", compute_type="int8")
+
+    def recognize(audio, prompt):
+        segments, _info = model.transcribe(
+            audio,
+            language="en",
+            beam_size=1,
+            initial_prompt=prompt,
+            # Unbounded, unclear audio is decoded again at up to six rising
+            # temperatures, and a repeating decode runs to 448 tokens each
+            # time: seconds of silence in front of the person. One retry, and a
+            # length no utterance reaches. No ban on repeats: it cuts "a timer
+            # for five minutes and a timer for ten" short.
+            temperature=[0.0, 0.4],
+            best_of=1,
+            max_new_tokens=128,
+            without_timestamps=True,
+        )
+        return " ".join(segment.text for segment in segments).strip()
+
+    return recognize
+
+
+def _load_recognizer(name: str):
+    """(recognize, engine name), or (None, "off"). A Parakeet that cannot load
+    falls back to Whisper; without either, the caller uses the hosted path."""
+    if not name:
         # Recognition switched off (a call's voice): nothing to load or report.
-        _whisper_failed = True
-        return None
+        return None, "off"
+    started = time.perf_counter()
+    if "parakeet" in name:
+        try:
+            recognize = _load_parakeet(name)
+            _log(f"parakeet loaded in {time.perf_counter() - started:.2f}s")
+            return recognize, "parakeet"
+        except Exception as err:  # noqa: BLE001
+            _log(f"parakeet unavailable ({err}); using whisper {_WHISPER}")
+            name = _WHISPER
     try:
-        from faster_whisper import WhisperModel
-
-        started = time.perf_counter()
-        # int8 on CPU: measured ~0.25s for a typical utterance on this M4, and
-        # the Neural Engine is not reachable from this runtime anyway.
-        _whisper = WhisperModel(size, device="cpu", compute_type="int8")
-        _log(f"whisper {size} loaded in {time.perf_counter() - started:.2f}s")
+        recognize = _load_whisper(name)
+        _log(f"whisper {name} loaded in {time.perf_counter() - started:.2f}s")
+        return recognize, f"whisper-{name}"
     except Exception as err:  # noqa: BLE001
-        _whisper_failed = True
         _log(f"whisper unavailable ({err}); recognition will use the hosted path")
-    return _whisper
+        return None, "off"
 
 
-def _handle_stt(request: dict, request_id: str) -> None:
-    import base64 as _b64
-    import tempfile
+def _decode_audio(data: bytes):
+    if _LAZY_KOKORO:
+        # The Pi sends mono PCM16 at 16 kHz. Avoid importing all of
+        # faster-whisper just to unpack the first WAV for Parakeet.
+        import wave
 
+        import numpy as np
+
+        try:
+            with wave.open(io.BytesIO(data)) as wav:
+                if (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) == (1, 2, _RATE):
+                    pcm = wav.readframes(wav.getnframes())
+                    return np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
+        except (EOFError, wave.Error):
+            pass
+
+    from faster_whisper.audio import decode_audio
+
+    return decode_audio(io.BytesIO(data), sampling_rate=_RATE)
+
+
+def _handle_stt(recognize, request: dict, request_id: str, received: float) -> None:
     payload = request.get("wav")
     if not isinstance(payload, str) or not payload:
         _emit({"id": request_id, "ok": False, "error": "wav is required"})
         return
-    model = _load_whisper()
-    if model is None:
-        _emit({"id": request_id, "ok": False, "error": "whisper unavailable"})
+    if recognize is None:
+        _emit({"id": request_id, "ok": False, "error": "recognition unavailable"})
         return
 
     began = time.perf_counter()
     try:
-        audio = _b64.b64decode(payload, validate=True)
+        data = base64.b64decode(payload, validate=True)
     except Exception:  # noqa: BLE001
         _emit({"id": request_id, "ok": False, "error": "wav is not valid base64"})
         return
-    # faster-whisper reads from a path; a temp file is cheaper than decoding the
-    # container by hand and keeps format support identical to the CLI.
-    with tempfile.NamedTemporaryFile(suffix=".wav") as handle:
-        handle.write(audio)
-        handle.flush()
-        try:
-            segments, _info = model.transcribe(
-                handle.name,
-                language="en",
-                beam_size=1,
-                # The wake word is a name recognizers love to mangle; bias it the
-                # same way the hosted path is prompted.
-                initial_prompt="Voice commands to Edmund, a smart mirror assistant.",
-            )
-            text = " ".join(segment.text for segment in segments).strip()
-        except Exception as err:  # noqa: BLE001
-            _emit({"id": request_id, "ok": False, "error": f"transcription failed: {err}"})
-            return
+    try:
+        audio = _decode_audio(data)
+        # An empty "prompt" in the request means no bias at all.
+        text = recognize(audio, request.get("prompt", _PROMPT) or None)
+    except Exception as err:  # noqa: BLE001
+        _emit({"id": request_id, "ok": False, "error": f"transcription failed: {err}"})
+        return
     _emit(
         {
             "id": request_id,
             "ok": True,
             "text": text,
             "ms": int((time.perf_counter() - began) * 1000),
+            "queued_ms": int((began - received) * 1000),
+            "audio_ms": int(len(audio) * 1000 / _RATE),
         }
     )
+
+
+class _Recognition(threading.Thread):
+    """Recognition on its own thread, so a recording never waits behind a
+    sentence being spoken. The model is loaded and run on this one thread
+    (MLX keeps its GPU stream per thread)."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(daemon=True)
+        self.name_wanted = name
+        self.engine = "off"
+        self.requests: queue.Queue = queue.Queue()
+        self.loaded = threading.Event()
+
+    def run(self) -> None:
+        recognize, self.engine = _load_recognizer(self.name_wanted)
+        self.loaded.set()
+        while True:
+            item = self.requests.get()
+            if item is None:
+                return
+            _handle_stt(recognize, *item)
+
+
+def _read_requests(speech: queue.Queue, recognition: _Recognition) -> None:
+    """Sort stdin into the two queues as it arrives. None ends both."""
+    try:
+        for line in sys.stdin:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                request = json.loads(line)
+                request_id = str(request.get("id", "unknown"))
+            except (json.JSONDecodeError, AttributeError):
+                _emit({"id": "unknown", "ok": False, "error": "malformed request"})
+                continue
+            if request.get("stt"):
+                recognition.requests.put((request, request_id, time.perf_counter()))
+            else:
+                speech.put((request, request_id))
+    finally:
+        recognition.requests.put(None)
+        speech.put(None)
 
 
 def _style(kokoro, voice: str):
@@ -153,31 +271,20 @@ def _style(kokoro, voice: str):
     return sum(kokoro.get_voice_style(name) * (weight / total) for name, weight in parts)
 
 
-def main() -> int:
+def _load_kokoro():
     model_path = os.environ.get("KOKORO_MODEL")
     voices_path = os.environ.get("KOKORO_VOICES")
     if not model_path or not voices_path:
-        _emit({"id": "boot", "ok": False, "error": "KOKORO_MODEL/KOKORO_VOICES are unset"})
-        return 2
+        raise RuntimeError("KOKORO_MODEL/KOKORO_VOICES are unset")
     for label, path in (("model", model_path), ("voices", voices_path)):
         if not os.path.isfile(path):
-            _emit({"id": "boot", "ok": False, "error": f"{label} not found at {path}"})
-            return 2
+            raise RuntimeError(f"{label} not found at {path}")
 
-    try:
-        import numpy as np
-        from kokoro_onnx import Kokoro
-        from pronounce import load as load_g2p
-    except Exception as err:  # noqa: BLE001 — any import failure is equally fatal
-        _emit({"id": "boot", "ok": False, "error": f"import failed: {err}"})
-        return 2
+    from kokoro_onnx import Kokoro
+    from pronounce import load as load_g2p
 
     started = time.perf_counter()
-    try:
-        kokoro = Kokoro(model_path, voices_path)
-    except Exception as err:  # noqa: BLE001
-        _emit({"id": "boot", "ok": False, "error": f"model load failed: {err}"})
-        return 2
+    kokoro = Kokoro(model_path, voices_path)
     _log(f"loaded in {time.perf_counter() - started:.2f}s")
 
     # The phonemes Kokoro was trained on (pronounce.py), when misaki is
@@ -195,51 +302,65 @@ def main() -> int:
             return kokoro.create(phonemes, voice=voice, speed=speed, is_phonemes=True)
         return kokoro.create(text, voice=voice, speed=speed, lang="en-us")
 
-    # The first synthesis pays one-time allocator and graph-warmup costs. Do it
-    # before announcing readiness so the user's first spoken reply is not the
-    # slow one.
+    return kokoro, speak, "misaki" if g2p else "espeak"
+
+
+def main() -> int:
+    # Load hearing and speech in parallel. With Phonon, hearing alone is
+    # enough until a line actually needs the fallback.
+    recognition = _Recognition(os.environ.get("WHISPER_MODEL", _WHISPER))
+    recognition.start()
     warm_voice = os.environ.get("KOKORO_VOICE", "af_heart")
-    try:
-        speak("Ready.", warm_voice, 1.0)
-    except Exception as err:  # noqa: BLE001
-        _emit({"id": "boot", "ok": False, "error": f"warmup failed: {err}"})
-        return 2
-
-    # Whisper is the other half of the round trip and otherwise loads lazily on
-    # the first utterance — where its ~1.2s lands as a pause between the user
-    # finishing their sentence and Edmund reacting to it. Pull it in here, off
-    # the critical path. Not fatal if it fails: hosted STT still covers us, and
-    # _load_whisper() already negative-caches so we won't retry per request.
-    _load_whisper()
-
-    _emit({"id": "boot", "ok": True, "ready": True, "g2p": "misaki" if g2p else "espeak"})
-
-    for line in sys.stdin:
-        line = line.strip()
-        if not line:
-            continue
+    kokoro = None
+    g2p = "deferred"
+    if not _LAZY_KOKORO:
         try:
-            request = json.loads(line)
-        except json.JSONDecodeError:
-            _emit({"id": "unknown", "ok": False, "error": "malformed request"})
-            continue
+            kokoro, speak, g2p = _load_kokoro()
+            speak("Ready.", warm_voice, 1.0)
+        except Exception as err:  # noqa: BLE001
+            _emit({"id": "boot", "ok": False, "error": f"warmup failed: {err}"})
+            return 2
 
-        request_id = str(request.get("id", "unknown"))
+    # The recognizer loads here rather than on the first utterance, where its
+    # seconds would land between the person finishing and Edmund reacting. Not
+    # fatal if it fails or drags: the hosted path still covers recognition.
+    recognition.loaded.wait(10)
+
+    _emit(
+        {
+            "id": "boot",
+            "ok": True,
+            "ready": True,
+            "g2p": g2p,
+            "stt": recognition.engine,
+        }
+    )
+
+    requests: queue.Queue = queue.Queue()
+    threading.Thread(target=_read_requests, args=(requests, recognition), daemon=True).start()
+    while True:
+        item = requests.get()
+        if item is None:
+            break
+        request, request_id = item
         if request.get("ping"):
             _emit({"id": request_id, "ok": True, "pong": True})
             continue
 
-        if request.get("stt"):
-            _handle_stt(request, request_id)
+        text = request.get("text")
+        if not request.get("voices") and (not isinstance(text, str) or not text.strip()):
+            _emit({"id": request_id, "ok": False, "error": "text is required"})
             continue
 
+        if kokoro is None:
+            try:
+                kokoro, speak, g2p = _load_kokoro()
+                _log(f"fallback ready phonemes={g2p}")
+            except Exception as err:  # noqa: BLE001 — keep hearing even if speech is broken
+                _emit({"id": request_id, "ok": False, "error": f"model load failed: {err}"})
+                continue
         if request.get("voices"):
             _emit({"id": request_id, "ok": True, "voices": sorted(kokoro.get_voices())})
-            continue
-
-        text = request.get("text")
-        if not isinstance(text, str) or not text.strip():
-            _emit({"id": request_id, "ok": False, "error": "text is required"})
             continue
 
         voice = request.get("voice") or warm_voice
@@ -258,6 +379,8 @@ def main() -> int:
 
         # float32 [-1, 1] → PCM16 LE. Clip first: the vocoder can overshoot
         # unity on sibilants, and a wrapped int16 is an audible click.
+        import numpy as np
+
         clipped = np.clip(np.asarray(samples, dtype=np.float32), -1.0, 1.0)
         pcm16 = (clipped * 32767.0).astype("<i2").tobytes()
         _emit(
@@ -270,6 +393,7 @@ def main() -> int:
             }
         )
 
+    recognition.join(10)
     return 0
 
 

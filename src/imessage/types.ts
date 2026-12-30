@@ -1,6 +1,9 @@
 import type { GrokCaller } from "../grok/caller.ts";
 
 export type InboundMessage = {
+  /** The source already decided the person finished, so there is nothing to
+   *  wait for (a spoken turn a microphone ended). */
+  endpointed?: boolean;
   rowId: number;
   /** message GUID — stable across devices, used for echo cache + reply_to */
   msgGuid: string;

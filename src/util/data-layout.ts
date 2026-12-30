@@ -366,6 +366,11 @@ export const DATA_LAYOUT: DataEntry[] = [
     "Household kitchen ledgers, their sites and browser profile.",
   ),
   folder("media", "src/media/", "Converted audio for transcription: a cache.", 30),
+  folder(
+    "mirror",
+    "integrations/mirror/",
+    "What the mirror prepares ahead (news, weather, dinner) and the shared notes its quick voice looks in.",
+  ),
   folder("models", "config: [tools] local_stt_model", "Speech model files named in the config."),
   folder("plugins", "config: [claude] plugin_dirs", "Model CLI plugins."),
   folder("printer", "integrations/printer/", "Print jobs, camera frames and the printer's state."),

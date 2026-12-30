@@ -9,10 +9,13 @@ import {
   type MirrorContent,
   MirrorContentSchema,
   type MirrorLifespan,
+  type MirrorManual,
+  MirrorManualSchema,
   type MirrorPresentation,
   type MirrorZone,
   mirrorFrameId,
 } from "./protocol.ts";
+import { isAsked, staysWhenClosed } from "./states.ts";
 
 /**
  * Durable source of truth for the glass.
@@ -118,6 +121,14 @@ export class MirrorStore {
       CREATE INDEX IF NOT EXISTS mirror_content_v2_expiry
         ON mirror_content_v2(expires_at_ms) WHERE expires_at_ms IS NOT NULL;
 
+      -- Choices made by hand, kept apart from the content so that a refresh,
+      -- a new send of the same id, or a restart does not undo them.
+      CREATE TABLE IF NOT EXISTS mirror_manual_v2 (
+        id TEXT PRIMARY KEY,
+        manual_json TEXT NOT NULL,
+        updated_at_ms INTEGER NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS mirror_widget_state_v2 (
         widget_id TEXT NOT NULL,
         key TEXT NOT NULL,
@@ -195,17 +206,117 @@ export class MirrorStore {
           .query<ContentRow, [number]>(
             `SELECT * FROM mirror_content_v2
              WHERE expires_at_ms IS NULL OR expires_at_ms > ?
+                OR id IN (SELECT id FROM mirror_manual_v2 WHERE manual_json LIKE '%"keep":true%')
              ORDER BY page, zone, priority DESC, updated_at_ms DESC, id`,
           )
           .all(now);
-    return rows.map(rowToContent).filter((item): item is MirrorContent => item !== null);
+    return rows
+      .map(rowToContent)
+      .filter((item): item is MirrorContent => item !== null)
+      .map((item) => this.byHand(item));
   }
 
   getContent(id: string): MirrorContent | null {
     const row = this.db
       .query<ContentRow, [string]>("SELECT * FROM mirror_content_v2 WHERE id = ?")
       .get(id);
-    return row ? rowToContent(row) : null;
+    const content = row ? rowToContent(row) : null;
+    return content ? this.byHand(content) : null;
+  }
+
+  getManual(id: string): MirrorManual | undefined {
+    const row = this.db
+      .query<{ manual_json: string }, [string]>(
+        "SELECT manual_json FROM mirror_manual_v2 WHERE id = ?",
+      )
+      .get(id);
+    if (!row) return undefined;
+    try {
+      return MirrorManualSchema.parse(JSON.parse(row.manual_json));
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** The item as the screen should have it: kept things do not run out. */
+  private byHand(content: MirrorContent): MirrorContent {
+    const manual = this.getManual(content.id);
+    if (!manual) return content;
+    return { ...content, manual, ...(manual.keep ? { expiresAtMs: null } : {}) };
+  }
+
+  /**
+   * Record what a person asked for. `null` hands the item back to the
+   * automatic arrangement. Returns the new revision, or null if there is no
+   * such item.
+   */
+  setManual(id: string, manual: MirrorManual | null, reason = "tool"): number | null {
+    let revision: number | null = null;
+    this.transaction(() => {
+      const existing = this.getContent(id);
+      if (!existing) return;
+      const next = manual && Object.keys(manual).length ? MirrorManualSchema.parse(manual) : null;
+      if (next) {
+        this.db
+          .query(
+            `INSERT INTO mirror_manual_v2 (id, manual_json, updated_at_ms) VALUES (?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+               manual_json = excluded.manual_json, updated_at_ms = excluded.updated_at_ms`,
+          )
+          .run(id, JSON.stringify(next), Date.now());
+      } else {
+        this.db.query("DELETE FROM mirror_manual_v2 WHERE id = ?").run(id);
+      }
+      revision = this.bumpRevision();
+      // The row is read again so an expiry that `keep` had lifted comes back,
+      // and `updatedAtMs` stays: a move is not news.
+      const row = this.db
+        .query<ContentRow, [string]>("SELECT * FROM mirror_content_v2 WHERE id = ?")
+        .get(id)!;
+      this.db.query("UPDATE mirror_content_v2 SET revision = ? WHERE id = ?").run(revision, id);
+      const content = this.byHand({ ...rowToContent(row)!, revision });
+      this.enqueueFrame({
+        v: 2,
+        id: mirrorFrameId("content"),
+        type: "content_upsert",
+        revision,
+        content,
+      });
+      this.audit(revision, "content.arrange", id, existing, content, reason);
+    });
+    return revision;
+  }
+
+  /**
+   * Take asked things off the glass: the given ids. A "keep that up" ends with
+   * them, so the next answer under the same id is not kept without being asked;
+   * where and how big a person wanted it stays.
+   */
+  dismiss(ids: readonly string[], reason: string): string[] {
+    const gone: string[] = [];
+    for (const id of ids) {
+      const manual = this.getManual(id);
+      if (manual?.keep) {
+        const { keep: _keep, ...rest } = manual;
+        this.setManual(id, rest, reason);
+      }
+      if (this.removeContent(id, reason)) gone.push(id);
+    }
+    return gone;
+  }
+
+  /**
+   * A spoken goodbye never reaches the model, so the answers on the glass are
+   * cleared here. Things in use (a timer, a recipe) and kept things stay.
+   */
+  dismissAnswers(reason: string): string[] {
+    const going = this.listContent().filter(
+      (c) => isAsked(c) && !staysWhenClosed(c, Date.now()) && !c.protected && !c.manual?.keep,
+    );
+    return this.dismiss(
+      going.map((c) => c.id),
+      reason,
+    );
   }
 
   upsertContent(input: MirrorContentInput, reason = "tool"): MirrorContent {
@@ -230,12 +341,13 @@ export class MirrorStore {
         updatedAtMs: now,
       });
       this.writeContent(candidate);
+      const sent = this.byHand(candidate);
       this.enqueueFrame({
         v: 2,
         id: mirrorFrameId("content"),
         type: "content_upsert",
         revision,
-        content: candidate,
+        content: sent,
       });
       this.audit(
         revision,
@@ -319,6 +431,7 @@ export class MirrorStore {
       revision = this.bumpRevision();
       for (const item of custom) removed.push(item.id);
       this.db.query("DELETE FROM mirror_content_v2 WHERE protected = 0").run();
+      this.db.query("DELETE FROM mirror_manual_v2").run();
       this.setMeta("page", "home");
       this.enqueueFrame(this.snapshotFrame(revision));
       this.audit(revision, "layout.reset", null, custom, this.listContent(), reason);

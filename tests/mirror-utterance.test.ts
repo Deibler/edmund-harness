@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { wakeVerdict } from "../integrations/mirror/src/utterance.ts";
 import {
   addressesEdmund,
   conversationIntent,
@@ -97,5 +98,39 @@ describe("conversationIntent", () => {
     expect(conversationIntent("stop")).toBe("stop");
     expect(conversationIntent("cancel that, Edmund")).toBe("stop");
     expect(conversationIntent("find the song called Goodbye Yellow Brick Road")).toBe("message");
+  });
+});
+
+describe("a wake whose words lost the name", () => {
+  test("a plain command to the mirror is answered at any score", () => {
+    for (const words of [
+      "put oats on the list",
+      "uh set a ten minute timer",
+      "and then show me the newsreel",
+      "turn that off",
+      "what time is it",
+    ]) {
+      expect(wakeVerdict(words, 0.5, false)).toBe("answer");
+    }
+  });
+
+  test("talk that only holds such words later, or is not a command, is not", () => {
+    for (const words of [
+      "I need more rice",
+      "he said he would show me later",
+      "they set off early",
+    ]) {
+      expect(wakeVerdict(words, 0.5, false)).not.toBe("answer");
+    }
+  });
+
+  test("a second wake just after a dropped one is answered, and says which rule", () => {
+    const rules: string[] = [];
+    const note = (rule: string) => rules.push(rule);
+    expect(wakeVerdict("I need more rice", 0.5, true, false, note)).toBe("answer");
+    expect(wakeVerdict("put oats on the list", 0.5, false, false, note)).toBe("answer");
+    expect(wakeVerdict("Edmund, put oats on the list", 0.5, true, false, note)).toBe("answer");
+    expect(rules).toEqual(["second_wake", "opener"]);
+    expect(wakeVerdict("", 0.5, true)).toBe("listen");
   });
 });

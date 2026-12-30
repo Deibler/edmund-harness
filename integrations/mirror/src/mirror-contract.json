@@ -1,5 +1,5 @@
 {
-  "digest": "7261913269baf90a",
+  "digest": "b7d69074e3f0d5f6",
   "version": 2,
   "zones": [
     "top_bar",
@@ -49,7 +49,8 @@
     "receipt",
     "agent_activity",
     "place_detail",
-    "code_diff"
+    "code_diff",
+    "blocks"
   ],
   "presentations": [
     "widget",
@@ -107,7 +108,8 @@
     "type",
     "id",
     "score",
-    "label"
+    "label",
+    "unsure"
   ],
   "audioFormats": [
     "mp3",

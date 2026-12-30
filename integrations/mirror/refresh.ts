@@ -33,8 +33,13 @@ export function applyMirrorRefresh(
   }
   const store = new MirrorStore(dataDir);
   try {
+    // Nobody asked for a scheduled refresh: a new item is passive, and one
+    // already up stays what it was.
     const content = store.upsertContent(
-      toContentInput(parsed.data, mirrorConfig(config).default_ttl_seconds),
+      toContentInput(parsed.data, mirrorConfig(config).default_ttl_seconds, {
+        existing: store.getContent(parsed.data.id),
+        onMyOwn: true,
+      }),
       "refresh.script",
     );
     return { ok: true, summary: summarizeContent(content) };

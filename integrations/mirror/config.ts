@@ -22,6 +22,23 @@ export const Schema = z
      * so it deliberately does not inherit the heavier iMessage default.
      */
     model: z.string().default("claude-sonnet-5[1m]"),
+    /**
+     * A small, fast model that answers every spoken turn and hands work to the
+     * session above (src/quick.ts). Empty leaves the full session answering.
+     */
+    quick_model: z.string().default(""),
+    /**
+     * An OpenRouter model for the quick voice, run through opencode with
+     * [keys].openrouter. quick_model then answers when it fails or is silent.
+     */
+    quick_openrouter_model: z.string().default(""),
+    /** The kitchen household whose list and dinners the quick voice may read. Blank: none. */
+    quick_kitchen_account: z.string().default(""),
+    /**
+     * The mirror's conversation is summarised at a quiet moment once it is
+     * over this size. A spoken answer is waiting on everything in front of it.
+     */
+    compact_at_tokens: z.number().int().min(20_000).default(80_000),
     effort: z.enum(["low", "medium", "high", "xhigh", "max"]).default("medium"),
     /** Pi host (IP or hostname). */
     host: z.string().trim().max(253).default(""),
@@ -45,6 +62,13 @@ export const Schema = z
     kokoro_enabled: z.boolean().default(false),
     /** Kokoro voice id (see VOICES.md upstream; af_heart/af_bella grade highest). */
     kokoro_voice: z.string().default("af_heart"),
+    /**
+     * The voice the mirror speaks in with local speech. Blank follows the call
+     * voice (<data dir>/calls/voice.json), so changing one changes both. A
+     * Kokoro voice or blend, or a Phonon one ("phonon:Micah"), overrides it.
+     * kokoro_voice then stands in when Phonon cannot say a line.
+     */
+    voice: z.string().default(""),
     /** venv interpreter with kokoro-onnx installed. Blank = the standard path. */
     kokoro_python: z.string().default(""),
     /** ONNX graph. Blank = the standard path. fp32 is intentional: int8
@@ -60,6 +84,34 @@ export const Schema = z
      * recognition while leaving local synthesis on.
      */
     local_stt_model: z.string().default("base.en"),
+    /**
+     * Answer wakes the screen marks as unsure. The recording is transcribed on
+     * this Mac only, and acted on only if it opens with the name. Needs local
+     * speech (kokoro_enabled and local_stt_model).
+     */
+    unsure_wakes: z.boolean().default(false),
+    /** Extra names and words for the local transcriber, beside the contacts'. */
+    vocabulary: z.array(z.string().max(40)).max(60).default([]),
+    /** Feeds the newsreel is made from. Empty means the built-in national ones. */
+    news_feeds: z
+      .array(z.object({ name: z.string().max(60), url: z.string().url().startsWith("https://") }))
+      .max(12)
+      .default([]),
+    /** Where the forecast is for, as "lat, lon". Rounded to two decimals before
+     *  use. Empty means no weather screen. */
+    weather_place: z.string().max(60).default(""),
+    /** The side of the glass the window's sunlight comes in from. */
+    weather_window: z.enum(["left", "right"]).default("left"),
+    /** Whose dinner the mirror shows. Empty means the only household there is. */
+    kitchen_account: z.string().max(60).default(""),
+    /** Have a photograph of the groceries generated for the shopping screen:
+     *  about $0.13 each, at most three a day. Off, the list is words only. */
+    shopping_picture: z.boolean().default(false),
+    /** Teams followed, as "league/abbreviation" ("nba/abc"). Empty means no game screen. */
+    teams: z
+      .array(z.string().regex(/^(nba|nhl|nfl|mlb)\/[a-z]{2,4}$/))
+      .max(6)
+      .default([]),
     /** After the mirror speaks, open a no-wake-word follow-up window. */
     followup_window: z.boolean().default(true),
     /** Default lifetime for non-persistent visual replies and content. */

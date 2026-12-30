@@ -23,6 +23,7 @@ import {
 } from "../claude/auto-compact.ts";
 import { compactWarmSession } from "../claude/runner.ts";
 import type { Config } from "../config/config.ts";
+import * as intSettings from "../integrations/settings.ts";
 import { type ModelRunResult, compactConfigFor, dropRefusedThread } from "../model/runner.ts";
 import { markSubjectCompacted, snapshotPathFor } from "../model/subject-freeze.ts";
 import { isVoiceLive } from "../sessions/call-binding.ts";
@@ -56,6 +57,8 @@ export function turnBegan(key: SessionKey): void {
   }
 }
 
+const MIRROR_COMPACT_ROOM_TOKENS = 30_000;
+
 /** What a finished turn asks for, or null. Read it while the result is at hand. */
 export type CompactionWanted = { context: number; trigger: number };
 
@@ -66,7 +69,14 @@ export function compactionWanted(
 ): CompactionWanted | null {
   if (!result.ok || result.backend !== "claude") return null;
   const cfg = compactConfigFor("claude", deps.config);
-  const trigger = compactTrigger(cfg.threshold_tokens, deps.state.getContextFloor(key));
+  const floor = deps.state.getContextFloor(key);
+  // The mirror answers out loud, so it is kept far smaller than a text thread.
+  // One that already starts large is given room above where it starts.
+  const mirror = intSettings.mirror(deps.config);
+  const trigger =
+    key === mirror.session_key && mirror.compact_at_tokens
+      ? Math.max(mirror.compact_at_tokens, (floor ?? 0) + MIRROR_COMPACT_ROOM_TOKENS)
+      : compactTrigger(cfg.threshold_tokens, floor);
   const compacted = (result.compactions?.length ?? 0) > 0;
   const sized = { ...cfg, threshold_tokens: trigger };
   if (!shouldCompact(result.usage, sized, result.contextTokens, compacted)) {

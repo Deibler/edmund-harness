@@ -35,7 +35,14 @@ type Entry = {
   rebindKey: string;
   busy: boolean;
   lastUsedMs: number;
+  /** How it was started, while it was started ahead of a turn and has had none. */
+  ahead?: string;
 };
+
+/** A new thread's id is made up per spawn, so it is no part of what was asked for. */
+function startKey(argv: string[]): string {
+  return argv.filter((_, i) => argv[i - 1] !== "--session-id").join("\0");
+}
 
 export class WorkerPool {
   private entries = new Map<string, Entry>();
@@ -177,6 +184,41 @@ export class WorkerPool {
   }
 
   /**
+   * Start a session's worker before its turn, so the turn does not wait for
+   * the process to load. No model call is made. Does nothing to a worker that
+   * is busy; keeps one that fits and puts off its idle eviction.
+   */
+  prepare(args: { sessionKey: string; rebindKey: string; spawn: WorkerSpawnArgs }): void {
+    if (this.stopped) return;
+    const fresh = args.spawn.argv.includes("--session-id");
+    const key = startKey(args.spawn.argv);
+    const held = this.entries.get(args.sessionKey);
+    if (held?.busy) return;
+    if (
+      held &&
+      !held.worker.isDead &&
+      held.rebindKey === args.rebindKey &&
+      (held.ahead !== undefined ? held.ahead === key : !fresh)
+    ) {
+      held.lastUsedMs = Date.now();
+      return;
+    }
+    if (held) void this.evict(args.sessionKey, "replaced ahead of a turn");
+    // Never push another conversation out for a turn that may not come.
+    else if (this.entries.size >= this.opts.maxWorkers) return;
+    const entry = {
+      worker: new Worker(args.spawn),
+      rebindKey: args.rebindKey,
+      busy: false,
+      lastUsedMs: Date.now(),
+      ahead: key,
+    };
+    this.entries.set(args.sessionKey, entry);
+    entry.worker.onDeath((reason) => this.recordDeath(reason));
+    log.info("claude-pool", "started ahead of a turn", { session: args.sessionKey });
+  }
+
+  /**
    * Run one turn against the pool. Acquires (or spawns) a worker bound to
    * the requested `rebindKey`, sends the payload, returns the result.
    * Caller is responsible for serializing turns within a session — for
@@ -210,10 +252,16 @@ export class WorkerPool {
       entry = undefined;
     }
 
+    // One started ahead has had no turn: it is used only if this turn would
+    // have started it the same way (same thread, same prompt, same tools).
+    if (entry?.ahead !== undefined && entry.ahead !== startKey(args.spawn.argv)) {
+      await this.evict(args.sessionKey, "started ahead for something else");
+      entry = undefined;
+    }
     // A reset or an erase cleared the thread, so this turn starts a new one.
     // The process still holds the old one, and answered from it for as long as
     // it was kept warm (up to half an hour, found 2026-12-23).
-    if (entry && args.spawn.argv.includes("--session-id")) {
+    if (entry && entry.ahead === undefined && args.spawn.argv.includes("--session-id")) {
       await this.evict(args.sessionKey, "a new thread was asked for");
       entry = undefined;
     }
@@ -300,6 +348,7 @@ export class WorkerPool {
     }
 
     entry.busy = true;
+    entry.ahead = undefined;
     try {
       const result = await entry.worker.turn(args.payload);
       entry.lastUsedMs = Date.now();
@@ -426,13 +475,17 @@ export class WorkerPool {
    * operator's DM from 10-20 followed such a flush).
    */
   async evictLruIdle(reason = "lru-idle to make room", minIdleMs = 0): Promise<string | null> {
-    let lru: { key: string; ageMs: number } | null = null;
+    let lru: { key: string; ageMs: number; unused: boolean } | null = null;
     const now = Date.now();
     for (const [key, entry] of this.entries) {
       if (entry.busy) continue;
       const age = now - entry.lastUsedMs;
       if (age < minIdleMs) continue;
-      if (!lru || age > lru.ageMs) lru = { key, ageMs: age };
+      // One started ahead of a turn that never came holds no conversation.
+      const unused = entry.ahead !== undefined;
+      if (!lru || (unused === lru.unused ? age > lru.ageMs : unused)) {
+        lru = { key, ageMs: age, unused };
+      }
     }
     if (!lru) {
       // At capacity with every worker busy, the caller's turn gets a "pool

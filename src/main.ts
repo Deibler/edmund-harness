@@ -51,6 +51,7 @@ import {
 import type { Deps } from "./channels/deps.ts";
 import { wakeThread } from "./channels/history.ts";
 import { type BatchHandler, SessionPipeline, leftUnanswered } from "./channels/pipeline.ts";
+import { prepareChannelTurn } from "./channels/prepare.ts";
 import { sanitizeOutbound } from "./channels/sanitize-outbound.ts";
 import { toPendingEntry, writePending } from "./channels/session-queue.ts";
 import { handleBatch, queryTextAhead, shouldAccept } from "./channels/turn.ts";
@@ -61,6 +62,7 @@ import {
   flushWorkerPool,
   getWorkerPoolStats,
   injectIntoRunningTurn,
+  injectIntoRunningTurnAndConfirm,
   shutdownWorkerPool,
 } from "./claude/runner.ts";
 import { loadConfig } from "./config/config.ts";
@@ -1152,8 +1154,12 @@ async function main() {
         controller.abort(reason);
         return true;
       },
+      addToTurn: injectIntoRunningTurnAndConfirm,
       setLifecycle: (lifecycle) => {
         deps.mirrorLifecycle = lifecycle as typeof deps.mirrorLifecycle;
+      },
+      prepareTurn: (sessionKey, fromHandle) => {
+        void prepareChannelTurn(sessionKey, fromHandle, { config, state, contacts });
       },
       setDeliverer: (deliver) => {
         void import("./channels/deliver.ts").then(({ setMirrorDeliverer }) =>

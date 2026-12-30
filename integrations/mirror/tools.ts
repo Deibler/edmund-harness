@@ -5,6 +5,8 @@ import type { ToolDef } from "../../src/mcp/tools/types.ts";
 import { runRefreshScriptSource } from "../../src/refresh/runner.ts";
 import { RefreshScriptStore } from "../../src/refresh/store.ts";
 import { hostAccess } from "../../src/security/policy.ts";
+import { isSubagentSession } from "../../src/sessions/key.ts";
+import { readTurn } from "../../src/sessions/turn-origin.ts";
 import { genId } from "../../src/util/ids.ts";
 import { assertPathSafe } from "../../src/util/path-safety.ts";
 import { mirrorConfig } from "./config.ts";
@@ -14,6 +16,8 @@ import { isMirrorSession } from "./src/context.ts";
 import {
   MIRROR_INTENTS,
   MirrorComponentSpecSchema,
+  type MirrorContent,
+  MirrorContentSchema,
   MirrorLifespanSchema,
   MirrorPresentationSchema,
   MirrorZoneSchema,
@@ -22,6 +26,17 @@ import {
   placementZone,
   summarizeContent,
 } from "./src/protocol.ts";
+import { showReadyScreen } from "./src/ready.ts";
+import {
+  describeReport,
+  screenPicture,
+  screenPreview,
+  screenReport,
+  whereItIs,
+  wordNote,
+} from "./src/screen.ts";
+import { settle } from "./src/settle.ts";
+import { ASKED_CAP_SECONDS, IN_USE_CAP_SECONDS, inUse, isAsked } from "./src/states.ts";
 import { type MirrorContentInput, MirrorStore } from "./src/store.ts";
 
 export const MirrorLifespanInputSchema = z.preprocess(
@@ -54,13 +69,14 @@ const ContentBaseInput = z.object({
   // an answer, which is what almost all of it is.
   intent: z
     .enum(MIRROR_INTENTS)
-    .default("answer")
+    .optional()
     .describe(
-      "What this content is FOR; the mirror works out where it goes. " +
-        "'ambient' = glanceable, unrelated to the conversation, lives at an edge and outlives it (weather, a countdown). " +
-        "'answer' = the reply to what was just asked; a full-width band that leaves on its own. " +
-        "'focus' = the one thing to look at and use right now; it takes the whole glass (a recipe mid-cook, a running timer, a draft awaiting confirmation). " +
-        "Prefer this over picking a zone: zone, presentation, lifespan and priority all depend on the panel, on what else is up, and on where the conversation dock is about to open.",
+      "Which of the mirror's two states it belongs to. " +
+        "'answer' = ASKED: somebody wants it now; it takes the glass and fades back by itself. " +
+        "'focus' = ASKED and in use: a recipe mid-cook, a running timer; stays until it is over. " +
+        "'ambient' = PASSIVE: nobody asked; it takes quiet turns (weather, a countdown to a day). " +
+        "Leave out for the right default: 'answer' when you are replying to someone, 'ambient' on your own schedule, unchanged for an item already up. " +
+        "Prefer this over picking a zone.",
     ),
   zone: MirrorZoneSchema.optional().describe(
     "Override the zone the intent would have chosen. Only worth setting when you have a specific reason the device could not know.",
@@ -97,11 +113,54 @@ export function mirrorTools(ctx: ToolContext): ToolDef[] {
     }
   };
 
+  /** Nobody is waiting for this: a schedule fired, or a helper is working. */
+  const onMyOwn = (): boolean =>
+    isSubagentSession(ctx.sessionKey) || Boolean(readTurn(ctx.dataDir, ctx.sessionKey)?.cronJob);
+
+  const put = (given: z.infer<typeof RenderInput> & { id: string }, reason: string) =>
+    withStore((store) => {
+      // "ed:" is how the editor marks what nobody asked for. An answer that
+      // borrows it would wait its turn behind the news, so it gets its own name.
+      const borrowed =
+        given.id.startsWith("ed:") &&
+        given.intent !== "ambient" &&
+        !onMyOwn() &&
+        !store.getContent(given.id);
+      const args = borrowed ? { ...given, id: `answer:${given.id.slice(3)}`.slice(0, 80) } : given;
+      const existing = store.getContent(args.id);
+      const content = store.upsertContent(
+        toContentInput(args, mirrorConfig(ctx.config).default_ttl_seconds, {
+          existing,
+          onMyOwn: onMyOwn(),
+        }),
+        reason,
+      );
+      // Writing over a passive thing leaves it passive; say so, in case it was
+      // meant to answer somebody.
+      const stayedPassive = !args.intent && existing && !isAsked(content) && !onMyOwn();
+      return {
+        content,
+        note: borrowed
+          ? `\nIt is up as ${content.id}: names starting with "ed:" are the mirror editor's.`
+          : stayedPassive
+            ? `\n${content.id} is one of the passive things and was updated where it is. If this answers a question, send it under its own id.`
+            : "",
+      };
+    });
+
+  /** What the screen says it drew, to follow "queued ..." in an answer. */
+  const seen = async (revision: number, focus?: string): Promise<string> => {
+    const looked = await screenReport(ctx.config, revision);
+    return looked.ok
+      ? describeReport(looked.report, focus)
+      : `NOT CHECKED: ${looked.why}. It is queued, not confirmed: do not say it is up.`;
+  };
+
   return [
     {
       name: MIRROR_CLOSE_TOOL_NAME,
       description:
-        "Close the active Mirror chat UI and end its attached voice conversation. This does not cancel already-started background work. Use it when the conversation is complete or the user asks to dismiss the chat, then finish with [SILENT].",
+        "Put away the Mirror chat UI. Only when they ask you to dismiss or close it: the mirror closes by itself after you answer. It waits until everything you have to say has been said, and cancels nothing.",
       inputSchema: z.object({}),
       handler: async () => {
         if (!isMirrorSession(ctx.sessionKey)) {
@@ -115,7 +174,7 @@ export function mirrorTools(ctx: ToolContext): ToolDef[] {
           content: [
             {
               type: "text",
-              text: `Mirror chat closed (${id}). Finish this turn with [SILENT].`,
+              text: `Close noted (${id}). The mirror closes once everything has been said, so still tell them anything they are owed.`,
             },
           ],
         };
@@ -124,21 +183,16 @@ export function mirrorTools(ctx: ToolContext): ToolDef[] {
     {
       name: "render_mirror_content",
       description:
-        "Render safe, typed content on the smart mirror. The component and its props are schema-validated; HTML/CSS/scripts are impossible — if there is no component for what you want to show, say so rather than building one out of an image. Say what the content is FOR with `intent` (ambient / answer / focus) and let the mirror place it; zone, presentation, lifespan and priority are overrides for when you have a reason the device could not know. Returns the stable content ID.",
+        "Put one thing on the smart mirror. Read the mirror skill first. Ask what you would DRAW before what you would write: `blocks` makes a widget out of figures, charts, rings, a month, a map, an hour strip, pictures; keep it near 12 words. One message per item. Components and props are schema-validated; HTML/CSS/scripts are impossible. Say what it is FOR with `intent` (ambient / answer / focus) and let the mirror place it. The answer says what really happened on the glass (shown, shrunk, waiting, cut and how much is missing): read it, and never say something is up that it does not say is shown.",
       inputSchema: RenderInput,
       handler: async (args) => {
         const id = args.id ?? safeContentId(args.component);
-        const content = withStore((store) =>
-          store.upsertContent(
-            toContentInput({ ...args, id }, mirrorConfig(ctx.config).default_ttl_seconds),
-            "tool.render",
-          ),
-        );
+        const { content, note } = put({ ...args, id }, "tool.render");
         return {
           content: [
             {
               type: "text",
-              text: `queued ${summarizeContent(content)}`,
+              text: `queued ${summarizeContent(content)}\n${await seen(content.revision, content.id)}${wordNote(content.component, content.props)}${note}`,
             },
           ],
         };
@@ -147,16 +201,24 @@ export function mirrorTools(ctx: ToolContext): ToolDef[] {
     {
       name: "update_mirror_content",
       description:
-        "Replace an existing mirror content item by stable ID with a fully validated typed component. Read list_mirror_content first if you do not know its current placement.",
+        "Replace an existing mirror content item by stable ID with a fully validated typed component. Read list_mirror_content first if you do not know its current placement. The answer says what really happened on the glass: read it before saying anything is up.",
       inputSchema: UpdateInput,
       handler: async (args) => {
-        const content = withStore((store) =>
-          store.upsertContent(
-            toContentInput(args, mirrorConfig(ctx.config).default_ttl_seconds),
-            "tool.update",
-          ),
-        );
-        return { content: [{ type: "text", text: `queued ${summarizeContent(content)}` }] };
+        const { content, note } = put(args, "tool.update");
+        const text = `queued ${summarizeContent(content)}\n${await seen(content.revision, content.id)}${wordNote(content.component, content.props)}${note}`;
+        return { content: [{ type: "text", text }] };
+      },
+    },
+    {
+      name: "show_ready_screen",
+      description:
+        "Put a screen that is already made on the glass at once. 'newsreel': today's top stories in pictures, about 45 seconds, then it leaves by itself; use it whenever someone asks for the news or the headlines. 'weather': the sky now and what is coming, about 20 seconds; use it whenever someone asks about the weather. 'dinner': tonight's dish with its picture and when to start it; use it when someone asks what's for dinner. 'game': tonight's game or the score of the team followed. 'shopping': the shopping list; use it when someone asks to see it. Never compose any of these yourself. Returns what is on it, to talk about.",
+      inputSchema: z.object({
+        name: z.enum(["newsreel", "weather", "dinner", "game", "shopping"]),
+      }),
+      handler: async ({ name }) => {
+        const out = withStore((store) => showReadyScreen({ store, config: ctx.config }, name));
+        return { content: [{ type: "text", text: out.ok ? out.onGlass : out.say }] };
       },
     },
     {
@@ -167,12 +229,18 @@ export function mirrorTools(ctx: ToolContext): ToolDef[] {
         id: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9:_-]{0,79}$/),
       }),
       handler: async ({ id }) => {
-        const removed = withStore((store) => store.removeContent(id, "tool.remove"));
-        return {
-          content: [
-            { type: "text", text: removed ? `queued removal of ${id}` : `${id} not found` },
-          ],
-        };
+        const { removed, revision } = withStore((store) => ({
+          removed: store.removeContent(id, "tool.remove"),
+          revision: store.snapshot().revision,
+        }));
+        if (!removed) return { content: [{ type: "text", text: `${id} not found` }] };
+        const looked = await screenReport(ctx.config, revision);
+        const after = !looked.ok
+          ? `NOT CHECKED: ${looked.why}.`
+          : looked.report.items.some((item) => item.id === id)
+            ? `The screen still lists ${id}.`
+            : `${id} is off the glass.\n${describeReport(looked.report)}`;
+        return { content: [{ type: "text", text: `queued removal of ${id}\n${after}` }] };
       },
     },
     {
@@ -194,6 +262,134 @@ export function mirrorTools(ctx: ToolContext): ToolDef[] {
             },
           ],
         };
+      },
+    },
+    {
+      name: "move_mirror_content",
+      description:
+        "Do what a person asks about where something sits: put it at the top, middle or bottom, make it bigger or smaller, keep it there (it stops expiring), hide it, or hand it back to automatic. The choice stays with that id through new content and restarts. Only the fields you pass change. The answer says where it really landed: tell them that, not what you asked for.",
+      inputSchema: z.object({
+        id: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9:_-]{0,79}$/),
+        place: z.enum(["top", "middle", "bottom", "auto"]).optional(),
+        size: z.enum(["large", "medium", "small", "auto"]).optional(),
+        keep: z.boolean().optional(),
+        hidden: z.boolean().optional(),
+        automatic: z
+          .boolean()
+          .optional()
+          .describe("true: forget every choice made by hand for it."),
+      }),
+      handler: async ({ id, place, size, keep, hidden, automatic }) => {
+        const before = await screenReport(ctx.config, 0, 0);
+        const revision = withStore((store) => {
+          const next = { ...(automatic ? {} : store.getManual(id)) };
+          if (place === "auto") next.place = undefined;
+          else if (place && next.place !== place) {
+            next.place = place;
+            next.at = Date.now();
+          }
+          if (!next.place) next.at = undefined;
+          if (size) next.size = size === "auto" ? undefined : size;
+          if (keep !== undefined) next.keep = keep || undefined;
+          if (hidden !== undefined) next.hidden = hidden || undefined;
+          // Nothing left chosen means automatic again, so drop the empty keys.
+          const chosen = Object.fromEntries(
+            Object.entries(next).filter(([, value]) => value !== undefined),
+          );
+          return store.setManual(id, chosen, "tool.move");
+        });
+        if (revision === null) return err(`${id} not found`);
+        const looked = await screenReport(ctx.config, revision);
+        if (!looked.ok) return ok(`saved. NOT CHECKED: ${looked.why}.`);
+        const box = (report: typeof looked.report) =>
+          JSON.stringify(report.items.find((item) => item.id === id)?.box);
+        const moved =
+          before.ok &&
+          box(before.report) === box(looked.report) &&
+          ((place && place !== "auto") || (size && size !== "auto"))
+            ? "\nIt did not move or change size on the glass. Say so."
+            : "";
+        return ok(
+          `saved.\n${whereItIs(looked.report, id)}${moved}\n${describeReport(looked.report, id)}`,
+        );
+      },
+    },
+    {
+      name: "mirror_asked",
+      description:
+        'Act on what is up because somebody asked, without needing its id: keep_up ("keep that up"), go_back ("go back": the one showing goes, an earlier one may come back), thats_all ("that\'s all": every answer goes; kept things, a running timer and a recipe stay).',
+      inputSchema: z.object({ action: z.enum(["keep_up", "go_back", "thats_all"]) }),
+      handler: async ({ action }) => {
+        const done = await settle(action, withStore, ctx.config);
+        if (done.revision === null) return ok(done.said);
+        return ok(`${done.said}\n${await seen(done.revision, done.id)}`);
+      },
+    },
+    {
+      name: "look_at_mirror",
+      description:
+        "A picture of the mirror's screen as it is right now, with the screen's report of each item (shown, shrunk, waiting, cut, overlaps). Screen pixels only, never a camera. Look before telling anyone something is up.",
+      inputSchema: z.object({}),
+      handler: async () => {
+        const looked = await screenReport(ctx.config, 0, 0);
+        const text = looked.ok ? describeReport(looked.report) : `No report: ${looked.why}.`;
+        try {
+          const data = await screenPicture(ctx.config);
+          return {
+            content: [
+              { type: "text", text },
+              { type: "image", data, mimeType: "image/png" },
+            ],
+          };
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error);
+          return {
+            content: [{ type: "text", text: `No picture: ${reason}.\n${text}` }],
+            isError: true,
+          };
+        }
+      },
+    },
+    {
+      name: "preview_mirror_content",
+      description:
+        "Try something before anyone sees it: the mirror draws it off screen together with what is up now and returns the picture and the same report. Nothing changes on the glass. Takes the same arguments as render_mirror_content. Use it for anything new, large or `blocks`; fix what is cut, then render.",
+      inputSchema: RenderInput,
+      handler: async (args) => {
+        const id = args.id ?? safeContentId(args.component);
+        const input = toContentInput(
+          { ...args, id },
+          mirrorConfig(ctx.config).default_ttl_seconds,
+          {
+            existing: withStore((store) => store.getContent(id)),
+            onMyOwn: onMyOwn(),
+          },
+        );
+        const now = Date.now();
+        const manual = withStore((store) => store.getManual(id));
+        const content = MirrorContentSchema.parse({
+          ...input,
+          ...(manual ? { manual } : {}),
+          protected: false,
+          revision: 0,
+          createdAtMs: now,
+          updatedAtMs: now,
+        });
+        try {
+          const { report, png } = await screenPreview(ctx.config, content);
+          return {
+            content: [
+              {
+                type: "text",
+                text: `${describeReport(report, id, true)}${wordNote(content.component, content.props)}`,
+              },
+              { type: "image", data: png, mimeType: "image/png" },
+            ],
+          };
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error);
+          return { content: [{ type: "text", text: `No try-out: ${reason}.` }], isError: true };
+        }
       },
     },
     {
@@ -512,22 +708,29 @@ function err(text: string) {
 export function toContentInput(
   args: z.infer<typeof RenderInput> & { id: string },
   defaultTtlSeconds: number,
+  turn: { existing?: MirrorContent | null; onMyOwn?: boolean } = {},
 ): MirrorContentInput {
   // The intent decides all four layout fields; anything stated explicitly
-  // wins over what it chose.
-  //
-  // This is also what keeps every caller written before intents existed
-  // working unchanged. `intent` defaults to "answer", whose resolved fields
-  // are widget / ephemeral / 0 — byte for byte the per-field defaults these
-  // four used to carry. A refresh script that sends only a zone therefore
-  // lands exactly where it always did, and one that sends all four overrides
-  // all four.
-  const chosen = placementForIntent(args.intent, args.component);
+  // wins over what it chose. With no intent, an item that is already up stays
+  // where and what it was, so an update never turns the passive weather into an
+  // answer that fades away. A new one is an answer, unless nobody asked.
+  const kept = args.intent ? null : turn.existing;
+  const chosen =
+    kept ??
+    placementForIntent(args.intent ?? (turn.onMyOwn ? "ambient" : "answer"), args.component);
   const zone = args.zone ?? chosen.zone;
   const presentation = args.presentation ?? chosen.presentation;
   const mode = args.lifespan?.mode ?? chosen.lifespan;
   const priority = args.priority ?? chosen.priority;
-  const ttl = mode === "ephemeral" ? (args.lifespan?.ttl_seconds ?? defaultTtlSeconds) : null;
+  // The screen counts how long an answer stays, from the end of talking. The
+  // expiry here is only the safety net, so it is never a short one.
+  let ttl: number | null = null;
+  if (mode !== "persistent" && isAsked({ id: args.id, presentation, lifespan: mode })) {
+    const cap = inUse({ presentation, component: args.component })
+      ? IN_USE_CAP_SECONDS
+      : Math.max(ASKED_CAP_SECONDS, defaultTtlSeconds);
+    ttl = Math.max(cap, args.lifespan?.ttl_seconds ?? 0);
+  }
 
   return {
     id: args.id,

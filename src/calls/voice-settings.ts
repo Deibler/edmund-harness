@@ -31,6 +31,9 @@ const KOKORO = new RegExp(`^${NAME}${WEIGHT}(?:,${NAME}${WEIGHT})*$`);
 const PHONON_PREFIX = "phonon:";
 const PHONON = /^phonon:\p{L}[\p{L} '-]*$/u;
 
+/** What calls speak in until a voice is chosen and none is configured. */
+export const DEFAULT_CALL_VOICE = "bm_daniel";
+
 export type VoiceEngine = "kokoro" | "phonon";
 
 /** Which engine speaks a voice. */

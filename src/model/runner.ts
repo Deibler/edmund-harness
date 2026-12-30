@@ -8,6 +8,7 @@ import { leaveItNote } from "../sessions/blocked-before.ts";
 import { isBlocked } from "../sessions/blocked.ts";
 import type { SessionKey } from "../sessions/key.ts";
 import { endScreenHold, screenLockPath } from "../sessions/screen-lock.ts";
+import { isSessionStale } from "../sessions/staleness.ts";
 import type { StateStore } from "../sessions/store.ts";
 import { noteTurnStart } from "../sessions/turn-origin.ts";
 import { aside } from "../util/aside.ts";
@@ -135,7 +136,9 @@ export function releaseScreen(config: Config, sessionKey: string): void {
  * arrived during a scheduled turn from one that started a turn of its own.
  */
 export function noteScreenTurn(config: Config, sessionKey: string, cronJob: string | null): void {
-  if (!config.computer_use?.enabled) return;
+  // The mirror tools read it too: what a schedule puts up is not an answer.
+  const mirror = (config as { mirror?: { enabled?: boolean } }).mirror?.enabled;
+  if (!config.computer_use?.enabled && !mirror) return;
   try {
     noteTurnStart(resolve(config.paths.data_dir), sessionKey, cronJob);
   } catch (err) {
@@ -434,4 +437,24 @@ export async function runModel(
   }
   if (result.ok) noteContextFloor(store, rawInput.sessionKey, result, config);
   return { ...result, backend };
+}
+
+/**
+ * Start the worker a session's next turn will use, before there is a turn, so
+ * the turn does not wait for the CLI and its tools to load. Makes no model
+ * call and changes nothing stored. `idleHours` as the turn pipeline has it: a
+ * thread idle that long starts over, and so must the worker waiting for it.
+ */
+export async function prepareModel(
+  input: RunInput,
+  config: Config,
+  store: StateStore,
+): Promise<void> {
+  const key = input.sessionKey;
+  if (isBlocked(key)) return;
+  if (config.watch?.mode === "enforce" && pausedReason(config.paths.data_dir, key)) return;
+  const { backend, transition } = sessionTransition(key, config, store);
+  if (backend !== "claude" || transition.switched) return;
+  const stale = isSessionStale(store.getSession(key), config.behavior.session_idle_hours);
+  await runClaude({ ...input, prepareOnly: true, freshSession: stale }, config, store);
 }

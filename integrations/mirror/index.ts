@@ -60,25 +60,44 @@ export async function startMirrorRuntime(
   // Two-phase init: the orchestrator needs the bridge to speak, the bridge
   // needs the orchestrator's handlers. Wire via a late-bound reference.
   let orchestrator: InstanceType<typeof MirrorOrchestrator> | null = null;
+  // Start the model while the person is still talking. No model call.
+  const prepareModel = () =>
+    ctx.channel!.prepareTurn?.(
+      mirrorConfig(config).session_key as SessionKey,
+      mirrorConfig(config).quick_model
+        ? "mirror-voice"
+        : config.alerts.operator_handle || "mirror-voice",
+    );
   const bridge = new MirrorBridge(config, store, {
-    onWake: () => {
+    onWake: (detection) => {
       // Start loading the speech models while the person is still talking;
       // they unload again after a quiet spell. Not awaited: the turn already
       // copes with the sidecar not being ready yet.
       void import("./src/voice.ts").then(({ warmLocalSpeech }) =>
         warmLocalSpeech(config).catch(() => {}),
       );
-      orchestrator?.onWake();
+      prepareModel();
+      orchestrator?.onWake(detection);
     },
-    onUtterance: (wav, eventId) => void orchestrator?.onUtterance(wav, eventId),
-    onAudioDone: (err, requestId, detail) => orchestrator?.onAudioDone(err, requestId, detail),
-    onListenTimeout: () => orchestrator?.onListenTimeout(),
-    onSpeakText: (text, requestId) =>
-      orchestrator?.speak(text, "tool", requestId) ??
-      Promise.resolve({ delivered: false, error: "mirror orchestrator unavailable" }),
+    onUtterance: (wav, eventId, capture) => void orchestrator?.onUtterance(wav, eventId, capture),
+    onAudioDone: (err, requestId, detail, playback) =>
+      orchestrator?.onAudioDone(err, requestId, detail, playback),
+    onListenTimeout: (capture) => orchestrator?.onListenTimeout(capture),
+    onSpeakText: (text, requestId, askedAtMs) => {
+      if (orchestrator?.calledOffSince(askedAtMs)) {
+        return Promise.resolve({ delivered: false, suppressed: true });
+      }
+      return (
+        orchestrator?.speak(text, "tool", requestId) ??
+        Promise.resolve({ delivered: false, error: "mirror orchestrator unavailable" })
+      );
+    },
     onCloseConversation: (requestId) => orchestrator?.closeConversation(`model tool ${requestId}`),
+    onConnect: () => orchestrator?.onConnect(),
+    onMic: (present, detail) => orchestrator?.onMic(present, detail),
     onScreenStatus: (connected) => {
       orchestrator?.onScreenStatus(connected);
+      if (connected) prepareModel();
       log.info("mirror", `screen ${connected ? "connected" : "disconnected"}`);
     },
   });
@@ -92,21 +111,55 @@ export async function startMirrorRuntime(
     bridge,
     store,
     interruptModel: (reason: string) => ctx.channel!.interruptTurn(sessionKey, reason),
+    addToTurn: (words: string) =>
+      ctx.channel!.addToTurn?.(sessionKey, words) ?? Promise.resolve(false),
   });
+  orchestrator.prepare();
+
+  const quick = mirrorConfig(config).quick_model
+    ? await startQuick(config, store, orchestrator, ctx.channel.pipeline as never, () =>
+        bridge.flush(),
+      )
+    : null;
 
   // Live projection of the authoritative model/turn lifecycle onto the glass.
-  ctx.channel.setLifecycle({
-    onStarted: (turnId: string) => orchestrator!.onTurnStarted(turnId),
-    onActivity: (turnId: string, phase: string, detail?: string) =>
-      orchestrator!.onModelPhase(turnId, phase as never, detail),
-    onTextDelta: (turnId: string, text: string) => orchestrator!.onModelTextDelta(turnId, text),
-    onSettled: (turnId: string, outcome: string) =>
-      orchestrator!.onTurnSettled(turnId, outcome as never),
-  });
+  // With the quick voice on, the full session works behind it: its turns are
+  // not the conversation, only their results are.
+  ctx.channel.setLifecycle(
+    quick
+      ? {
+          onStarted: (turnId: string, guids: string[] = []) =>
+            quick.started(
+              turnId,
+              guids.filter((g) => g.startsWith(HANDOVER)).map((g) => g.slice(HANDOVER.length)),
+            ),
+          onActivity: () => {},
+          onTextDelta: () => {},
+          onSettled: (turnId: string, outcome: string) => quick.settled(turnId, outcome),
+        }
+      : {
+          onStarted: (turnId: string) => orchestrator!.onTurnStarted(turnId),
+          onActivity: (turnId: string, phase: string, detail?: string) =>
+            orchestrator!.onModelPhase(turnId, phase as never, detail),
+          onTextDelta: (turnId: string, text: string) =>
+            orchestrator!.onModelTextDelta(turnId, text),
+          onSettled: (turnId: string, outcome: string) =>
+            orchestrator!.onTurnSettled(turnId, outcome as never),
+        },
+  );
 
   // The mirror is a delivery medium like iMessage: voice turns, cron briefs,
   // and recovery fires addressed to a mirror:* chat id are all spoken.
-  ctx.channel.setDeliverer((text, turnId) => orchestrator!.deliver(text, turnId));
+  ctx.channel.setDeliverer(async (text, turnId) => {
+    // A handed-over answer, or what a helper of the full session came back with.
+    if (quick && turnId) {
+      if (!text.trim() || text.trim() === "[SILENT]") return { delivered: false, suppressed: true };
+      if (quick.result(text, turnId)) return { delivered: true };
+      // Nobody asked: it goes on the glass as any passive message does.
+      return orchestrator!.deliver(text);
+    }
+    return orchestrator!.deliver(text, turnId);
+  });
 
   // Sub-agents are spawned inside an MCP subprocess, so the daemon only ever
   // learns about them from the agents table. Without this the dock folds the
@@ -118,16 +171,100 @@ export async function startMirrorRuntime(
   });
   backgroundWatch.start();
   bridge.start();
+  const { startReadyScreens } = await import("./src/ready.ts");
+  const ready = startReadyScreens(config, { flush: () => bridge.flush() });
+  const { startAhead } = await import("./src/ahead.ts");
+  const ahead = startAhead(config, { store, flush: () => bridge.flush() });
+  const { startResting } = await import("./src/resting.ts");
+  const resting = startResting(config, { store, flush: () => bridge.flush() });
   log.info("mirror", "bridge starting", {
     endpoint: `ws://${mirrorConfig(config).host}:${mirrorConfig(config).port}`,
   });
 
   return {
     stop: async () => {
+      ready.stop();
+      ahead.stop();
+      resting.stop();
       bridge.stop();
+      quick?.close();
       store.close();
       const { stopLocalTts } = await import("./src/voice.ts");
       stopLocalTts();
     },
   };
+}
+
+/** How a handed task's message is known again when its turn starts. */
+const HANDOVER = "mirror-handover-";
+
+/** The quick voice in front of the full session (src/quick.ts). */
+async function startQuick(
+  config: Parameters<typeof mirrorConfig>[0],
+  store: import("./src/store.ts").MirrorStore,
+  orchestrator: import("./src/orchestrator.ts").MirrorOrchestrator,
+  pipeline: import("../../src/channels/pipeline.ts").SessionPipeline,
+  flush: () => void,
+) {
+  const { QuickLayer } = await import("./src/quick.ts");
+  const { quickInstructions, mirrorHandover } = await import("./src/quick-brief.ts");
+  const { ClaudeQuickModel } = await import("./src/quick-model.ts");
+  const { quickModel, quickMemory } = await import("./src/quick-setup.ts");
+  const sessionKey = mirrorConfig(config).session_key as SessionKey;
+  // The ready screens, when that part is installed.
+  const path = "./src/ready.ts";
+  const ready = await import(path).catch(() => null);
+  const { serveQuickTools } = await import("./src/quick-tools.ts");
+  // The server needs the layer's handlers, and the layer the model that calls it.
+  let quick: InstanceType<typeof QuickLayer> | null = null;
+  const tools = serveQuickTools({
+    show_screen: (input) => quick!.tools().show_screen(input),
+    take_down: (input) => quick!.tools().take_down(input),
+    timer: (input) => quick!.tools().timer(input),
+    look_up: (input) => quick!.tools().look_up(input),
+    hand_to_edmund: (input) => quick!.tools().hand_to_edmund(input),
+  });
+  const prompt = quickInstructions(config);
+  quick = new QuickLayer({
+    config,
+    store,
+    flush,
+    host: orchestrator,
+    model: quickModel(
+      config,
+      prompt,
+      tools,
+      new ClaudeQuickModel(mirrorConfig(config).quick_model, prompt, tools),
+    ),
+    memory: quickMemory(config),
+    screens: ready
+      ? {
+          list: () =>
+            (ready.readyScreens(config) as Array<string | { name: string }>).map((s) =>
+              typeof s === "string" ? s : s.name,
+            ),
+          show: (name) => ready.showReadyScreen({ store, config }, name),
+        }
+      : null,
+    handOver: (task, jobId) => {
+      const now = Date.now();
+      pipeline.enqueue(sessionKey, {
+        rowId: now * 1_000,
+        msgGuid: `${HANDOVER}${jobId}`,
+        chatIdentifier: sessionKey,
+        chatGuid: sessionKey,
+        isGroup: false,
+        ...mirrorHandover(task),
+        fromMe: false,
+        timestampMs: now,
+        attachments: [],
+        attachmentTranscripts: {},
+        service: "mirror",
+        replyToGuid: null,
+        endpointed: true,
+      });
+    },
+  });
+  orchestrator.useBrain(quick);
+  return quick;
 }

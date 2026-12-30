@@ -1,24 +1,85 @@
 import type { SessionPipeline } from "../../../src/channels/pipeline.ts";
 import type { Config } from "../../../src/config/config.ts";
+import { sanitizeInbound } from "../../../src/imessage/sanitize.ts";
 import type { InboundMessage } from "../../../src/imessage/types.ts";
+import { pipeline as watchPipeline } from "../../../src/security/watch/bus.ts";
 import type { SessionKey } from "../../../src/sessions/key.ts";
 import { genId } from "../../../src/util/ids.ts";
 import { mirrorConfig } from "../config.ts";
+import { Acknowledgements, slowTool } from "./acknowledge.ts";
+import { Attempt, recordingShape } from "./attempt-log.ts";
 import type { MirrorBackgroundJob } from "./background-watch.ts";
-import type { MirrorBridge, MirrorDelivery } from "./bridge.ts";
+import type { MirrorBridge, MirrorCapture, MirrorDelivery } from "./bridge.ts";
+import { DeadAir } from "./dead-air.ts";
+import { followupVerdict, isClosing } from "./followup.ts";
 import type { MirrorConversationMessage } from "./protocol.ts";
+import { RecordingQueue } from "./recording-queue.ts";
+import { spokenForm } from "./reply-stream.ts";
+import { askedThings, settle } from "./settle.ts";
+import type { SendGate } from "./speech-queue.ts";
+import { clearsTheGlass, spokenMirrorCommand } from "./states.ts";
 import type { MirrorStore } from "./store.ts";
+import { type ReplyChunk, StreamedReply } from "./streamed-reply.ts";
 import {
+  WAKE_NAMES,
+  type WakeVerdict,
   addressesEdmund,
+  callsItOff,
+  changesIt,
   conversationIntent,
   echoWords,
+  isPromise,
+  matchesPlayback,
   mentionsInvocation,
+  opensWithName,
+  saysName,
+  saysWait,
   stripInvocation,
+  wakeVerdict,
 } from "./utterance.ts";
-import { speakable, speechChunks, synthesizeSpeech, transcribeUtterance } from "./voice.ts";
+import { householdWords } from "./vocabulary.ts";
+import {
+  mirrorVoiceKey,
+  speakable,
+  synthesizeSpeech,
+  transcribeLocally,
+  transcribeUtterance,
+} from "./voice.ts";
 
 type ModelPhase = "thinking" | "working" | "responding";
 type TurnOutcome = "tool-only" | "silent" | "error" | "interrupted" | "delivered";
+/** A wake not yet resolved. The score is the Pi's detector's, when it has one. */
+type Wake = { score: number | undefined; at: number; overSpeech: boolean; playing?: string };
+
+/**
+ * "Edwin, stop": the name as it is often misheard, in front of something the
+ * mirror does by itself. The name comes off; anything else is left as heard.
+ */
+function commandAfterName(transcript: string): string {
+  const match = /^[^a-z0-9]*(?:(?:hey|hay|hi|ok|okay)[\s,]+)?([a-z]+)[.,!?\s]+(.+)$/i.exec(
+    transcript,
+  );
+  if (!match || !WAKE_NAMES.has(match[1]!.toLowerCase())) return transcript;
+  const rest = match[2]!.trim();
+  const local =
+    spokenMirrorCommand(rest) !== null || conversationIntent(rest) !== "message" || isClosing(rest);
+  return local ? rest : transcript;
+}
+
+/** How long words take to say, slowly, when the audio cannot tell. */
+function spokenMs(line: string): number {
+  return line.length * 100;
+}
+
+/** How long a piece of audio plays: from a WAV's own header, else from the words. */
+export function playsForMs(base64: string, line: string): number {
+  const head = Buffer.from(base64.slice(0, 64), "base64");
+  if (head.length >= 44 && head.toString("latin1", 0, 4) === "RIFF") {
+    const bytesPerSecond = head.readUInt32LE(28);
+    if (bytesPerSecond > 0) return (((base64.length * 3) / 4 - 44) / bytesPerSecond) * 1000;
+  }
+  return spokenMs(line);
+}
 
 /**
  * Adapts wake/voice and screen delivery to Edmund's shared session pipeline.
@@ -32,7 +93,39 @@ export class MirrorOrchestrator {
   private readonly store: MirrorStore;
   private readonly sessionKey: SessionKey;
   private readonly interruptModel: (reason: string) => boolean;
+  private readonly holdFirstChars: number | undefined;
   private syntheticSequence = 0;
+  /** Requests queued for a turn that has not started. */
+  private owed = 0;
+  /** Words offered to the running turn and not yet known to have reached it. */
+  private joining = 0;
+  /** Bumped by a stop: nothing offered before it is queued after it. */
+  private stops = 0;
+  /** The model asked to close while something was unfinished or unsaid. */
+  private closeAsked = false;
+  /** The last thing said was that the answer was coming. */
+  private promised = false;
+  /** Who is waiting to hear that a line played. */
+  private readonly playWaits = new Map<string, (heard: boolean) => void>();
+  private left = false;
+  /** The newest answer or line on its way to the speaker. */
+  private answering = "";
+  /** When the last "stop" landed: speech asked for before it is stale. */
+  private stoppedAtMs = 0;
+  private screenUp = true;
+  /** They said the name and have asked for nothing yet. */
+  private calledUnanswered = false;
+  /** Speech from a tool that arrived while a wake was being checked. */
+  private parked: Array<() => void> = [];
+  /** The request in hand: how it came, when, and whether the model used a tool for it. */
+  private inHand = { wake: false, at: 0, tools: false };
+  private readonly addToTurn: ((words: string) => Promise<boolean>) | undefined;
+  /** The quick voice, when it is the one that answers (quick.ts). */
+  private brain: {
+    ask(words: string, eventId: string): void;
+    stop(): void;
+    leave?(): void;
+  } | null = null;
   private conversationUntil = 0;
   private messages: MirrorConversationMessage[] = [];
   private activeTurnId: string | null = null;
@@ -42,24 +135,62 @@ export class MirrorOrchestrator {
   private modelDetail: string | undefined;
   private ignoredTurns = new Set<string>();
   private deliveryEnabled = false;
-  private wakeInProgress = false;
-  /**
-   * Confidence reported by the Pi's wake detector, or undefined when the
-   * detector cannot produce one. Read once per wake by the gate below.
-   */
-  private wakeScore: number | undefined;
-  /**
-   * Above this, the detector's own confidence settles it and the transcript
-   * is not re-read. openWakeWord's scores are calibrated, so this is a real
-   * probability rather than an arbitrary cut — tune it against a
-   * false-accepts/hour target with deploy/wake-bench.py, not by feel.
-   */
-  private static readonly TRUSTED_WAKE_SCORE = 0.5;
+  /** The wake whose recording has not arrived: the screen is listening for it. */
+  private openWake: Wake | null = null;
+  /** Every wake not yet released. While there is one, nothing is said. */
+  private readonly wakes = new Set<Wake>();
+  private readonly recordings: RecordingQueue;
+  /** Counts what calls off something still being done: a close, a lost screen. */
+  private calledOff = 0;
+  /** When the screen last said that a clip ended. */
+  private quietedAt = Number.NEGATIVE_INFINITY;
+  /** When a scored wake was last turned away for its words. */
+  private wakeDroppedAt = Number.NEGATIVE_INFINITY;
+  /** Count answers, not wakes or audio chunks. Two in succession require the name. */
+  private overlapAnswers = 0;
+  private overlapAttempt: Attempt | null = null;
+  private get nameOnly(): boolean {
+    return this.overlapAnswers >= 2;
+  }
+  /** A request heard whose answer has not reached the speaker: one waiting look. */
+  private unspoken = false;
+  private asked = { words: "", until: 0 };
+  /** The running turn has been heard from, so it never looks like waiting again. */
+  private speechStarted = false;
   private currentPhase: ModelPhase = "thinking";
   private speechGeneration = 0;
+  /** Audio on its way to the screen, not yet known to be playing. */
+  private readonly sending = new Set<string>();
   /** speak() calls past their gates but not yet owned by pendingAudio. */
   private speechInFlight = 0;
-  private pendingAudio = new Map<string, { messageId: string; text: string; generation: number }>();
+  private pendingAudio = new Map<
+    string,
+    {
+      messageId: string;
+      text: string;
+      /** For streams, text is the cumulative caption. Only this chunk is audible. */
+      line?: string;
+      generation: number;
+      /** A sentence of a streaming reply, or the "one second" line. */
+      kind?: "stream" | "aside";
+      attempt?: Attempt | null;
+    }
+  >();
+  /** The reply being said as it is written, and the one it replaced. */
+  private reply: StreamedReply | null = null;
+  private previousReply: StreamedReply | null = null;
+  private readonly acks: Acknowledgements<Awaited<ReturnType<typeof synthesizeSpeech>>>;
+  private readonly deadAir: DeadAir;
+  /** A request is in the model's hands and nothing of the answer is out yet. */
+  private awaitingReply = false;
+  private showingWait = false;
+  /** The request being answered now, for its one log line. */
+  private attempt: Attempt | null = null;
+  private unsureScore: number | undefined;
+  private unsureDropped = 0;
+  private followupRetried = false;
+  private askedQuestion = false;
+  private noticeTimer: ReturnType<typeof setTimeout> | null = null;
   private projectionPhase: "idle" | "listening" | "thinking" | "working" | "responding" = "idle";
   private projectionDirty = false;
   private projectionInFlight = false;
@@ -85,8 +216,17 @@ export class MirrorOrchestrator {
   private readonly voice: {
     transcribe: typeof transcribeUtterance;
     synthesize: typeof synthesizeSpeech;
+    transcribeLocal: typeof transcribeLocally;
   };
 
+  private static readonly NOTICE_MS = 4_500;
+  /** How long a recording has to be transcribed, from when it arrives. */
+  private static readonly HEAR_DEADLINE_MS = 15_000;
+  private static readonly WAKE_REPEAT_MS = 10_000;
+  /** The room still holds the mirror's voice this long after a clip ends. */
+  private static readonly OWN_VOICE_TAIL_MS = 1_000;
+  /** Utterances handed to the screen at once; its queue holds only eight. */
+  private static readonly MAX_PLAYING = 3;
   private static readonly CONVERSATION_WINDOW_MS = 10 * 60_000;
   private static readonly SPEECH_EXTEND_MS = 5 * 60_000;
   /**
@@ -112,9 +252,20 @@ export class MirrorOrchestrator {
   private static readonly ECHO_MEMORY_MS = 20_000;
   /** Fraction of an utterance's words that must be ours before we call it echo. */
   private static readonly ECHO_OVERLAP = 0.6;
-  /** Below this many words, overlap is meaningless — "yes" is not an echo. */
+  /** Allow for the last sound on its way back to the mic. */
+  private static readonly ECHO_TAIL_MS = 300;
+  private static readonly REPORT_GRACE_MS = 5_000;
+  /** How long after a line a recording of it can still be arriving. */
+  private static readonly RUN_REACH_MS = 5_000;
   private static readonly ECHO_MIN_WORDS = 4;
   private recentSpeech: Array<{ words: Set<string>; at: number }> = [];
+  private lastSaid = { text: "", at: 0 };
+  private playedBy = 0;
+
+  private playingLine(): string | undefined {
+    const first = this.pendingAudio.values().next().value;
+    return first?.line ?? first?.text;
+  }
 
   constructor(opts: {
     config: Config;
@@ -122,29 +273,144 @@ export class MirrorOrchestrator {
     bridge: MirrorBridge;
     store: MirrorStore;
     interruptModel?: (reason: string) => boolean;
+    /** Show more of what they said to the turn that is running; true once it has it. */
+    addToTurn?: (words: string) => Promise<boolean>;
     voice?: {
       transcribe?: typeof transcribeUtterance;
       synthesize?: typeof synthesizeSpeech;
+      transcribeLocal?: typeof transcribeLocally;
     };
+    /** How long silence is left before the "one second" line. */
+    ackAfterMs?: number;
+    /** Text after the first sentence before it is said early. */
+    holdFirstChars?: number;
+    hearDeadlineMs?: number;
   }) {
+    this.holdFirstChars = opts.holdFirstChars;
+    this.recordings = new RecordingQueue(
+      opts.hearDeadlineMs ?? MirrorOrchestrator.HEAR_DEADLINE_MS,
+    );
     this.config = opts.config;
     this.pipeline = opts.pipeline;
     this.bridge = opts.bridge;
     this.store = opts.store;
     this.sessionKey = mirrorConfig(opts.config).session_key as SessionKey;
     this.interruptModel = opts.interruptModel ?? (() => false);
+    this.addToTurn = opts.addToTurn;
     this.voice = {
       transcribe: opts.voice?.transcribe ?? transcribeUtterance,
       synthesize: opts.voice?.synthesize ?? synthesizeSpeech,
+      transcribeLocal: opts.voice?.transcribeLocal ?? transcribeLocally,
     };
+    this.acks = new Acknowledgements(
+      (text) => this.voice.synthesize(text, this.config),
+      () => mirrorVoiceKey(this.config),
+    );
+    this.deadAir = new DeadAir(
+      {
+        busy: () =>
+          !this.awaitingReply ||
+          this.held ||
+          !this.deliveryEnabled ||
+          this.speechInFlight > 0 ||
+          this.replyInFlight(),
+        writing: () => this.reply?.writing ?? false,
+        fill: () => void this.fillDeadAir(),
+      },
+      opts.ackAfterMs,
+    );
   }
 
-  onWake(detection?: { score?: number; label?: string }): void {
+  /** Answer with the quick voice instead of the full session. */
+  useBrain(brain: {
+    ask(words: string, eventId: string): void;
+    stop(): void;
+    leave?(): void;
+  }): void {
+    this.brain = brain;
+  }
+
+  /** Nothing is being asked, answered or said. */
+  idle(): boolean {
+    return !this.held && !this.awaitingReply && this.activeTurnId === null && this.speechSettled();
+  }
+
+  /** Asked for before a stop, and only now getting here. */
+  calledOffSince(askedAtMs: number): boolean {
+    return askedAtMs <= this.stoppedAtMs;
+  }
+
+  /** What was last said was that an answer is coming, and someone is on it. */
+  promiseKept(): void {
+    this.promised = false;
+  }
+
+  /**
+   * Say something nobody just asked for: a timer, a handed-over result. True
+   * once the screen says it played; anything that cut it off makes it false.
+   */
+  async announce(line: string): Promise<boolean> {
+    this.clearNotice();
+    this.deliveryEnabled = true;
+    this.conversationUntil = Date.now() + MirrorOrchestrator.CONVERSATION_WINDOW_MS;
+    const requestId = genId("mirror_audio");
+    const played = new Promise<boolean>((resolve) => {
+      let patience: ReturnType<typeof setTimeout>;
+      const done = (heard: boolean) => {
+        clearTimeout(patience);
+        this.playWaits.delete(requestId);
+        resolve(heard);
+      };
+      const waitFor = (ms: number) => {
+        patience = setTimeout(() => {
+          // Once it is with the screen, expectReport times it by its audio.
+          if (this.pendingAudio.has(requestId)) waitFor(MirrorOrchestrator.REPORT_GRACE_MS);
+          else done(false);
+        }, ms);
+        patience.unref?.();
+      };
+      waitFor(spokenMs(line) + MirrorOrchestrator.REPORT_GRACE_MS);
+      this.playWaits.set(requestId, done);
+    });
+    const sent = await this.speak(line, "reply", requestId, genId("assistant"));
+    if (!sent.delivered || sent.error) this.playWaits.get(requestId)?.(false);
+    return played;
+  }
+
+  /** They ended the conversation themselves: what arrives now stays silent. */
+  sentAway(): boolean {
+    return this.left;
+  }
+
+  /** Get the waiting lines ready, at start and again after a reply. */
+  prepare(): void {
+    void this.acks.prepare(() => !this.held && !this.awaitingReply && this.activeTurnId === null);
+  }
+
+  onWake(detection?: { score?: number; label?: string; unsure?: boolean }): void {
+    // An unsure wake changes nothing until its recording proves itself.
+    if (detection?.unsure) {
+      this.unsureScore = detection.score;
+      return;
+    }
+    this.clearNotice();
     // A score means a real wake model decided this, and how sure it was. Its
     // absence means the Vosk grammar fallback fired, which cannot produce one
     // — so that is the case, and the only case, that still needs the
     // transcript re-read downstream.
-    this.wakeScore = detection?.score;
+    const at = Date.now();
+    const wake = {
+      score: detection?.score,
+      at,
+      playing: this.playingLine(),
+      overSpeech:
+        this.pendingAudio.size > 0 || at - this.quietedAt <= MirrorOrchestrator.OWN_VOICE_TAIL_MS,
+    };
+    // Woken again before anything was uploaded: it is one recording. The new
+    // one holds first, so letting the old one go resumes nothing.
+    this.wakes.add(wake);
+    if (this.openWake) this.release(this.openWake, "go_on");
+    this.openWake = wake;
     console.log(
       `[mirror] wake${
         detection?.score === undefined
@@ -154,16 +420,41 @@ export class MirrorOrchestrator {
     );
     const continuing = this.conversationOpen() || this.activeTurnId !== null;
     if (!continuing) this.messages = [];
-    this.wakeInProgress = true;
-    this.deliveryEnabled = false;
-    this.speechGeneration += 1;
+    // Speech is held rather than thrown away: most wakes raised mid-reply are
+    // false, and a real request cancels it when it arrives.
     // The Pi has already projected listening and the browser has stopped
     // active audio. Intent is not known until authoritative STT completes.
   }
 
-  onListenTimeout(): void {
-    this.wakeInProgress = false;
-    if (this.activeTurnId && this.conversationOpen() && !this.isIgnored(this.activeTurnId)) {
+  onListenTimeout(capture?: { unsure?: boolean; followup?: boolean }): void {
+    if (capture?.unsure) {
+      this.dropUnsure("no_speech", this.newAttempt("unsure", this.unsureScore));
+      return;
+    }
+    // A follow-up window running out says nothing about a newer wake.
+    if (capture?.followup && this.openWake) return;
+    const wake = this.openWake;
+    if (wake) {
+      this.newAttempt("wake", wake.score).end("not_caught", "no_speech");
+    }
+    this.release(wake, "go_on");
+    this.carryOn();
+    // Woken and nothing said: the glass says so instead of just going back.
+    const unanswered = wake !== null ? !capture?.followup : this.calledUnanswered;
+    this.calledUnanswered = false;
+    if (unanswered && !this.held && !this.unfinished()) this.showNotice("Didn't catch that.");
+  }
+
+  /** Nothing new was asked: back to whatever was going on. */
+  private carryOn(): void {
+    if (this.held) return;
+    if (this.replyInFlight() || this.speechInFlight > 0) {
+      this.deliveryEnabled = true;
+      this.queueProjection("responding");
+      return;
+    }
+    const running = this.activeTurnId !== null && !this.isIgnored(this.activeTurnId);
+    if ((running || this.awaitingReply) && this.conversationOpen()) {
       this.deliveryEnabled = true;
       this.queueProjection(this.currentPhase);
       return;
@@ -201,7 +492,7 @@ export class MirrorOrchestrator {
 
     // Anything with a real claim on the dock takes precedence: a live turn is
     // already projecting its own phase, and speech in flight owns the floor.
-    const free = this.activeTurnId === null && this.speechSettled() && !this.wakeInProgress;
+    const free = this.activeTurnId === null && this.speechSettled() && !this.held;
     if (this.backgroundActive()) {
       if (free) this.holdForBackground();
       return;
@@ -210,24 +501,64 @@ export class MirrorOrchestrator {
     // No work, nothing talking, and the volley has lapsed — fold. Checked on
     // every tick because the hold has no other timer behind it: without this
     // the dock would sit open forever after a job that produced no wake-up.
-    if (free && this.projectionPhase !== "idle" && Date.now() >= this.conversationUntil) {
+    // A one-line notice has its own timer; this tick must not cut it short.
+    const lapsed = Date.now() >= this.conversationUntil && this.noticeTimer === null;
+    if (free && this.projectionPhase !== "idle" && lapsed) {
       this.endConversation();
       this.queueProjection("idle");
     }
   }
 
-  onAudioDone(error: boolean, requestId: string, detail?: string): void {
+  onAudioDone(
+    error: boolean,
+    requestId: string,
+    detail?: string,
+    playback?: { queuedMs?: number; playedMs?: number },
+  ): void {
+    this.quietedAt = Date.now();
     const pending = this.pendingAudio.get(requestId);
+    // One cut off is no longer pending, or belongs to an older generation.
+    this.playWaits.get(requestId)?.(!error && pending?.generation === this.speechGeneration);
     if (!pending) return;
     this.pendingAudio.delete(requestId);
-    if (pending.generation !== this.speechGeneration || this.wakeInProgress) return;
+    this.lastSaid = { text: pending.line ?? pending.text, at: Date.now() };
+    if (playback?.playedMs !== undefined && pending.kind !== "aside") {
+      pending.attempt?.mark("play_start", Date.now() - playback.playedMs);
+      pending.attempt?.latest("play_end");
+    }
+    if (pending.generation !== this.speechGeneration || this.held) return;
 
-    this.finishAssistantMessage(pending.messageId, pending.text);
     if (error) {
       console.warn(
         `[mirror] audio ended with error: ${(detail ?? "playback error").slice(0, 120)}`,
       );
     }
+    this.pokeReplies();
+    if (pending.kind === "aside") {
+      if (this.replyInFlight() || this.speechInFlight > 0) return;
+      if (this.activeTurnId !== null || this.awaitingReply) {
+        this.currentPhase = this.modelPhase ?? "thinking";
+        this.queueProjection(this.currentPhase);
+      } else void this.settleAfterResponse();
+      return;
+    }
+    if (pending.kind === "stream") {
+      this.setAssistantText(pending.messageId, pending.text, false);
+      // Between sentences the glass stays as it is.
+      if (this.replyInFlight()) return;
+      if (this.activeTurnId !== null) {
+        if (this.modelPhase === "working") {
+          this.currentPhase = "working";
+          this.queueProjection("working");
+        }
+        return;
+      }
+      this.finalizeReply();
+      this.queueProjection("responding");
+      if (this.speechSettled()) void this.settleAfterResponse();
+      return;
+    }
+    this.finishAssistantMessage(pending.messageId, pending.text);
     // A turn still in flight means this was INTERIM speech — the model said
     // something like "give me a second" through speak_on_mirror and is still
     // working. Settling here would hand the floor back and show "Listening"
@@ -244,24 +575,65 @@ export class MirrorOrchestrator {
     if (this.speechSettled()) void this.settleAfterResponse();
   }
 
+  /** A new connection to the Pi: nothing from before it is still wanted. */
+  onConnect(): void {
+    this.startOver();
+  }
+
+  private startOver(): void {
+    this.calledOff += 1;
+    this.recordings.clear();
+    for (const wake of [...this.wakes]) this.release(wake, "cancel");
+  }
+
+  /** A wake the mirror cannot follow up is worse than none: say so on the glass. */
+  onMic(present: boolean, detail = ""): void {
+    console.warn(`[mirror] microphone ${present ? "back" : `missing ${detail}`.trim()}`);
+    if (!present) {
+      this.showNotice("Can't hear. Check the mic.", 10 * 60_000);
+      return;
+    }
+    if (!this.noticeTimer) return;
+    this.clearNotice();
+    this.messages = [];
+    this.queueProjection("idle");
+  }
+
   onScreenStatus(connected: boolean): void {
+    this.screenUp = connected;
     if (connected) return;
+    // An answer half made would be lost: it waits on the glass for the screen.
+    const lost = this.speechInFlight > 0 || this.replyInFlight();
+    if (lost && this.answering) void this.renderPassiveReply(this.answering, 180);
+    this.startOver();
+    this.attempt?.end("failed", "screen_offline");
     this.pendingAudio.clear();
     this.endConversation();
     this.queueProjection("idle");
   }
 
   onTurnStarted(turnId: string): void {
+    // The same turn run again with more to answer: what it wrote is replaced.
+    if (this.reply?.turnId === turnId) this.reply.toolStarted();
+    this.attempt?.mark("model_start");
+    // A turn takes everything queued for it.
+    this.owed = 0;
+    if (this.activeTurnId !== turnId) this.speechStarted = false;
     this.activeTurnId = turnId;
     this.currentPhase = "thinking";
     this.modelPhase = "thinking";
     this.modelDetail = undefined;
-    if (this.conversationOpen() && !this.wakeInProgress) {
+    if (this.conversationOpen() && !this.held) {
       this.deliveryEnabled = true;
     }
   }
 
   onModelPhase(turnId: string, phase: ModelPhase, detail?: string): void {
+    if (phase === "working" && this.reply?.turnId === turnId) {
+      if (detail === "closing") this.reply.keep();
+      else this.reply.toolStarted();
+    }
+    if (phase === "working" && turnId === this.activeTurnId) this.inHand.tools = true;
     if (!this.acceptsTurn(turnId)) return;
     this.currentPhase = phase;
     // Remembered separately from currentPhase, which speaking overwrites with
@@ -273,23 +645,55 @@ export class MirrorOrchestrator {
     // describe something the model has already moved on from.
     this.modelDetail = phase === "working" ? detail : undefined;
     this.queueProjection(phase);
+    if (phase === "working") this.deadAir.tool(slowTool(detail));
   }
 
   onModelTextDelta(turnId: string, delta: string): void {
-    if (!delta || !this.acceptsTurn(turnId)) return;
-    // The browser reveals the final response from actual audio.currentTime.
-    // Model deltas still authoritatively mark the phase, but projecting their
-    // text here would put captions ahead of Edmund's voice.
+    if (!delta || turnId !== this.activeTurnId || this.isIgnored(turnId)) return;
+    if (!this.conversationOpen() || !(this.deliveryEnabled || this.held)) return;
+    this.replyFor(turnId).push(delta);
+    // The text reaches the glass with its audio, never ahead of the voice; the
+    // delta only says which phase this is.
+    if (this.held || this.currentPhase === "responding") return;
     this.currentPhase = "responding";
     this.queueProjection("responding");
   }
 
+  /**
+   * The model's Close(). It folds the screen, and never takes anything with it:
+   * while something asked for is unfinished or unsaid, it waits until that is
+   * out (see settleAfterResponse).
+   */
   closeConversation(reason = "model requested Close()"): void {
+    // A long job does not hold the glass open: its result still arrives.
+    if (this.unfinished({ jobs: false })) {
+      console.log(`[mirror] close waits for what is unfinished (${reason.slice(0, 120)})`);
+      this.closeAsked = true;
+      return;
+    }
     console.log(`[mirror] conversation closed (${reason.slice(0, 120)})`);
-    this.ignoreActiveTurn();
+    this.fold();
+  }
+
+  private fold(): void {
+    this.left = true;
+    this.calledOff += 1;
+    this.attempt?.end(this.attempt.has("first_sound") ? "answered" : "cancelled", "closed");
     this.dismissBackgroundWork();
     this.endConversation();
     this.queueProjection("idle");
+  }
+
+  /** Something asked for is still being worked on, or not yet said. */
+  private unfinished({ jobs = true } = {}): boolean {
+    return (
+      (this.activeTurnId !== null && !this.isIgnored(this.activeTurnId)) ||
+      this.awaitingReply ||
+      this.owed + this.joining > 0 ||
+      !this.speechSettled() ||
+      this.parked.length > 0 ||
+      (jobs && this.backgroundActive())
+    );
   }
 
   async onTurnSettled(turnId: string, outcome: TurnOutcome): Promise<void> {
@@ -299,119 +703,465 @@ export class MirrorOrchestrator {
       this.modelDetail = undefined;
     }
     const ignored = this.ignoredTurns.delete(turnId);
-    if (ignored || !this.deliveryEnabled || !this.conversationOpen()) return;
-    if (outcome === "interrupted") return;
-    if (outcome === "error") {
-      this.endConversation();
-      this.queueProjection("idle");
-      return;
+    if (ignored) return;
+    this.deadAir.cancel();
+    // More of the request is still on its way to a turn.
+    const more = this.owed + this.joining > 0;
+    this.awaitingReply = more;
+    this.showingWait = false;
+    const unheard = this.unspoken && !more;
+    if (outcome !== "delivered" && !more) this.unspoken = false;
+    // A reply that was never delivered has nothing more to say.
+    if (outcome !== "delivered" && this.reply?.turnId === turnId) {
+      this.reply.cancel();
+      this.reply = null;
     }
+    // Half an answer from a turn that broke is not finished by saying more of it.
+    if (outcome === "error" || outcome === "interrupted") {
+      if (this.speechInFlight + this.pendingAudio.size > 0) this.dropped(`turn ${outcome}`);
+      this.speechGeneration += 1;
+      this.pendingAudio.clear();
+    }
+    if (outcome === "error") this.attempt?.end("failed", "model");
+    if (outcome === "interrupted") this.attempt?.end("cancelled", "interrupted");
+    if (more) return;
+    const nothingSaid = outcome !== "delivered" && unheard && this.speechSettled();
+    // Words alone never make one: work has to have been under way as well.
+    const broken =
+      this.promised && this.inHand.tools && !this.backgroundActive() && !this.answerOnGlass();
+    this.promised = false;
+    // A stop is never one of these: that turn is ignored above.
+    if (outcome === "error" || outcome === "interrupted") {
+      if (!unheard && !(this.deliveryEnabled && this.conversationOpen())) return;
+      return this.giveUp(
+        outcome === "error"
+          ? "Sorry, that didn't work."
+          : "Sorry, I got cut off before I finished that.",
+      );
+    }
+    if (broken) {
+      return this.giveUp("Sorry, I didn't get that finished. Ask me again if you need it.");
+    }
+    if (nothingSaid) {
+      if (this.answerOnGlass()) return this.giveUp("It's on the screen.");
+      if (this.backgroundActive()) {
+        return this.giveUp("I'm still working on that. I'll tell you when it's done.");
+      }
+      if (this.inHand.tools) {
+        return this.giveUp("I'm not sure that got done. Ask me again if you need it.");
+      }
+      // A follow-up the model left alone was probably not for it.
+      if (this.inHand.wake) return this.giveUp("Sorry, I didn't get an answer for that.");
+    }
+    if (this.held || !this.deliveryEnabled || !this.conversationOpen()) return;
+    if (outcome !== "delivered") this.attempt?.set("reply", outcome);
     if (this.speechSettled()) await this.settleAfterResponse();
   }
 
-  async onUtterance(wavBase64: string, eventId: string): Promise<void> {
+  /** How much longer what is on the screen's speaker has to play. */
+  playingMs(): number {
+    return this.pendingAudio.size ? Math.max(0, this.playedBy - Date.now()) : 0;
+  }
+
+  /**
+   * A report that never comes must not leave the mirror thinking it still
+   * talks, or hold a ring back: it gets the line's length and a little over.
+   */
+  private expectReport(requestId: string, ms: number): void {
+    const now = Date.now();
+    // Lines queue behind one another on the screen.
+    this.playedBy = (this.pendingAudio.size ? Math.max(this.playedBy, now) : now) + ms;
+    const check = (wait: number) => {
+      setTimeout(() => {
+        if (!this.pendingAudio.has(requestId)) return;
+        // Paused under a wake, it has not had its time.
+        if (this.held) check(MirrorOrchestrator.REPORT_GRACE_MS);
+        else this.onAudioDone(true, requestId, "no playback report");
+      }, wait).unref?.();
+    };
+    check(this.playedBy - now + MirrorOrchestrator.REPORT_GRACE_MS);
+  }
+
+  /** Whether this request put something on the glass. */
+  private answerOnGlass(): boolean {
+    try {
+      return askedThings(this.store).some((c) => c.updatedAtMs >= this.inHand.at);
+    } catch {
+      return false;
+    }
+  }
+
+  /** Never end a request in silence: say it, and show it. */
+  private async giveUp(line: string): Promise<void> {
+    this.inHand = { wake: false, at: 0, tools: false };
+    // They have left the conversation: the glass is the only place left.
+    if (!this.deliveryEnabled || !this.conversationOpen()) {
+      if (this.screenUp) this.showNotice(line);
+      return;
+    }
+    await this.speak(line, "reply", genId("mirror_audio"), genId("assistant"));
+  }
+
+  async onUtterance(
+    wavBase64: string,
+    eventId: string,
+    capture: MirrorCapture = {},
+  ): Promise<void> {
+    if (!this.recordings.admit(eventId)) return;
+    if (capture.unsure) return this.onUnsure(wavBase64, eventId, capture);
+    // The wake is this recording's now; it holds speech until it is released.
+    const wake = this.openWake;
+    this.openWake = null;
+    const attempt = this.newAttempt(wake ? "wake" : "followup", wake?.score, wavBase64, capture);
+    this.clearNotice();
     // Whether Edmund still had audio outstanding when this arrived decides how
     // much proof we demand that a person really spoke — see requiresInvocation
     // below. Captured before transcription, which takes long enough for the
     // reply to finish on its own.
     const heardWhileSpeaking = this.pendingAudio.size > 0;
-    let transcript: string;
-    try {
-      transcript = await this.voice.transcribe(wavBase64, this.config);
-    } catch (err) {
+    const began = Date.now();
+    // Whether they were still talking while it played, or just after.
+    const byItsVoice =
+      heardWhileSpeaking ||
+      began - (capture.quietMs ?? 0) - this.quietedAt <= MirrorOrchestrator.ECHO_TAIL_MS;
+    // Playback can finish between the wake and its upload. Never compare
+    // with queued sentences the room hasn't heard yet.
+    const beingSaid =
+      wake?.playing ??
+      this.playingLine() ??
+      (byItsVoice && began - this.lastSaid.at < MirrorOrchestrator.RUN_REACH_MS
+        ? this.lastSaid.text
+        : null);
+    const transcript = this.voice.transcribe(wavBase64, this.config).catch((err) => {
       console.error(`[mirror] transcription failed: ${safeError(err)}`);
-      this.wakeInProgress = false;
-      this.deliveryEnabled = true;
-      this.conversationUntil = Date.now() + MirrorOrchestrator.CONVERSATION_WINDOW_MS;
-      await this.speak("I couldn't transcribe that. Please try again.", "reply");
+      return null;
+    });
+    await this.recordings.add(
+      transcript,
+      async (heard) => {
+        attempt.set("stt", `${Date.now() - began}ms`);
+        try {
+          if (heard === null) this.notCaught(attempt, wake);
+          else {
+            await this.act(heard, eventId, attempt, heardWhileSpeaking, wake, beingSaid);
+          }
+        } finally {
+          // Whatever went wrong, a wake never goes on holding speech.
+          if (wake && this.wakes.has(wake)) this.release(wake, "go_on");
+        }
+      },
+      () => attempt.end("cancelled", "disconnected"),
+    );
+  }
+
+  private notCaught(attempt: Attempt, wake: Wake | null): void {
+    attempt.end("failed", "transcription");
+    this.release(wake, "go_on");
+    if (this.nameOnly) {
+      this.carryOn();
       return;
     }
-    const spoken = transcript;
+    // They are already saying it again.
+    if (this.held) return;
+    this.deliveryEnabled = true;
+    this.conversationUntil = Date.now() + MirrorOrchestrator.CONVERSATION_WINDOW_MS;
+    const noticeId = genId("assistant");
+    const notice = "I didn't catch that. Please try again.";
+    this.appendMessage({ id: noticeId, role: "assistant", text: notice, final: true });
+    this.queueProjection("responding");
+    // Not awaited: the next recording must not wait for this to be made.
+    void this.speak(notice, "reply", genId("mirror_audio"), noticeId);
+  }
 
-    // COMPENSATING CONTROL, and it now applies only to the unscored fallback.
-    //
-    // The Pi's fallback detector is a 40MB Vosk model running a grammar whose
-    // entire vocabulary is the wake words plus "[unk]", so ambient speech has
-    // almost nothing to decode onto and lands on "edmund" — kitchen
-    // conversation and the Alexa in the same room were reliably opening turns.
-    // It reports no confidence, because a constrained decoder never produces
-    // one, so the only thing left to judge is the transcript.
-    //
-    // When a trained wake model is installed the Pi sends a calibrated score
-    // instead and this branch is skipped entirely. Delete addressesEdmund and
-    // this block once the fallback is gone — the whole heuristic exists to
-    // stand in for a number that now arrives on the wire.
-    //
-    // This is the second stage of a two-stage detector: the cheap gate decides
-    // whether to LISTEN, an actual transcription model decides whether it was
-    // spoken to. The capture carries 2.5s of pre-roll (ten 250ms chunks), so
-    // the wake word is always inside the audio being judged here.
-    //
-    // Follow-up captures are not wake-path and are deliberately untouched:
-    // inside an open volley you never repeat a name.
-    // A scored detector settles this itself: it already decided, with a
-    // calibrated number, that the wake word was spoken. Re-reading the
-    // transcript on top of that would only add a second, worse opinion — the
-    // string matcher cannot tell "Edmund" from "admit" any better than the
-    // acoustic model can, and it rejects real wakes whenever Whisper spells
-    // the name a way nobody thought to list.
-    const trusted =
-      this.wakeScore !== undefined && this.wakeScore >= MirrorOrchestrator.TRUSTED_WAKE_SCORE;
-    if (this.wakeInProgress && !trusted && !addressesEdmund(spoken)) {
-      console.log(`[mirror] false wake, not addressed (${eventId}): ${spoken.slice(0, 120)}`);
+  /**
+   * The only way a wake stops holding speech, whether its recording was acted
+   * on, could not be heard, ran out of time or was thrown away. The reply it
+   * held either goes on, once no other wake holds it, or is cancelled.
+   */
+  private release(wake: Wake | null, reply: "go_on" | "cancel", why = "user interjected"): void {
+    if (wake) this.wakes.delete(wake);
+    if (this.openWake === wake) this.openWake = null;
+    if (reply === "cancel") {
+      this.cancelReplies(why);
+      // Ducked audio should go rather than come back.
+      if (this.pendingAudio.size + this.sending.size > 0) {
+        this.dropped(`${why}, audio stopped`);
+        this.pendingAudio.clear();
+        this.sending.clear();
+        void this.bridge.stopAudio(why);
+      }
+      this.speechGeneration += 1;
+    } else if (!this.held) {
+      // This also closes the screen's capture, so never under a newer wake.
       void this.bridge.resumeAudio();
+      this.pokeReplies();
+      for (const say of this.parked.splice(0)) say();
+    }
+  }
+
+  private get held(): boolean {
+    return this.wakes.size > 0;
+  }
+
+  /**
+   * A recording from a wake the screen was not sure about. Nothing shows on the
+   * glass unless it turns out to open with the name, and it never leaves this
+   * Mac to be transcribed.
+   */
+  private async onUnsure(
+    wavBase64: string,
+    eventId: string,
+    capture: MirrorCapture,
+  ): Promise<void> {
+    const attempt = this.newAttempt("unsure", this.unsureScore, wavBase64, capture);
+    this.unsureScore = undefined;
+    if (!mirrorConfig(this.config).unsure_wakes) return this.dropUnsure("off", attempt);
+    const began = Date.now();
+    const transcript = this.voice.transcribeLocal(wavBase64, this.config).catch((err) => {
+      console.warn(`[mirror] local transcription failed: ${safeError(err)}`);
+      return null;
+    });
+    await this.recordings.add(
+      transcript,
+      async (heard) => {
+        attempt.set("stt", `${Date.now() - began}ms`);
+        if (heard === null) return this.dropUnsure("no_local_speech", attempt);
+        if (!opensWithName(heard)) return this.dropUnsure("no_name", attempt);
+        this.clearNotice();
+        if (stripInvocation(heard)) {
+          const wake = { score: 1, at: Date.now(), overSpeech: false };
+          await this.act(heard, eventId, attempt, this.pendingAudio.size > 0, wake);
+          return;
+        }
+        // Only the name: listen for the rest.
+        this.heardName();
+        attempt.end("not_caught", "name_only");
+        this.deliveryEnabled = true;
+        this.conversationUntil = Date.now() + MirrorOrchestrator.CONVERSATION_WINDOW_MS;
+        if (this.speechSettled()) await this.settleAfterResponse();
+      },
+      () => attempt.end("cancelled", "disconnected"),
+    );
+  }
+
+  private dropUnsure(why: string, attempt: Attempt): void {
+    this.unsureDropped += 1;
+    attempt.set("unsure_dropped_total", this.unsureDropped);
+    attempt.end("unsure_dropped", why);
+  }
+
+  private newAttempt(
+    from: "wake" | "followup" | "unsure",
+    score: number | undefined,
+    wavBase64?: string,
+    capture: MirrorCapture = {},
+  ): Attempt {
+    const attempt = new Attempt((line) => console.log(line));
+    attempt.set("from", from);
+    if (from !== "followup") attempt.set("wake", score?.toFixed(2) ?? "unscored");
+    if (wavBase64 === undefined) return attempt;
+    attempt.arrived();
+    const shape = recordingShape(wavBase64);
+    if (shape) attempt.set("capture", `${shape.seconds.toFixed(1)}s`);
+    const quietMs = capture.quietMs ?? shape?.quietMs;
+    if (quietMs !== undefined) attempt.set("speech_ended", `${quietMs}ms_before_upload`);
+    // A screen that says nothing about it leaves only the audio to go by.
+    const guess = !shape
+      ? "unknown"
+      : shape.seconds >= 14.5
+        ? "limit?"
+        : shape.quietMs >= 500
+          ? "silence?"
+          : "unknown";
+    attempt.set("closed", capture.closed ?? guess);
+    const upload = capture.atMs === undefined ? -1 : Date.now() - capture.atMs;
+    if (upload >= 0 && upload < 60_000) attempt.set("upload", `${upload}ms`);
+    return attempt;
+  }
+
+  private heardName(): void {
+    this.overlapAnswers = 0;
+    this.overlapAttempt = null;
+  }
+
+  private async act(
+    heard: string,
+    eventId: string,
+    attempt: Attempt,
+    heardWhileSpeaking: boolean,
+    wake: Wake | null,
+    /** What was being said, when they spoke while it played or just after. */
+    ownWords: string | null = null,
+  ): Promise<void> {
+    let transcript = heard;
+    const spoken = transcript;
+    const wakePath = wake !== null;
+
+    // The wake capture carries 2.5s of pre-roll, so the wake word is inside the
+    // words being judged here. Follow-ups never repeat a name and skip this.
+    //
+    // With no score the Pi's grammar fallback fired, which lands room noise on
+    // "edmund", so the words must address him. A score comes from the trained
+    // wake model, but that also fires on ordinary talk, so the words still
+    // decide what happens: see wakeVerdict.
+    const score = wake?.score;
+    const trusted = score !== undefined;
+    const named = saysName(spoken);
+    if (named) this.heardName();
+    // The brake never stops the second answer or prevents the person
+    // silencing it. Neither a follow-up nor a repeat wake can bypass it.
+    if (
+      this.nameOnly &&
+      !(heardWhileSpeaking && (conversationIntent(spoken) === "stop" || saysWait(spoken)))
+    ) {
+      console.log(`[mirror] wake ignored by rule=name_only (${eventId})`);
+      attempt.end("not_for_me", "name_only");
+      this.release(wake, "go_on");
+      return this.carryOn();
+    }
+    let verdict = wake && !named ? this.judgeWake(spoken, wake) : "answer";
+    const overVoice = !named && ownWords !== null;
+    if (wake && trusted && overVoice && /[a-z0-9]/i.test(spoken) && verdict !== "listen") {
+      if (matchesPlayback(spoken, ownWords)) {
+        console.log(`[mirror] wake ignored by rule=own_voice (${eventId})`);
+        attempt.end("not_for_me", "self_echo");
+        this.release(wake, "go_on");
+        this.restoreProjectionAfterNonTurn();
+        return;
+      }
+      // "echo" stays: its own "And you can ..." is known by its opening.
+      if (verdict === "drop" || verdict === "ask") {
+        console.log(`[mirror] wake let through by rule=over_own_voice (${eventId})`);
+        verdict = "answer";
+      }
+    }
+    if (verdict === "listen") {
+      this.wakeDroppedAt = Number.NEGATIVE_INFINITY;
+      attempt.end("not_caught", "nothing_heard");
+      this.release(wake, "go_on");
+      this.calledUnanswered = true;
+      this.listen();
+      return;
+    }
+    if (verdict !== "answer") {
+      console.log(`[mirror] false wake, not addressed (${eventId}): ${spoken.slice(0, 120)}`);
+      attempt.end("not_for_me", "false_wake");
+      this.release(wake, "go_on");
       // Same disposition as a wake that captured nothing at all, which is
       // exactly what this turned out to be.
-      this.onListenTimeout();
+      this.carryOn();
+      const quiet = !this.held && !this.unfinished();
+      // Its own voice is nobody repeating themselves.
+      if (score !== undefined && verdict !== "echo") this.wakeDroppedAt = Date.now();
+      if (!quiet) return;
+      this.messages = [];
+      // Never nothing: they may well have been talking to it.
+      if (score === undefined && spoken.trim().split(/\s+/).length >= 4) {
+        this.showNotice('I heard you, but not my name. Say "Edmund" and ask again.');
+      } else if (verdict === "ask") this.showNotice("Did you call me? Say it again.");
+      else this.showNotice("Didn't catch that.");
       return;
     }
 
+    if (wake) this.wakeDroppedAt = Number.NEGATIVE_INFINITY;
     transcript = stripInvocation(transcript);
+    if (trusted) transcript = commandAfterName(transcript);
+    // "Hey Edmund. Hey Edmund." in one breath is still only the name.
+    const NAMED_AGAIN =
+      /^(?:(?:hey|ok|okay|hi|yo)[\s,]*)?(?:edmund|edmond|edman|admund)\s*(?:[.,!?]|$)/i;
+    while (NAMED_AGAIN.test(transcript)) transcript = stripInvocation(transcript);
     if (!transcript) {
-      this.wakeInProgress = false;
+      if (!wakePath) {
+        this.ignoreFollowup(attempt, "noise");
+        return;
+      }
+      attempt.end("not_caught", "nothing_heard");
+      this.release(wake, "go_on");
+      if (this.held) return;
+      // Only the name: listen for the rest.
+      if (this.busy() || mentionsInvocation(spoken)) {
+        this.calledUnanswered = true;
+        this.listen();
+        return;
+      }
       this.endConversation();
-      this.queueProjection("idle");
+      this.showNotice("Didn't catch that.");
       return;
     }
 
-    const intent = conversationIntent(transcript);
+    // "Keep that up" and "go back" move what is on the glass, at once.
+    const command = spokenMirrorCommand(transcript);
+    if (command && askedThings(this.store).length > 0) {
+      const before = this.calledOff;
+      const done = await settle(command, (fn) => fn(this.store), this.config);
+      // Closed, or the screen lost, while it was being asked: do no more.
+      if (this.calledOff !== before) {
+        attempt.end("cancelled", "closed");
+        return;
+      }
+      if (done.revision !== null) {
+        console.log(`[mirror] ${command} by voice (${eventId})`);
+        attempt.end("answered", command);
+        this.release(wake, "go_on");
+        if (this.held) return;
+        if (this.busy()) {
+          this.restoreProjectionAfterNonTurn();
+          return;
+        }
+        this.endConversation();
+        this.queueProjection("idle");
+        return;
+      }
+      // Nothing asked is up, so the words meant something else.
+    }
+
+    if (saysWait(transcript)) {
+      // Quiet, and nothing dropped: people say it just before adding something.
+      attempt.end("cancelled", "wait");
+      this.release(wake, "cancel", "user said wait");
+      this.deliveryEnabled = true;
+      this.conversationUntil = Date.now() + MirrorOrchestrator.CONVERSATION_WINDOW_MS;
+      const running = this.activeTurnId !== null && !this.isIgnored(this.activeTurnId);
+      if (running || this.awaitingReply) this.carryOn();
+      else await this.settleAfterResponse();
+      return;
+    }
+    const intent = isClosing(transcript) ? "bye" : conversationIntent(transcript);
     if (intent === "bye") {
       console.log(`[mirror] conversation detached by voice (${eventId})`);
-      this.ignoreActiveTurn();
+      attempt.end("cancelled", "goodbye");
+      this.left = true;
+      this.attempt?.end(this.attempt.has("first_sound") ? "answered" : "cancelled", "goodbye");
+      this.release(wake, "cancel", "user said goodbye");
+      this.brain?.leave?.();
+      // Leaving is not cancelling: what is still being worked on lands on the glass.
+      this.parked = [];
       this.dismissBackgroundWork();
       this.endConversation();
+      if (clearsTheGlass(transcript)) this.store.dismissAnswers("voice.closed");
       this.queueProjection("idle");
       return;
     }
     if (intent === "stop") {
       console.log(`[mirror] active work stopped by voice (${eventId})`);
-      this.ignoreActiveTurn();
-      this.pipeline.cancelQueued(this.sessionKey);
-      this.interruptModel("mirror user said stop");
+      attempt.end("cancelled", "stop");
+      this.left = true;
+      this.attempt?.end("cancelled", "stop");
+      this.release(wake, "cancel", "user said stop");
+      this.cancelWork("mirror user said stop");
       this.dismissBackgroundWork();
       this.endConversation();
+      if (clearsTheGlass(transcript)) this.store.dismissAnswers("voice.closed");
       this.queueProjection("idle");
       return;
     }
 
-    // Last line of defence against the mirror hearing itself. The Pi's level
-    // gate rejects Edmund's bleed acoustically; this catches whatever slips
-    // through, using something no echo canceller has — we know exactly what we
-    // just said. Deliberately AFTER the intent checks so "stop" always lands
-    // even if it happens to echo a word he used.
-    // Cutting Edmund off mid-sentence takes his name. Everything else that
-    // reaches the mic while he is speaking is his own voice coming back through
-    // the room, and the Pi's level gate cannot reliably tell the two apart —
-    // it is still calibrating on his bleed during the first second of playback,
-    // which is exactly when the mic first hears him. Full transcription can:
-    // "Edmund, stop" contains the name, his own reply almost never does. This
-    // is a deterministic rule, not an acoustic threshold, so it does not drift
-    // with speaker volume, mic distance, or room.
-    if (heardWhileSpeaking && !mentionsInvocation(spoken)) {
+    if (heardWhileSpeaking && !(wakePath && trusted) && !mentionsInvocation(spoken)) {
       console.log(
         `[mirror] not an interruption, no invocation (${eventId}): ${spoken.slice(0, 120)}`,
       );
-      void this.bridge.resumeAudio();
+      attempt.end("not_for_me", "during_reply");
+      this.release(wake, "go_on");
       // The Pi set the overlay to "thinking" when it uploaded this capture, and
       // that phase carries no watchdog — returning without correcting it leaves
       // a spinner on the glass forever.
@@ -419,28 +1169,73 @@ export class MirrorOrchestrator {
       return;
     }
 
-    if (this.isSelfEcho(transcript)) {
-      console.log(`[mirror] ignored self-echo (${eventId}): ${transcript.slice(0, 120)}`);
+    // A wake beats it: they said the name. Otherwise its own voice is only
+    // suspected if they spoke while it played or just after, and never after its
+    // own question, where the same words are the answer.
+    if (!wakePath && overVoice && !this.askedQuestion && this.isSelfEcho(transcript)) {
+      console.log(`[mirror] ignored by rule=self_echo (${eventId})`);
       // Nothing was really said, so the volley is untouched: keep speaking and
       // reopen the follow-up window rather than starting a turn.
-      void this.bridge.resumeAudio();
+      attempt.end("not_for_me", "self_echo");
+      this.release(wake, "go_on");
       this.restoreProjectionAfterNonTurn();
       return;
     }
 
+    // Follow-ups carry no name, so this is the one place overheard talk is
+    // turned away.
+    if (!wakePath && !heardWhileSpeaking && !mentionsInvocation(spoken)) {
+      const verdict = followupVerdict(transcript, {
+        askedQuestion: this.askedQuestion,
+        household: householdWords(this.config),
+      });
+      if (verdict !== "take") {
+        this.ignoreFollowup(attempt, verdict);
+        return;
+      }
+    }
+
+    // The same question again while it is still being answered: keep the first.
+    const words = transcript.toLowerCase().replace(/[^a-z0-9]+/g, "");
+    const waiting = this.awaitingReply || this.activeTurnId !== null || this.replyInFlight();
+    if (this.unspoken && waiting && words === this.asked.words && Date.now() < this.asked.until) {
+      attempt.end("not_for_me", "repeat");
+      this.release(wake, "go_on");
+      this.restoreProjectionAfterNonTurn();
+      return;
+    }
+    this.asked = { words, until: Date.now() + 15_000 };
+    this.calledUnanswered = false;
+
     console.log(`[mirror] heard (${eventId}): ${transcript.slice(0, 240)}`);
-    // A real interruption, so the ducked audio should go rather than come back.
-    if (this.pendingAudio.size > 0) {
-      this.pendingAudio.clear();
-      this.speechGeneration += 1;
-      void this.bridge.stopAudio("user interjected");
+    // Talking over a request adds to it. Only a stop, above, cancels.
+    // ...or calling one thing off for another: "never mind that, show the radar".
+    const replaced = callsItOff(transcript);
+    if (replaced && (this.activeTurnId !== null || waiting)) {
+      this.cancelWork("mirror user replaced the request");
+      this.release(wake, "cancel", "user interjected");
     }
-    const priorTurn = this.activeTurnId;
-    if (priorTurn) {
-      this.ignoredTurns.add(priorTurn);
-      this.interruptModel("superseded by mirror interjection");
-    }
-    this.wakeInProgress = false;
+    const turn = this.activeTurnId;
+    const running = turn !== null && !this.isIgnored(turn);
+    const working = !replaced && (running || waiting || this.speechInFlight > 0);
+    // A changed request makes a finished answer to the old one stale.
+    const stale =
+      working && changesIt(transcript) && this.replyInFlight() && this.reply?.full !== null;
+    this.attempt?.end(
+      this.attempt.has("first_sound") ? "answered" : "cancelled",
+      working ? "added_to" : "superseded",
+    );
+    this.attempt = attempt;
+    this.overlapAttempt = overVoice ? attempt : null;
+    if (!this.overlapAttempt) this.overlapAnswers = 0;
+    this.left = false;
+    const answersUs = this.askedQuestion;
+    this.followupRetried = false;
+    this.askedQuestion = false;
+    this.closeAsked = false;
+    this.promised = false;
+    this.release(wake, working && !stale ? "go_on" : "cancel");
+    // Under a newer wake this is still asked; its answer waits at the gate.
     this.deliveryEnabled = true;
     this.conversationUntil = Date.now() + MirrorOrchestrator.CONVERSATION_WINDOW_MS;
     this.appendMessage({
@@ -450,76 +1245,375 @@ export class MirrorOrchestrator {
       final: true,
     });
     this.currentPhase = "thinking";
+    this.modelDetail = undefined;
+    this.showingWait = false;
+    this.unspoken = true;
+    this.speechStarted = false;
+    this.inHand = {
+      wake: wakePath || answersUs || (working && this.inHand.wake),
+      at: working ? this.inHand.at : Date.now(),
+      tools: working && this.inHand.tools,
+    };
     this.queueProjection("thinking");
-    this.pipeline.enqueue(this.sessionKey, this.inboundFor(transcript, eventId));
+    this.awaitingReply = true;
+    this.deadAir.arm();
+    this.hand(transcript, eventId, running);
+  }
+
+  /** A clear stop: the running turn and everything waiting for one. */
+  private cancelWork(why: string): void {
+    this.stoppedAtMs = Date.now();
+    this.ignoreActiveTurn();
+    this.stops += 1;
+    this.owed = 0;
+    this.joining = 0;
+    this.parked = [];
+    this.awaitingReply = false;
+    this.pipeline.cancelQueued(this.sessionKey);
+    this.brain?.stop();
+    this.interruptModel(why);
+  }
+
+  /** To the running turn when there is one, else to a turn of its own. */
+  private hand(transcript: string, eventId: string, running: boolean): void {
+    if (this.brain) {
+      this.owed += 1;
+      this.brain.ask(transcript, eventId);
+      return;
+    }
+    const queue = () => {
+      this.owed += 1;
+      this.awaitingReply = true;
+      this.pipeline.enqueue(this.sessionKey, this.inboundFor(transcript, eventId));
+    };
+    if (!running || !this.addToTurn) {
+      queue();
+      return;
+    }
+    const stops = this.stops;
+    this.joining += 1;
+    void this.addToTurn(addedWhileWorking(transcript))
+      .catch(() => false)
+      .then((joined) => {
+        if (stops !== this.stops) return;
+        this.joining -= 1;
+        if (!joined) queue();
+      });
+  }
+
+  private judgeWake(spoken: string, { score, at, overSpeech }: Wake): WakeVerdict {
+    if (score === undefined) return addressesEdmund(spoken) ? "answer" : "drop";
+    // Someone saying it again right after being turned away means it.
+    const again = at - this.wakeDroppedAt <= MirrorOrchestrator.WAKE_REPEAT_MS;
+    return wakeVerdict(spoken, score, again, overSpeech, (rule) =>
+      console.log(`[mirror] wake let through by rule=${rule} score=${score.toFixed(3)}`),
+    );
+  }
+
+  /** The name and no request: keep any answer going, else open the mic. */
+  private listen(): void {
+    if (this.held) return;
+    // Saying the name again while waiting must not cost the question.
+    if (this.busy()) {
+      this.restoreProjectionAfterNonTurn();
+      return;
+    }
+    this.deliveryEnabled = true;
+    this.conversationUntil = Date.now() + MirrorOrchestrator.CONVERSATION_WINDOW_MS;
+    void this.settleAfterResponse();
+  }
+
+  /** A request is with the model, or its answer is still being said. */
+  private busy(): boolean {
+    return this.replyInFlight() || this.awaitingReply || this.activeTurnId !== null;
+  }
+
+  /**
+   * Stay silent and keep listening, once: if that was a real follow-up after
+   * all it can simply be said again. A second stray capture closes.
+   */
+  private ignoreFollowup(attempt: Attempt, why: string): void {
+    attempt.end("not_for_me", why);
+    if (this.held) return;
+    if (this.activeTurnId !== null || this.awaitingReply || !this.speechSettled()) {
+      this.restoreProjectionAfterNonTurn();
+      return;
+    }
+    if (!this.followupRetried && mirrorConfig(this.config).followup_window) {
+      this.followupRetried = true;
+      this.deliveryEnabled = true;
+      this.conversationUntil = Date.now() + MirrorOrchestrator.CONVERSATION_WINDOW_MS;
+      void this.settleAfterResponse();
+      return;
+    }
+    this.endConversation();
+    this.queueProjection("idle");
+  }
+
+  private replyFor(turnId: string): StreamedReply {
+    if (this.reply?.turnId === turnId) return this.reply;
+    if (this.reply?.busy) this.previousReply = this.reply;
+    const reply: StreamedReply = new StreamedReply(turnId, assistantMessageId(turnId), {
+      gate: () => this.replyGate(reply),
+      playing: () => this.pendingAudio.size > 0,
+      allowed: (soFar) => watchPipeline.outgoing(this.sessionKey, soFar).allow,
+      say: (from, chunk) => this.sayChunk(from, chunk),
+      queued: () => {
+        this.attempt?.mark("first_sentence");
+        this.awaitingReply = false;
+        this.showingWait = false;
+        this.deadAir.cancel();
+      },
+      holdFirstChars: this.holdFirstChars,
+      // The quick voice writes little: every finished sentence is said at once.
+      ...(this.brain ? { eager: true } : {}),
+      drained: () => {
+        this.reply?.poke();
+        if (this.activeTurnId !== null || !this.speechSettled()) return;
+        this.finalizeReply();
+        this.queueProjection("responding");
+        void this.settleAfterResponse();
+      },
+    });
+    this.reply = reply;
+    return reply;
+  }
+
+  private replyGate(reply: StreamedReply): SendGate {
+    if (this.held) return "hold";
+    if (!this.deliveryEnabled || !this.conversationOpen()) return "drop";
+    if (reply === this.reply && this.previousReply?.busy) return "hold";
+    return this.pendingAudio.size >= MirrorOrchestrator.MAX_PLAYING ? "hold" : "go";
+  }
+
+  /** `stopped`: a stop or a newer request came while it was on its way. */
+  private async play(audio: Parameters<MirrorBridge["playAudio"]>[0], requestId: string) {
+    this.sending.add(requestId);
+    try {
+      const delivery = await this.bridge.playAudio(audio, requestId);
+      return { ...delivery, stopped: !this.sending.has(requestId) };
+    } finally {
+      this.sending.delete(requestId);
+    }
+  }
+
+  private async sayChunk(reply: StreamedReply, chunk: ReplyChunk): Promise<"done" | "hold"> {
+    const generation = this.speechGeneration;
+    const attempt = this.attempt;
+    this.conversationUntil = Math.max(
+      this.conversationUntil,
+      Date.now() + MirrorOrchestrator.SPEECH_EXTEND_MS,
+    );
+    this.prepareAssistantMessage(reply.messageId);
+    if (this.currentPhase !== "responding") {
+      this.currentPhase = "responding";
+      this.queueProjection("responding");
+    }
+    this.rememberSpeech(chunk.text);
+    this.speechInFlight += 1;
+    const began = Date.now();
+    try {
+      const audio = await this.voice.synthesize(chunk.text, this.config);
+      if (generation !== this.speechGeneration || !this.deliveryEnabled) {
+        if (!this.held) {
+          this.dropped("cancelled while being made", chunk.text);
+          return "done";
+        }
+      }
+      if (this.held) return "hold";
+      const synthMs = Date.now() - began;
+      const requestId = genId("mirror_audio");
+      const delivery = await this.play(
+        {
+          base64: audio.base64,
+          format: audio.format,
+          messageId: reply.messageId,
+          caption: chunk.caption,
+          captionFrom: chunk.captionFrom,
+          // Older screens caption only from this, so it rides the last chunk.
+          ...(chunk.full !== undefined ? { text: chunk.full } : {}),
+        },
+        requestId,
+      );
+      console.log(
+        `[mirror] spoke ${chunk.text.length}ch synth=${synthMs}ms` +
+          `${audio.engine ? ` via=${audio.engine}` : ""} (streamed)`,
+      );
+      if (delivery.stopped) {
+        this.dropped("stopped while being sent", chunk.text);
+        return "done";
+      }
+      if (delivery.delivered) {
+        attempt?.mark("first_sound");
+        this.answerHeard(attempt);
+        this.expectReport(requestId, playsForMs(audio.base64, chunk.text));
+        this.pendingAudio.set(requestId, {
+          messageId: reply.messageId,
+          text: chunk.caption,
+          line: chunk.text,
+          generation,
+          kind: "stream",
+          attempt,
+        });
+      } else {
+        attempt?.set("audio_error", "not_accepted");
+        this.unspoken = false;
+        this.setAssistantText(reply.messageId, chunk.caption, false);
+        console.warn(`[mirror] audio was not accepted: ${delivery.error ?? "unknown"}`);
+      }
+    } catch (err) {
+      attempt?.set("audio_error", "tts");
+      this.unspoken = false;
+      this.setAssistantText(reply.messageId, chunk.caption, false);
+      console.error(`[mirror] tts failed; caption remains readable: ${safeError(err)}`);
+    } finally {
+      this.speechInFlight -= 1;
+    }
+    return "done";
+  }
+
+  /** Every sentence is out: the caption becomes the whole reply. */
+  private finalizeReply(): void {
+    const reply = this.reply;
+    if (!reply || reply.full === null || reply.busy) return;
+    this.finishAssistantMessage(reply.messageId, reply.full);
+    this.reply = null;
+  }
+
+  private dropped(why: string, text = ""): void {
+    console.log(`[mirror] speech dropped (${why})${text ? `: ${text.slice(0, 120)}` : ""}`);
+  }
+
+  private cancelReplies(why = "cancelled"): void {
+    if (this.reply?.busy || this.previousReply?.busy)
+      this.dropped(`${why}, sentences not yet sent`);
+    this.reply?.cancel();
+    this.previousReply?.cancel();
+    this.reply = null;
+    this.previousReply = null;
+  }
+
+  private pokeReplies(): void {
+    this.previousReply?.poke();
+    this.reply?.poke();
+  }
+
+  /** Something is playing, or a sentence is still waiting to. */
+  private replyInFlight(): boolean {
+    return (
+      this.pendingAudio.size > 0 ||
+      (this.reply?.busy ?? false) ||
+      (this.previousReply?.busy ?? false)
+    );
+  }
+
+  private async fillDeadAir(): Promise<void> {
+    this.showingWait = true;
+    if (this.currentPhase === "responding") this.currentPhase = "thinking";
+    this.queueProjection(this.currentPhase);
+    const generation = this.speechGeneration;
+    const attempt = this.attempt;
+    const line = this.acks.next(this.modelPhase === "working");
+    const audio = await line.audio;
+    // The answer may have caught up while the line was being made ready.
+    if (
+      !audio ||
+      generation !== this.speechGeneration ||
+      !this.awaitingReply ||
+      this.held ||
+      !this.deliveryEnabled ||
+      this.speechInFlight > 0 ||
+      this.replyInFlight() ||
+      this.reply?.writing
+    ) {
+      return;
+    }
+    this.rememberSpeech(line.text);
+    const requestId = genId("mirror_audio");
+    this.speechInFlight += 1;
+    try {
+      const delivery = await this.play({ base64: audio.base64, format: audio.format }, requestId);
+      if (delivery.delivered && !delivery.stopped) {
+        attempt?.set("waiting_line", "said");
+        this.expectReport(requestId, playsForMs(audio.base64, line.text));
+        this.pendingAudio.set(requestId, {
+          messageId: requestId,
+          text: line.text,
+          generation,
+          kind: "aside",
+          attempt,
+        });
+      }
+    } finally {
+      this.speechInFlight -= 1;
+      this.pokeReplies();
+    }
+  }
+
+  /** The answer's own first audio is on its way to the speaker. */
+  private answerHeard(attempt: Attempt | null): void {
+    if (attempt && this.overlapAttempt === attempt) {
+      this.overlapAttempt = null;
+      this.overlapAnswers++;
+      if (this.nameOnly) console.log("[mirror] rule=name_only after two overlapping replies");
+    }
+    this.speechStarted = true;
+    if (!this.unspoken) return;
+    this.unspoken = false;
+    this.queueProjection(this.projectionPhase);
+  }
+
+  private showNotice(text: string, ms: number = MirrorOrchestrator.NOTICE_MS): void {
+    this.clearNotice();
+    this.appendMessage({ id: genId("notice"), role: "assistant", text, final: true });
+    this.queueProjection("responding");
+    this.noticeTimer = setTimeout(() => {
+      this.noticeTimer = null;
+      if (this.activeTurnId !== null || this.held || this.awaitingReply) return;
+      if (!this.speechSettled()) return;
+      this.messages = [];
+      this.queueProjection("idle");
+    }, ms);
+    this.noticeTimer.unref?.();
+  }
+
+  private clearNotice(): void {
+    if (this.noticeTimer) clearTimeout(this.noticeTimer);
+    this.noticeTimer = null;
   }
 
   /**
    * Deliver a normal final response. A detached/superseded voice turn is
    * deliberately silent; automation without a voice turn still renders.
+   *
+   * A spoken answer goes into the same queue as streamed sentences, so it waits
+   * at the same gate while a wake is being checked.
    */
   async deliver(reply: string, turnId?: string): Promise<MirrorDelivery> {
     const clean = speakable(reply);
     if (!clean || clean === "[SILENT]") return { delivered: false, suppressed: true };
-    if (turnId && !this.acceptsTurn(turnId)) {
-      return { delivered: false, suppressed: true };
+    if (turnId && this.isIgnored(turnId)) return { delivered: false, suppressed: true };
+    // Left, or the screen was lost: the answer still arrives, silently.
+    const left = !this.conversationOpen() || !this.deliveryEnabled;
+    if (turnId && !left && !this.ownsTurn(turnId)) return { delivered: false, suppressed: true };
+    this.promised = isPromise(clean);
+    this.answering = clean;
+    this.deadAir.cancel();
+    this.awaitingReply = this.owed + this.joining > 0;
+    this.showingWait = false;
+    if (left) return this.renderPassiveReply(clean, turnId ? 180 : 0);
+    const streamed = this.reply?.turnId === turnId && this.reply?.started;
+    if (!streamed && !spokenForm(reply)) return this.renderPassiveReply(clean);
+    this.askedQuestion = /\?["')\]]*\s*$/.test(clean);
+    const out = this.replyFor(turnId ?? genId("final"));
+    out.finish(reply);
+    if (!this.replyInFlight()) {
+      this.finalizeReply();
+      this.queueProjection("responding");
     }
-    if (this.conversationOpen() && this.deliveryEnabled) {
-      const messageId = turnId ? assistantMessageId(turnId) : genId("assistant");
-      this.prepareAssistantMessage(messageId);
-      return this.speakInChunks(clean, messageId, turnId);
-    }
-    if (turnId) return { delivered: false, suppressed: true };
-    return this.renderPassiveReply(clean);
-  }
-
-  /**
-   * Speak a reply as a sequence of sentences rather than one block.
-   *
-   * What a conversation feels like is time-to-FIRST-audio, and that is bounded
-   * by the first sentence instead of the whole reply — a long answer starts
-   * talking in a few hundred milliseconds rather than a few seconds. Later
-   * chunks synthesize while earlier ones are still playing, and the screen
-   * queues them back-to-back.
-   *
-   * The whole reply stays on ONE caption message: chunking is a delivery
-   * detail, and the glass should show an answer, not a transcript of requests.
-   */
-  private async speakInChunks(
-    clean: string,
-    messageId: string,
-    turnId?: string,
-  ): Promise<MirrorDelivery> {
-    const chunks = speechChunks(clean);
-    if (chunks.length <= 1) {
-      return this.speak(clean, "reply", genId("mirror_audio"), messageId, turnId);
-    }
-
-    const generation = this.speechGeneration;
-    let anyDelivered = false;
-    let lastError: string | undefined;
-    for (const [index, chunk] of chunks.entries()) {
-      // Bail the moment the volley moves on — a superseded or interrupted reply
-      // must not keep feeding audio to the screen.
-      if (generation !== this.speechGeneration || (turnId && !this.acceptsTurn(turnId))) break;
-      const delivery = await this.speak(
-        chunk,
-        "reply",
-        genId("mirror_audio"),
-        // Every chunk carries the same caption id, so the screen keeps
-        // revealing one growing message rather than replacing it per sentence.
-        messageId,
-        turnId,
-        // Only the final chunk holds the full text; earlier ones would
-        // otherwise each declare the caption complete.
-        { captionText: index === chunks.length - 1 ? clean : undefined },
-      );
-      if (delivery.delivered) anyDelivered = true;
-      else if (delivery.suppressed) break;
-      else lastError = delivery.error ?? lastError;
-    }
-    if (!anyDelivered) return { delivered: false, suppressed: true };
-    return { delivered: true, ...(lastError ? { error: lastError } : {}) };
+    // Held at the gate, this returns at once.
+    if (!streamed) await out.settled();
+    return { delivered: true };
   }
 
   async speak(
@@ -527,30 +1621,22 @@ export class MirrorOrchestrator {
     source: "reply" | "tool" = "reply",
     requestId = genId("mirror_audio"),
     messageId = genId("assistant"),
-    turnId?: string,
-    opts?: {
-      /**
-       * Caption to reveal for this audio, when it differs from what is spoken.
-       * Chunked replies pass the whole answer on the final chunk so the glass
-       * shows one message instead of one per sentence.
-       */
-      captionText?: string;
-    },
   ): Promise<MirrorDelivery> {
     const clean = speakable(reply);
     if (!clean || clean === "[SILENT]") return { delivered: false, suppressed: true };
-    if (
-      !this.conversationOpen() ||
-      !this.deliveryEnabled ||
-      this.wakeInProgress ||
-      (turnId && !this.acceptsTurn(turnId))
-    ) {
+    if (this.held && this.conversationOpen() && this.deliveryEnabled) {
+      this.parked.push(() => void this.speak(reply, source, requestId, messageId));
+      return { delivered: true };
+    }
+    if (!this.conversationOpen() || !this.deliveryEnabled || this.held) {
       console.log(
         `[mirror] voice suppressed (${source} outside attached conversation): ${clean.slice(0, 120)}`,
       );
       return { delivered: false, suppressed: true };
     }
 
+    this.promised = isPromise(clean);
+    this.answering = clean;
     this.conversationUntil = Math.max(
       this.conversationUntil,
       Date.now() + MirrorOrchestrator.SPEECH_EXTEND_MS,
@@ -567,6 +1653,8 @@ export class MirrorOrchestrator {
     // otherwise an utterance that finished before the next one registered would
     // open the follow-up window early, and the listening overlay that follows
     // would cut off the rest of the reply.
+    this.deadAir.cancel();
+    const attempt = this.attempt;
     this.speechInFlight += 1;
     let counted = true;
     const release = () => {
@@ -579,27 +1667,20 @@ export class MirrorOrchestrator {
     try {
       const audio = await this.voice.synthesize(clean, this.config);
       const synthMs = Date.now() - synthBegan;
-      if (
-        generation !== this.speechGeneration ||
-        !this.deliveryEnabled ||
-        this.wakeInProgress ||
-        (turnId && !this.acceptsTurn(turnId))
-      ) {
+      if (generation === this.speechGeneration && this.deliveryEnabled && this.held) {
+        this.parked.push(() => void this.speak(reply, source, requestId, messageId));
+        return { delivered: true };
+      }
+      if (generation !== this.speechGeneration || !this.deliveryEnabled) {
+        this.dropped("cancelled while being made", clean);
         return { delivered: false, suppressed: true };
       }
-      // Intermediate chunks carry no caption: the screen reveals text in step
-      // with playback, and letting each sentence declare the message complete
-      // would make the caption flicker between sentences.
-      // No opts at all means a plain single-utterance speak (tool speech,
-      // error notices): it captions itself, as it always has. Only a chunked
-      // reply deliberately passes an absent caption for its middle chunks.
-      const caption = opts ? opts.captionText : clean;
       const sendBegan = Date.now();
-      const delivery = await this.bridge.playAudio(
+      const delivery = await this.play(
         {
           base64: audio.base64,
           format: audio.format,
-          ...(caption !== undefined ? { text: caption } : {}),
+          text: clean,
           messageId,
         },
         requestId,
@@ -612,17 +1693,27 @@ export class MirrorOrchestrator {
           `${audio.engineMs !== undefined ? ` engine=${audio.engineMs}ms` : ""}` +
           `${audio.engine ? ` via=${audio.engine}` : ""} send=${Date.now() - sendBegan}ms`,
       );
+      if (delivery.stopped) {
+        this.dropped("stopped while being sent", clean);
+        return { delivered: false, suppressed: true };
+      }
       if (delivery.delivered) {
         // Ownership passes to pendingAudio before the count is released, so
         // there is never an instant where this utterance is untracked.
+        attempt?.mark("first_sound");
+        this.answerHeard(attempt);
+        this.expectReport(requestId, playsForMs(audio.base64, clean));
         this.pendingAudio.set(requestId, {
           messageId,
-          text: caption ?? clean,
+          text: clean,
           generation,
+          attempt,
         });
         return { delivered: true };
       }
       console.warn(`[mirror] audio was not accepted: ${delivery.error ?? "unknown"}`);
+      attempt?.set("audio_error", "not_accepted");
+      this.unspoken = false;
       this.finishAssistantMessage(messageId, clean);
       this.queueProjection("responding");
       release();
@@ -630,6 +1721,8 @@ export class MirrorOrchestrator {
       return { delivered: true, ...(delivery.error ? { error: delivery.error } : {}) };
     } catch (err) {
       console.error(`[mirror] tts failed; caption remains readable: ${safeError(err)}`);
+      attempt?.set("audio_error", "tts");
+      this.unspoken = false;
       this.finishAssistantMessage(messageId, clean);
       this.queueProjection("responding");
       release();
@@ -648,7 +1741,7 @@ export class MirrorOrchestrator {
    * treats the gap between two utterances as the end of the reply.
    */
   private speechSettled(): boolean {
-    return this.speechInFlight === 0 && this.pendingAudio.size === 0;
+    return this.speechInFlight === 0 && !this.replyInFlight();
   }
 
   /**
@@ -660,10 +1753,15 @@ export class MirrorOrchestrator {
    * mirror should show instead, or it sits on a spinner indefinitely.
    */
   private restoreProjectionAfterNonTurn(): void {
-    if (this.pendingAudio.size > 0) {
+    if (this.held) return;
+    if (this.replyInFlight()) {
       // He is still talking; the reply that was ducked continues.
       this.currentPhase = "responding";
       this.queueProjection("responding");
+      return;
+    }
+    if (this.awaitingReply) {
+      this.queueProjection(this.currentPhase);
       return;
     }
     if (this.speechSettled()) {
@@ -674,7 +1772,18 @@ export class MirrorOrchestrator {
   }
 
   private async settleAfterResponse(): Promise<void> {
-    if (!this.deliveryEnabled || !this.conversationOpen() || this.wakeInProgress) return;
+    if (!this.deliveryEnabled || !this.conversationOpen() || this.held) return;
+    if (this.awaitingReply) return;
+    if (this.activeTurnId === null) {
+      const failed = this.attempt?.fields.has("audio_error") && !this.attempt.has("first_sound");
+      this.attempt?.end(failed ? "failed" : "answered", failed ? "playback" : undefined);
+      this.prepare();
+    }
+    if (this.closeAsked && !this.askedQuestion && !this.unfinished({ jobs: false })) {
+      console.log("[mirror] conversation closed (everything asked is out)");
+      return this.fold();
+    }
+    if (this.nameOnly) return this.carryOn();
     if (mirrorConfig(this.config).followup_window) {
       const delivery = await this.bridge.requestFollowup();
       if (delivery.delivered) return;
@@ -778,9 +1887,9 @@ export class MirrorOrchestrator {
     }
   }
 
-  private renderPassiveReply(text: string): MirrorDelivery {
+  private renderPassiveReply(text: string, extraSeconds = 0): MirrorDelivery {
     try {
-      const ttlSeconds = mirrorConfig(this.config).default_ttl_seconds;
+      const ttlSeconds = mirrorConfig(this.config).default_ttl_seconds + extraSeconds;
       this.store.upsertContent(
         {
           id: "system:last-response",
@@ -805,14 +1914,18 @@ export class MirrorOrchestrator {
     }
   }
 
-  private acceptsTurn(turnId: string): boolean {
+  /** The conversation is still this turn's, whether or not a wake is holding it. */
+  private ownsTurn(turnId: string): boolean {
     return (
       this.activeTurnId === turnId &&
       !this.isIgnored(turnId) &&
       this.deliveryEnabled &&
-      !this.wakeInProgress &&
       this.conversationOpen()
     );
+  }
+
+  private acceptsTurn(turnId: string): boolean {
+    return this.ownsTurn(turnId) && !this.held;
   }
 
   private isIgnored(turnId: string): boolean {
@@ -864,6 +1977,11 @@ export class MirrorOrchestrator {
 
   private conversationOpen(): boolean {
     if (Date.now() < this.conversationUntil) return true;
+    // A turn that runs long is still his to hear.
+    const owed = this.awaitingReply || this.activeTurnId !== null;
+    // ...but not for ever: a turn that never comes back must not hold it open.
+    const young = Date.now() - this.inHand.at < MirrorOrchestrator.BACKGROUND_MAX_MS;
+    if (this.deliveryEnabled && owed && young) return true;
     // Work he is waiting on holds the volley past the idle window, so its
     // result reaches him the way he asked for it rather than as a silent
     // repaint of the glass.
@@ -871,9 +1989,18 @@ export class MirrorOrchestrator {
   }
 
   private endConversation(): void {
+    this.attempt?.end(this.attempt.has("first_sound") ? "answered" : "cancelled", "closed");
+    this.deadAir.cancel();
+    this.cancelReplies("conversation over");
+    if (this.pendingAudio.size > 0) this.dropped("conversation over, still playing");
+    this.closeAsked = false;
+    this.parked = [];
+    this.awaitingReply = false;
+    this.showingWait = false;
+    this.unspoken = false;
+    this.askedQuestion = false;
     this.pendingAudio.clear();
     this.deliveryEnabled = false;
-    this.wakeInProgress = false;
     this.conversationUntil = 0;
     this.messages = [];
     this.speechGeneration += 1;
@@ -901,6 +2028,13 @@ export class MirrorOrchestrator {
   private appendMessage(message: MirrorConversationMessage): void {
     this.messages.push(message);
     if (this.messages.length > 12) this.messages.splice(0, this.messages.length - 12);
+  }
+
+  private setAssistantText(messageId: string, text: string, final: boolean): void {
+    const existing = this.messages.find((message) => message.id === messageId);
+    if (!existing) return;
+    existing.text = text.slice(0, 4_000);
+    existing.final = final;
   }
 
   private prepareAssistantMessage(messageId: string): void {
@@ -931,6 +2065,8 @@ export class MirrorOrchestrator {
   private queueProjection(
     phase: "idle" | "listening" | "thinking" | "working" | "responding",
   ): void {
+    // While the screen is listening for a wake's words, the glass is its own.
+    if (this.openWake) return;
     this.projectionPhase = phase;
     this.projectionDirty = true;
     if (!this.projectionInFlight) void this.drainProjection();
@@ -942,7 +2078,7 @@ export class MirrorOrchestrator {
     try {
       while (this.projectionDirty) {
         this.projectionDirty = false;
-        const phase = this.projectionPhase;
+        let phase = this.projectionPhase;
         const holding = this.holdingForBackground && this.activeTurnId === null;
         // An EMPTY array, not undefined: the screen treats a missing list as
         // "keep what you had", so omitting it would leave the finished
@@ -952,13 +2088,21 @@ export class MirrorOrchestrator {
           : phase === "idle"
             ? undefined
             : this.messages.map((message) => ({ ...message }));
+        // One waiting state up to the first spoken word, and none after it.
+        if (!holding && phase !== "idle" && phase !== "listening") {
+          if (this.unspoken) phase = "thinking";
+          else if (this.speechStarted && this.activeTurnId !== null) phase = "responding";
+        }
         // The detail only rides along with "working" — that is the phase that
         // can sit unchanged for minutes and needs to prove it is still moving.
         const detail = holding
           ? backgroundDetail(this.waitingJobCount())
           : phase === "working"
             ? this.modelDetail
-            : undefined;
+            : phase === "thinking"
+              ? ((this.unspoken ? this.modelDetail : undefined) ??
+                (this.showingWait ? "one moment" : undefined))
+              : undefined;
         const agents = Math.min(8, this.waitingJobCount());
         await this.bridge.setOverlay({
           phase,
@@ -990,8 +2134,21 @@ export class MirrorOrchestrator {
       attachmentTranscripts: {},
       service: "mirror",
       replyToGuid: null,
+      // The microphone already ended this turn: nothing more is coming.
+      endpointed: true,
     };
   }
+}
+
+/** What the running turn is shown when they keep talking. */
+function addedWhileWorking(words: string): string {
+  return [
+    "[SYSTEM: they said more to the mirror while you work]",
+    "It adds to or changes what they asked. Fold it in and answer all of it in your final reply,",
+    "out loud. Do not drop the earlier request.",
+    "",
+    sanitizeInbound(words),
+  ].join("\n");
 }
 
 function safeError(error: unknown): string {

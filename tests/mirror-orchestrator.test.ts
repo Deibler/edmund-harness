@@ -1,7 +1,8 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setSystemTime, test } from "bun:test";
 import type { MirrorBridge } from "../integrations/mirror/src/bridge.ts";
-import { MirrorOrchestrator } from "../integrations/mirror/src/orchestrator.ts";
+import { MirrorOrchestrator, playsForMs } from "../integrations/mirror/src/orchestrator.ts";
 import type { MirrorStore } from "../integrations/mirror/src/store.ts";
+import { wakeVerdict } from "../integrations/mirror/src/utterance.ts";
 import type { SessionPipeline } from "../src/channels/pipeline.ts";
 import type { Config } from "../src/config/config.ts";
 import type { InboundMessage } from "../src/imessage/types.ts";
@@ -44,8 +45,9 @@ describe("MirrorOrchestrator channel policy", () => {
     harness.orchestrator.onModelTextDelta("turn:one", "the forecast.");
     await tick();
 
+    // Words on the way are not words yet: still the one waiting look.
     expect(harness.overlays.at(-1)).toMatchObject({
-      phase: "responding",
+      phase: "thinking",
     });
     expect(
       (harness.overlays.at(-1)?.messages as Array<Record<string, unknown>>).some(
@@ -82,7 +84,7 @@ describe("MirrorOrchestrator channel policy", () => {
     });
   });
 
-  test("bye detaches the UI and speech while letting active work finish", async () => {
+  test("bye detaches the UI and speech, and the answer still lands on the glass", async () => {
     const harness = makeHarness(["Start the work", "Edmund, bye"]);
     await harness.orchestrator.onUtterance("wav", "utterance:start");
     harness.orchestrator.onTurnStarted("turn:background");
@@ -94,23 +96,32 @@ describe("MirrorOrchestrator channel policy", () => {
     expect(harness.overlays.at(-1)).toEqual({ phase: "idle" });
     expect(
       await harness.orchestrator.deliver("Background work finished.", "turn:background"),
-    ).toEqual({ delivered: false, suppressed: true });
+    ).toEqual({ delivered: true });
     expect(harness.audio).toHaveLength(0);
+    expect(harness.rendered.at(-1)).toMatchObject({
+      props: { text: "Background work finished." },
+    });
   });
 
-  test("Close() detaches the UI and speech while letting active work finish", async () => {
+  test("Close() waits until what was asked for has been said", async () => {
     const harness = makeHarness("Start the work");
     await harness.orchestrator.onUtterance("wav", "utterance:start");
-    harness.orchestrator.onTurnStarted("turn:background");
+    harness.orchestrator.onTurnStarted("turn:one");
     harness.orchestrator.closeConversation("Close() tool");
+    await tick();
+    expect(harness.overlays.at(-1)?.phase).toBe("thinking");
+
+    expect(await harness.orchestrator.deliver("Here it is.", "turn:one")).toEqual({
+      delivered: true,
+    });
+    await harness.orchestrator.onTurnSettled("turn:one", "delivered");
+    expect(harness.audio).toHaveLength(1);
+    harness.orchestrator.onAudioDone(false, harness.audio[0]!.id);
     await tick();
 
     expect(harness.interruptions).toEqual([]);
+    expect(harness.followups).toBe(0);
     expect(harness.overlays.at(-1)).toEqual({ phase: "idle" });
-    expect(
-      await harness.orchestrator.deliver("Background work finished.", "turn:background"),
-    ).toEqual({ delivered: false, suppressed: true });
-    expect(harness.audio).toHaveLength(0);
   });
 
   test("stop cancels queued and active work without entering the model pipeline", async () => {
@@ -126,7 +137,7 @@ describe("MirrorOrchestrator channel policy", () => {
     expect(harness.overlays.at(-1)).toEqual({ phase: "idle" });
   });
 
-  test("a normal interjection cancels the old turn and becomes the next user message", async () => {
+  test("talking over a request adds to it and cancels nothing", async () => {
     const harness = makeHarness(["Show today", "Edmund, also include tomorrow"]);
     await harness.orchestrator.onUtterance("wav", "utterance:first");
     harness.orchestrator.onTurnStarted("turn:old");
@@ -134,22 +145,18 @@ describe("MirrorOrchestrator channel policy", () => {
     await harness.orchestrator.onUtterance("wav", "utterance:barge");
     await tick();
 
-    expect(harness.interruptions).toEqual(["superseded by mirror interjection"]);
+    expect(harness.interruptions).toEqual([]);
     expect(harness.enqueued.at(-1)?.message.text).toBe("also include tomorrow");
     expect(harness.overlays.at(-1)?.phase).toBe("thinking");
-    const messages = harness.overlays.at(-1)?.messages as
-      | Array<Record<string, unknown>>
-      | undefined;
-    expect(
-      messages?.some(
-        (message) =>
-          message.role === "user" &&
-          message.text === "also include tomorrow" &&
-          message.final === true,
-      ),
-    ).toBe(true);
-    await harness.orchestrator.onTurnSettled("turn:old", "interrupted");
-    expect(harness.overlays.at(-1)?.phase).toBe("thinking");
+    // The first answer is still spoken, and the addition is still owed.
+    expect(await harness.orchestrator.deliver("Today is clear.", "turn:old")).toEqual({
+      delivered: true,
+    });
+    await harness.orchestrator.onTurnSettled("turn:old", "delivered");
+    expect(harness.audio).toHaveLength(1);
+    harness.orchestrator.onAudioDone(false, harness.audio[0]!.id);
+    await tick();
+    expect(harness.followups).toBe(0);
   });
 
   test("does not mistake embedded exit language for a command", async () => {
@@ -244,6 +251,7 @@ function makeHarness(transcript: string | string[] = "Hey Edmund, show me the we
   });
   return {
     orchestrator,
+    transcripts,
     enqueued,
     overlays,
     audio,
@@ -322,28 +330,190 @@ describe("MirrorOrchestrator self-echo rejection", () => {
     expect(added).toBe(1);
   });
 
-  test("a confident wake model settles it without re-reading the transcript", async () => {
-    // The whole point of the openWakeWord replacement. The detector already
-    // decided acoustically, with a calibrated number, that the wake word was
-    // spoken. Re-running the string matcher on Whisper's spelling would only
-    // add a second, worse opinion — and would reject a real wake whenever the
-    // name came back spelled a way nobody thought to list.
-    const harness = makeHarness(["turn the kitchen lights on"]);
-    harness.orchestrator.onWake({ score: 0.93, label: "edmund" });
+  const scored = async (heard: string, score: number) => {
+    const harness = makeHarness([heard]);
+    harness.orchestrator.onWake({ score, label: "edmund" });
     await harness.orchestrator.onUtterance("wav", "utterance:scored");
     await tick();
+    return harness;
+  };
+  const shown = (harness: { overlays: unknown[] }) =>
+    harness.overlays.at(-1) as { phase: string; messages?: Array<{ text: string }> };
 
-    expect(harness.enqueued).toHaveLength(1);
-    expect(harness.enqueued[0]!.message.text).toBe("turn the kitchen lights on");
+  for (const words of [
+    "So I told them we'd be there by six.",
+    "Yeah, what time do you want to leave tomorrow?",
+  ]) {
+    for (const score of [0.45, 0.9]) {
+      test(`overheard talk after a wake scored ${score} reaches nobody and leaves a sign: ${words}`, async () => {
+        const harness = await scored(words, score);
+        expect(harness.enqueued).toHaveLength(0);
+        expect(harness.audio).toHaveLength(0);
+        expect(harness.followups).toBe(0);
+        expect(shown(harness).messages?.at(-1)?.text).toBe("Didn't catch that.");
+      });
+    }
+  }
+
+  test("after a near-certain wake it only asks on the glass, and the line lasts", async () => {
+    const harness = await scored("So I told them we'd be there by six.", 0.95);
+    harness.orchestrator.onBackgroundWork([]);
+    await tick();
+    expect(harness.enqueued).toHaveLength(0);
+    expect(harness.audio).toHaveLength(0);
+    expect(shown(harness).phase).toBe("responding");
+    expect(shown(harness).messages?.map((m) => m.text)).toEqual(["Did you call me? Say it again."]);
   });
 
-  test("a low-confidence wake is still made to prove itself", async () => {
-    const harness = makeHarness(["something the neighbours said"]);
-    harness.orchestrator.onWake({ score: 0.11, label: "edmund" });
-    await harness.orchestrator.onUtterance("wav", "utterance:weak");
+  test("no words after a sure wake: keep listening, and take what comes next", async () => {
+    const harness = makeHarness(["", "what time is it"]);
+    harness.orchestrator.onWake({ score: 0.9 });
+    await harness.orchestrator.onUtterance("wav", "utterance:silent");
     await tick();
-
+    expect(harness.followups).toBe(1);
     expect(harness.enqueued).toHaveLength(0);
+    expect(harness.audio).toHaveLength(0);
+
+    await harness.orchestrator.onUtterance("wav", "utterance:next");
+    await tick();
+    expect(harness.enqueued.map((m) => m.message.text)).toEqual(["what time is it"]);
+  });
+
+  test("every branch of the wake rule", () => {
+    const table: Array<[string, number, boolean, string]> = [
+      // A name in the first eight words, at any score.
+      ["Edwin, what's the weather?", 0.41, false, "answer"],
+      ["Yadman what time is it", 0.41, false, "answer"],
+      ["one two three four five six seven Ed", 0.41, false, "answer"],
+      ["one two three four five six seven eight Ed", 0.9, false, "drop"],
+      // A greeting and then anything starting "ed" or "ad".
+      ["Hey Edna, lights off", 0.41, false, "answer"],
+      ["Oh say Adam, lights off", 0.41, false, "answer"],
+      // A common mishearing as the first word, with nothing asked after it.
+      ["And the garage light", 0.8, false, "answer"],
+      ["And the garage light", 0.79, false, "drop"],
+      ["And the garage light", 0.41, true, "answer"],
+      ["Um, and then we left", 0.9, false, "drop"],
+      // "And" and then a question or command word, at any score.
+      ["And what's the weather?", 0.41, false, "answer"],
+      ["And, turn the lamp on", 0.41, false, "answer"],
+      ["And you left it open", 0.41, false, "answer"],
+      ["And you’re very tall", 0.41, false, "answer"],
+      ["And and the garage light", 0.41, false, "answer"],
+      ["And it is small", 0.41, false, "drop"],
+      ["And then I'm not sure", 0.41, false, "drop"],
+      ["And the market we use", 0.41, false, "drop"],
+      // Another short opening, and either of the next two words asking.
+      ["Hey what time is it", 0.41, false, "answer"],
+      ["Hay, set a timer", 0.41, false, "answer"],
+      ["Hi can you hear me", 0.41, false, "answer"],
+      ["Say what day is it", 0.41, false, "answer"],
+      ["Add one, show the list", 0.41, false, "answer"],
+      ["Amen, how tall is it", 0.41, false, "answer"],
+      ["A what is for lunch", 0.41, false, "answer"],
+      ["An hour, set it", 0.41, false, "answer"],
+      ["In fact, where is it", 0.41, false, "answer"],
+      ["A very long day, what now", 0.41, false, "drop"],
+      ["Oh what a day", 0.41, false, "drop"],
+      // Only "and": no question in it, so keep listening.
+      ["And, and, and, and.", 0.41, false, "listen"],
+      ["And and", 0.9, false, "listen"],
+      ["And.", 0.8, false, "listen"],
+      ["And.", 0.41, false, "drop"],
+      // No words at all.
+      ["", 0.9, false, "listen"],
+      [" ... ", 0.89, false, "drop"],
+      // Words that match nothing.
+      ["Turn around a second.", 0.95, false, "ask"],
+      ["What about almond milk?", 0.94, false, "drop"],
+      ["So I told them.", 0.41, true, "answer"],
+    ];
+    for (const [words, score, again, verdict] of table) {
+      expect([words, score, wakeVerdict(words, score, again)]).toEqual([words, score, verdict]);
+    }
+  });
+
+  const twice = async (first: string, second: string, gapMs: number) => {
+    const start = Date.now();
+    const harness = makeHarness([first, second]);
+    try {
+      setSystemTime(new Date(start));
+      harness.orchestrator.onWake({ score: 0.45 });
+      await harness.orchestrator.onUtterance("wav", "utterance:first");
+      setSystemTime(new Date(start + gapMs));
+      harness.orchestrator.onWake({ score: 0.45 });
+      await harness.orchestrator.onUtterance("wav", "utterance:second");
+      await tick();
+    } finally {
+      setSystemTime();
+    }
+    return harness.enqueued.map((m) => m.message.text);
+  };
+
+  test("saying it again within ten seconds is enough for a common mishearing", async () => {
+    const words = "And the garage light?";
+    expect(await twice(words, words, 9_000)).toEqual([words]);
+    expect(await twice("So what did they say?", words, 9_000)).toEqual([words]);
+    expect(await twice(words, words, 11_000)).toEqual([]);
+  });
+
+  test("a dropped wake does not cost the question still waiting to start", async () => {
+    const harness = makeHarness(["Edmund what time is it", "so I told them"]);
+    for (const id of ["utterance:ask", "utterance:noise"]) {
+      harness.orchestrator.onWake({ score: 0.45 });
+      await harness.orchestrator.onUtterance("wav", id);
+      await tick();
+    }
+    harness.orchestrator.onTurnStarted("turn:ask");
+    expect((await harness.orchestrator.deliver("It is noon.", "turn:ask")).delivered).toBe(true);
+  });
+
+  test("two recordings transcribed at once: the second is a repeat of the first", async () => {
+    const harness = makeHarness(["So I told them.", "We'd be there by six."]);
+    harness.orchestrator.onWake({ score: 0.45 });
+    const first = harness.orchestrator.onUtterance("wav", "utterance:one");
+    harness.orchestrator.onWake({ score: 0.45 });
+    await Promise.all([first, harness.orchestrator.onUtterance("wav", "utterance:two")]);
+    await tick();
+    expect(harness.enqueued.map((m) => m.message.text)).toEqual(["We'd be there by six."]);
+  });
+
+  test("one dropped wake excuses one retry, not every wake after it", async () => {
+    const harness = makeHarness(["So I told them.", "And the garage light?", "And then we left."]);
+    for (const id of ["utterance:a", "utterance:b", "utterance:c"]) {
+      harness.orchestrator.onWake({ score: 0.45 });
+      await harness.orchestrator.onUtterance("wav", id);
+      await tick();
+    }
+    expect(harness.enqueued.map((m) => m.message.text)).toEqual(["And the garage light?"]);
+  });
+
+  test("a weak wake heard as 'And' with a question after it is answered", async () => {
+    const harness = makeHarness(["And what's on the calendar?"]);
+    harness.orchestrator.onWake({ score: 0.41 });
+    await harness.orchestrator.onUtterance("wav", "utterance:and");
+    await tick();
+    expect(harness.enqueued).toHaveLength(1);
+  });
+
+  test("a recording of nothing but 'and' keeps listening and says nothing", async () => {
+    const harness = makeHarness(["And, and, and, and.", "what time is it"]);
+    harness.orchestrator.onWake({ score: 0.41 });
+    await harness.orchestrator.onUtterance("wav", "utterance:ands");
+    await tick();
+    expect(harness.enqueued).toHaveLength(0);
+    expect(harness.audio).toEqual([]);
+    expect(harness.followups).toBe(1);
+
+    await harness.orchestrator.onUtterance("wav", "utterance:next");
+    await tick();
+    expect(harness.enqueued.map((m) => m.message.text)).toEqual(["what time is it"]);
+  });
+
+  test("whatever is said again within ten seconds is answered, and no later", async () => {
+    const second = "We'd be there by six.";
+    expect(await twice("So I told them.", second, 3_000)).toEqual([second]);
+    expect(await twice("So I told them.", second, 11_000)).toEqual([]);
   });
 
   test("an unscored detector still falls back to the transcript check", async () => {
@@ -434,7 +604,8 @@ describe("MirrorOrchestrator self-echo rejection", () => {
       await tick();
 
       expect(harness.followups).toBe(0);
-      expect(harness.overlays.at(-1)).toMatchObject({ phase: "working" });
+      // Once he has been heard, the glass never goes back to a waiting state.
+      expect(harness.overlays.at(-1)).toMatchObject({ phase: "responding" });
     });
 
     test("the turn's own completion still settles the volley", async () => {
@@ -553,7 +724,8 @@ describe("MirrorOrchestrator self-echo rejection", () => {
 
     test("an explicit goodbye dismisses the dock without cancelling the job", async () => {
       const harness = await delegatingTurn();
-      harness.orchestrator.closeConversation("user said bye");
+      harness.transcripts.push("Edmund, bye");
+      await harness.orchestrator.onUtterance("wav", "utterance:bye");
       await tick();
       expect(harness.overlays.at(-1)?.phase).toBe("idle");
 
@@ -566,7 +738,8 @@ describe("MirrorOrchestrator self-echo rejection", () => {
 
     test("a job spawned after a goodbye is not pre-dismissed", async () => {
       const harness = await delegatingTurn();
-      harness.orchestrator.closeConversation("user said bye");
+      harness.transcripts.push("Edmund, bye");
+      await harness.orchestrator.onUtterance("wav", "utterance:bye");
       await tick();
       // The dismissed job settles, then a new conversation spawns another.
       harness.orchestrator.onBackgroundWork(jobs());
@@ -605,7 +778,7 @@ describe("MirrorOrchestrator self-echo rejection", () => {
       expect(last.detail).toBe("running a sub-task");
     });
 
-    test("falls back to working when the model reported no phase", async () => {
+    test("stays responding after interim speech with no model phase", async () => {
       const harness = makeHarness();
       await harness.orchestrator.onUtterance("wav", "utterance:long");
       harness.orchestrator.onTurnStarted("turn:long");
@@ -615,7 +788,8 @@ describe("MirrorOrchestrator self-echo rejection", () => {
       await tick();
 
       expect(harness.followups).toBe(0);
-      expect(harness.overlays.at(-1)?.phase).toBe("thinking");
+      // Heard once, so no waiting state after it (the turn is still running).
+      expect(harness.overlays.at(-1)?.phase).toBe("responding");
     });
   });
 
@@ -646,6 +820,238 @@ describe("MirrorOrchestrator self-echo rejection", () => {
   });
 });
 
+/** Its own voice raising a wake, while the line is still playing. */
+describe("MirrorOrchestrator own voice with a scored wake", () => {
+  async function wakeOver(spoken: string, heard: string) {
+    const harness = makeHarness(["open the conversation", heard]);
+    await harness.orchestrator.onUtterance("wav", "utterance:open");
+    harness.orchestrator.onTurnStarted("turn:one");
+    await harness.orchestrator.deliver(spoken, "turn:one");
+    await harness.orchestrator.onTurnSettled("turn:one", "delivered");
+    const before = harness.enqueued.length;
+    harness.orchestrator.onWake({ score: 0.86 } as never);
+    await harness.orchestrator.onUtterance("wav", "utterance:over");
+    await tick();
+    return { harness, added: harness.enqueued.length - before };
+  }
+
+  const salt = "And add two teaspoons of salt.";
+  const oven = "And set the oven to four hundred.";
+  for (const [spoken, heard] of [
+    [salt, "And add two teaspoons of salt."],
+    [salt, "add two teaspoons of salt"],
+    [oven, oven],
+    [salt, "And add two tablespoons of salt."],
+    [salt, "add two teaspoons of malt"],
+    [oven, "And set the open to four hundred."],
+    [salt, "And add 2 teaspoons of salt."],
+    [salt, "add 2 teaspoons of salt"],
+    [oven, "And set the oven to 400."],
+    [salt, "And add 2 tablespoons of salt."],
+    [salt, "add 2 teaspoons of malt"],
+    [oven, "And set the open to 400."],
+    ["And set the oven to 425.", "set the open to four hundred twenty-five"],
+    [salt, "two teaspoons of salt"],
+  ] as const) {
+    test(`is not answered: ${heard}`, async () => {
+      const { harness, added } = await wakeOver(spoken, heard);
+      expect(added).toBe(0);
+      expect(harness.interruptions).toEqual([]);
+      expect(harness.stops).toEqual([]);
+    });
+  }
+
+  for (const said of [
+    "ten more minutes",
+    "no, two teaspoons",
+    "no make it two teaspoons of sugar instead",
+    "two teaspoons of sugar",
+    "salt of teaspoons two add",
+    "add two two two teaspoons",
+    "Edmund, add two teaspoons of salt",
+  ]) {
+    test(`said over it, is answered: ${said}`, async () => {
+      const { added } = await wakeOver(salt, said);
+      expect(added).toBe(1);
+    });
+  }
+
+  test("said over it, stop still stops it", async () => {
+    const { harness } = await wakeOver(salt, "stop");
+    expect(harness.stops.length).toBeGreaterThan(0);
+  });
+
+  test("the whole name wins even late in an otherwise identical line", async () => {
+    const line = "And you can add two teaspoons of salt now Edmund";
+    expect((await wakeOver(line, line)).added).toBe(1);
+  });
+
+  function conversation() {
+    const h = makeHarness([]);
+    const m = h.orchestrator;
+    let id = 0;
+    async function hear(words: string, wake = true) {
+      h.transcripts.push(words);
+      if (wake) m.onWake({ score: 0.97 });
+      await m.onUtterance("wav", `utterance:${++id}`);
+      await tick();
+    }
+    async function answer(line: string) {
+      const turn = `turn:${id}`;
+      m.onTurnStarted(turn);
+      await m.deliver(line, turn);
+      await m.onTurnSettled(turn, "delivered");
+      expect(h.audio.at(-1)?.text).toBe(line);
+    }
+    async function finish() {
+      m.onAudioDone(false, h.audio.at(-1)!.id);
+      await tick();
+    }
+    return { h, hear, answer, finish };
+  }
+
+  test("the line at wake is remembered if playback ends before upload", async () => {
+    const { h, hear, answer, finish } = conversation();
+    await hear("Edmund, how hot?");
+    await answer(oven);
+    h.orchestrator.onWake({ score: 0.97 });
+    await finish();
+    try {
+      setSystemTime(new Date(Date.now() + 1000));
+      await hear("And set the open to 400", false);
+      expect(h.enqueued).toHaveLength(1);
+      // With the room quiet, those same words belong to the person.
+      await hear("And set the open to 400");
+      expect(h.enqueued).toHaveLength(2);
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  test("a queued sentence the speaker hasn't reached is not echo", async () => {
+    const { h, hear, answer } = conversation();
+    await hear("Edmund, how much salt?");
+    await answer(salt);
+    await h.orchestrator.speak(oven);
+    expect(h.audio).toHaveLength(2);
+    await hear("And set the oven to 400");
+    expect(h.enqueued).toHaveLength(2);
+  });
+
+  test("two audio clips in one answer still leave the mic open", async () => {
+    const { h, hear, answer, finish } = conversation();
+    await hear("Edmund, how much salt?");
+    await answer(salt);
+    await hear("how hot should it be?");
+    await finish();
+    await answer(oven);
+    await h.orchestrator.speak("Then give it ten minutes.");
+    expect(h.audio).toHaveLength(3);
+    h.orchestrator.onAudioDone(false, h.audio[1]!.id);
+    await finish();
+    expect(h.followups).toBe(1);
+  });
+
+  test("two replies to interruptions finish, then only the name reopens the mic", async () => {
+    const { h, hear, answer, finish } = conversation();
+    await hear("Edmund, how much salt?");
+    await answer(salt);
+    await hear("how hot should it be?");
+    await finish();
+    await answer(oven);
+    await hear("how long does it bake?");
+    await finish();
+    await answer("Ten minutes. Do you want a timer?");
+    await hear("what time is it");
+    expect(h.enqueued).toHaveLength(3);
+    expect(h.stops).toEqual([]);
+    expect(h.orchestrator.idle()).toBe(false);
+    await finish();
+    expect(h.orchestrator.idle()).toBe(true);
+    expect(h.followups).toBe(0);
+    expect(h.overlays.at(-1)?.phase).toBe("idle");
+    await hear("yes please", false);
+    await hear("show me the weather");
+    await hear("Edwin, what's for dinner?");
+    expect(h.enqueued).toHaveLength(3);
+    await hear("Hey Edmund");
+    expect(h.followups).toBe(1);
+    await hear("what time is it", false);
+    expect(h.enqueued.at(-1)?.message.text).toBe("what time is it");
+    expect(h.enqueued).toHaveLength(4);
+  });
+
+  test("a quiet question breaks the sequence and dropped echoes never count", async () => {
+    const { h, hear, answer, finish } = conversation();
+    await hear("Edmund, how much salt?");
+    await answer(salt);
+    await hear("add 2 teaspoons of malt");
+    await hear("how hot should it be?");
+    await finish();
+    await answer(oven);
+    await finish();
+    expect(h.followups).toBe(1);
+    try {
+      setSystemTime(new Date(Date.now() + 1500));
+      await hear("what time is it");
+      await answer("It's noon.");
+      await hear("show me the weather");
+      await finish();
+      await answer("Sunny.");
+      await finish();
+      expect(h.enqueued).toHaveLength(4);
+      expect(h.followups).toBe(2);
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  test("the brake lets a person stop the last reply, then a named question gets through", async () => {
+    const { h, hear, answer, finish } = conversation();
+    await hear("Edmund, how much salt?");
+    await answer(salt);
+    await hear("how hot?");
+    await finish();
+    await answer(oven);
+    await hear("how long?");
+    await finish();
+    await answer("Ten minutes.");
+    await hear("stop");
+    expect(h.stops).toHaveLength(1);
+    await hear("Edmund, what time is it?");
+    expect(h.enqueued.at(-1)?.message.text).toBe("what time is it?");
+    await answer("It is noon.");
+    await finish();
+    expect(h.followups).toBe(1);
+  });
+
+  test("a lost playback report holds nothing back past the line and a little", async () => {
+    const timing = MirrorOrchestrator as unknown as { REPORT_GRACE_MS: number };
+    const was = timing.REPORT_GRACE_MS;
+    timing.REPORT_GRACE_MS = 30;
+    try {
+      const harness = makeHarness(["open the conversation"]);
+      await harness.orchestrator.onUtterance("wav", "utterance:open");
+      harness.orchestrator.onTurnStarted("turn:one");
+      await harness.orchestrator.deliver(salt, "turn:one");
+      await harness.orchestrator.onTurnSettled("turn:one", "delivered");
+      expect(harness.orchestrator.idle()).toBe(false);
+      // Not audio with a header, so timed by its words: 100 ms a letter.
+      await Bun.sleep(salt.length * 100 + 300);
+      expect(harness.orchestrator.idle()).toBe(true);
+    } finally {
+      timing.REPORT_GRACE_MS = was;
+    }
+  }, 10_000);
+
+  test("a line's time is read from its audio", () => {
+    const wav = Buffer.alloc(44 + 96_000);
+    wav.write("RIFF", 0);
+    wav.writeUInt32LE(48_000, 28);
+    expect(Math.round(playsForMs(wav.toString("base64"), "any words") / 100)).toBe(20);
+  });
+});
+
 async function tick(): Promise<void> {
   await Promise.resolve();
   await Promise.resolve();
@@ -666,9 +1072,23 @@ describe("MirrorOrchestrator false-wake rejection", () => {
     await tick();
 
     expect(harness.enqueued).toHaveLength(0);
-    // And the glass goes back to idle rather than sitting on the spinner the
-    // Pi projected when it uploaded the capture.
-    expect(harness.overlays.at(-1)).toMatchObject({ phase: "idle" });
+    // A whole sentence does not just vanish: the glass says why, and nothing
+    // is left spinning.
+    const last = harness.overlays.at(-1) as { phase: string; messages: Array<{ text: string }> };
+    expect(last.phase).toBe("responding");
+    expect(last.messages.at(-1)?.text).toContain("not my name");
+    expect(harness.audio).toHaveLength(0);
+  });
+
+  test("a scrap with no name leaves only a short sign", async () => {
+    const harness = makeHarness("the second one");
+    harness.orchestrator.onWake();
+    await harness.orchestrator.onUtterance("wav", "utterance:scrap");
+    await tick();
+
+    expect(harness.overlays.at(-1)).toMatchObject({
+      messages: [{ text: "Didn't catch that." }],
+    });
   });
 
   test("a wake capture that names him runs, with the name stripped", async () => {

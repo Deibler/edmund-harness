@@ -5,7 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /**
- * Warm local speech — Kokoro synthesis and Whisper recognition — as one
+ * Warm local speech — Kokoro synthesis and Parakeet or Whisper recognition — as one
  * supervised Python sidecar.
  *
  * Measured on this Mac (M4, ONNX fp32, CPU provider) against the OpenRouter
@@ -53,6 +53,8 @@ type PendingRequest = {
 type PendingText = {
   resolve: (value: string | null) => void;
   timer: ReturnType<typeof setTimeout>;
+  /** Set for recognition: when the recording was handed over, for the log. */
+  asked?: number;
 };
 
 export type KokoroAudio = {
@@ -104,6 +106,10 @@ export type SpeechSidecarOptions = {
 };
 
 export class SpeechSidecar {
+  /** Checked on each boot. A channel using another voice can wait until
+   * its first Kokoro request to load the graph, even after an idle unload. */
+  deferKokoro: () => boolean = () => false;
+
   private readonly tag: string;
   private readonly pythonBin: string;
   private readonly scriptPath: string;
@@ -159,7 +165,7 @@ export class SpeechSidecar {
       ["script", this.scriptPath],
     ];
     // Kokoro's graph and voices are files of ours; Phonon's model is ptts's.
-    if (this.engine === "kokoro")
+    if (this.engine === "kokoro" && !this.deferKokoro())
       needed.push(["model", this.modelPath], ["voices", this.voicesPath]);
     return needed
       .filter(([, path]) => !existsSync(path))
@@ -244,11 +250,11 @@ export class SpeechSidecar {
   /**
    * Recognize an utterance locally, or return null so the caller falls back.
    *
-   * Measured on this Mac against six mirror-style phrases: 0.25s and a 0% word
-   * error rate with base.en, versus roughly a second for the hosted round trip.
+   * About 0.2s with Parakeet and 0.25s with base.en on a quiet Mac, against
+   * roughly a second for the hosted round trip.
    * Like synthesis, it never throws — losing local STT costs latency, not a turn.
    */
-  async transcribe(wavBase64: string): Promise<string | null> {
+  async transcribe(wavBase64: string, prompt?: string): Promise<string | null> {
     // A blank model is an explicit opt-out: keep local synthesis, use the
     // hosted recognizer.
     if (this.stopped || !wavBase64 || !this.sttModel) return null;
@@ -256,17 +262,19 @@ export class SpeechSidecar {
     if (!this.proc?.stdin.writable) return null;
 
     const id = `s${++this.sequence}`;
+    const asked = performance.now();
     return new Promise<string | null>((resolvePromise) => {
       const timer = setTimeout(() => {
         this.pendingText.delete(id);
         console.warn(`[${this.tag}] local stt timed out after ${REQUEST_TIMEOUT_MS}ms`);
-        this.restart("stt request timed out");
+        // A stuck recognizer must not take a sentence being spoken down with it.
+        if (this.pending.size === 0) this.restart("stt request timed out");
         resolvePromise(null);
       }, REQUEST_TIMEOUT_MS);
       timer.unref?.();
-      this.pendingText.set(id, { resolve: resolvePromise, timer });
+      this.pendingText.set(id, { resolve: resolvePromise, timer, asked });
       try {
-        this.proc?.stdin.write(`${JSON.stringify({ id, stt: true, wav: wavBase64 })}\n`);
+        this.proc?.stdin.write(`${JSON.stringify({ id, stt: true, wav: wavBase64, prompt })}\n`);
       } catch (err) {
         this.settleText(id, null);
         console.warn(`[${this.tag}] local stt write failed: ${safeError(err)}`);
@@ -350,6 +358,7 @@ export class SpeechSidecar {
           stdio: ["pipe", "pipe", "pipe"],
           env: {
             ...process.env,
+            KOKORO_LAZY: this.deferKokoro() ? "1" : "0",
             KOKORO_MODEL: this.modelPath,
             KOKORO_VOICES: this.voicesPath,
             KOKORO_VOICE: this.defaultVoice,
@@ -473,6 +482,9 @@ export class SpeechSidecar {
       ms?: unknown;
       text?: unknown;
       voices?: unknown;
+      stt?: unknown;
+      queued_ms?: unknown;
+      audio_ms?: unknown;
     };
     try {
       message = JSON.parse(line);
@@ -491,7 +503,7 @@ export class SpeechSidecar {
         const detail =
           typeof message.detail === "string"
             ? message.detail
-            : `phonemes=${String(message.g2p ?? "espeak")}`;
+            : `phonemes=${String(message.g2p ?? "espeak")}${message.stt ? ` stt=${String(message.stt)}` : ""}`;
         console.log(`[${this.tag}] ${this.engine} ready ${detail}`);
         settleBoot(true);
       } else settleBoot(false, String(message.error ?? "unknown boot failure"));
@@ -513,6 +525,11 @@ export class SpeechSidecar {
         return;
       }
       this.postBootCrashes = 0;
+      // Times only, never words: a slow turn can be traced to its cause.
+      const asked = this.pendingText.get(id)?.asked ?? performance.now();
+      console.log(
+        `[${this.tag}] local stt ${Math.round(performance.now() - asked)}ms (recognizer ${Number(message.ms)}ms, queued ${Number(message.queued_ms)}ms, audio ${(Number(message.audio_ms) / 1000).toFixed(1)}s)`,
+      );
       this.settleText(id, message.text.trim());
       return;
     }

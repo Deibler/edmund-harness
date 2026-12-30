@@ -1,6 +1,7 @@
 import type { Config } from "../../../src/config/config.ts";
 import { mirrorConfig } from "../config.ts";
 import { contractDigest } from "./contract.ts";
+import { frameForOlderScreen } from "./older-screen.ts";
 import {
   type AgentFrame,
   AgentFrameSchema,
@@ -17,18 +18,40 @@ export type MirrorDelivery = {
   error?: string;
 };
 
+/** What the screen knows about a recording beyond the sound itself. */
+export type MirrorCapture = {
+  unsure?: boolean;
+  closed?: string;
+  quietMs?: number;
+  atMs?: number;
+};
+
 type MirrorEventHandlers = {
-  onWake?: (detection?: { score?: number; label?: string }) => void;
-  onUtterance?: (wavBase64: string, eventId: string) => void | Promise<void>;
-  onAudioDone?: (error: boolean, requestId: string, detail?: string) => void;
-  onListenTimeout?: () => void;
+  onWake?: (detection?: { score?: number; label?: string; unsure?: boolean }) => void;
+  onUtterance?: (
+    wavBase64: string,
+    eventId: string,
+    capture?: MirrorCapture,
+  ) => void | Promise<void>;
+  onAudioDone?: (
+    error: boolean,
+    requestId: string,
+    detail?: string,
+    playback?: { queuedMs?: number; playedMs?: number },
+  ) => void;
+  onListenTimeout?: (capture?: { unsure?: boolean; followup?: boolean }) => void;
+  /** A connection to the Pi has just opened. */
+  onConnect?: () => void;
   onScreenStatus?: (connected: boolean) => void;
-  onSpeakText?: (text: string, requestId: string) => Promise<MirrorDelivery>;
+  onMic?: (present: boolean, detail?: string) => void;
+  onSpeakText?: (text: string, requestId: string, askedAtMs: number) => Promise<MirrorDelivery>;
   onCloseConversation?: (requestId: string) => void;
 };
 
 const OUTBOX_DRAIN_MS = 300;
 const OUTBOX_RETRY_MS = 2_000;
+/** How long a first picture with new cards in it waits to hear what the screen is. */
+const HELLO_WAIT_MS = 1_000;
 const EXPIRY_SWEEP_MS = 15_000;
 const HEARTBEAT_MS = 15_000;
 const LIVENESS_TIMEOUT_MS = 45_000;
@@ -65,6 +88,11 @@ export class MirrorBridge {
   private lastInboundAt = 0;
   private snapshotId: string | null = null;
   private synced = false;
+  /**
+   * Whether the screen on this connection can draw `blocks`. Only its own
+   * report of our contract says so; until then it is taken for an older one.
+   */
+  private screenDrawsBlocks = false;
   private stopped = false;
   private sweepFailing = false;
 
@@ -153,6 +181,8 @@ export class MirrorBridge {
       format: "mp3" | "wav" | "aac" | "ogg";
       text?: string;
       messageId?: string;
+      caption?: string;
+      captionFrom?: number;
     },
     id = mirrorFrameId("audio"),
   ): Promise<MirrorDelivery> {
@@ -164,6 +194,7 @@ export class MirrorBridge {
       format: data.format,
       ...(data.text ? { text: data.text } : {}),
       ...(data.messageId ? { messageId: data.messageId } : {}),
+      ...(data.caption ? { caption: data.caption, captionFrom: data.captionFrom ?? 0 } : {}),
     });
   }
 
@@ -223,10 +254,19 @@ export class MirrorBridge {
       this.reconnectMs = RECONNECT_MIN_MS;
       this.lastInboundAt = Date.now();
       this.synced = false;
+      this.screenDrawsBlocks = false;
       console.log(
         `[mirror] connected to ${mirrorConfig(this.config).host}:${mirrorConfig(this.config).port}`,
       );
-      void this.pushSnapshot();
+      this.handlers.onConnect?.();
+      if (!this.holdsBlocks()) {
+        void this.pushSnapshot();
+        return;
+      }
+      // Sent now, a new screen would get the plain version first and flash.
+      setTimeout(() => {
+        if (generation === this.generation && !this.synced) void this.pushSnapshot();
+      }, HELLO_WAIT_MS).unref?.();
     });
     ws.addEventListener("close", () => {
       if (generation !== this.generation) return;
@@ -282,10 +322,18 @@ export class MirrorBridge {
 
   private handle(event: PiEvent): void {
     switch (event.type) {
-      case "hello":
+      case "hello": {
         this.checkContract(event.contract);
-        if (!this.synced && !this.snapshotId) void this.pushSnapshot();
+        const draws = event.contract === contractDigest();
+        const changed = draws !== this.screenDrawsBlocks;
+        this.screenDrawsBlocks = draws;
+        // What was already sent went out in the other kinds: send it again.
+        if (changed && (this.synced || this.snapshotId) && this.holdsBlocks()) {
+          this.snapshotId = null;
+          void this.pushSnapshot();
+        } else if (!this.synced && !this.snapshotId) void this.pushSnapshot();
         break;
+      }
       case "ack": {
         if (event.replyTo === this.snapshotId) {
           this.snapshotId = null;
@@ -316,24 +364,50 @@ export class MirrorBridge {
         break;
       }
       case "wake":
-        this.handlers.onWake?.({ score: event.score, label: event.label });
+        this.handlers.onWake?.({
+          score: event.score,
+          label: event.label,
+          ...(event.unsure ? { unsure: true } : {}),
+        });
         break;
       case "utterance":
-        void this.handlers.onUtterance?.(event.data, event.id);
+        // Proof of life for the screen, which otherwise hears nothing until
+        // the recording has been transcribed.
+        void this.sendTransient({ v: 2, id: mirrorFrameId("ping"), type: "ping", at: Date.now() });
+        void this.handlers.onUtterance?.(event.data, event.id, {
+          unsure: event.unsure,
+          closed: event.closed,
+          quietMs: event.quietMs,
+          atMs: event.atMs,
+        });
         break;
       case "audio_done":
-        this.handlers.onAudioDone?.(event.status === "error", event.replyTo, event.error);
+        this.handlers.onAudioDone?.(event.status === "error", event.replyTo, event.error, {
+          queuedMs: event.queuedMs,
+          playedMs: event.playedMs,
+        });
         break;
       case "wake_timeout":
       case "followup_timeout":
-        this.handlers.onListenTimeout?.();
+        this.handlers.onListenTimeout?.({
+          unsure: event.unsure,
+          followup: event.type === "followup_timeout",
+        });
         break;
       case "screen_status":
         this.handlers.onScreenStatus?.(event.connected);
         break;
+      case "mic_missing":
+      case "mic_ok":
+        this.handlers.onMic?.(event.type === "mic_ok", event.detail);
+        break;
       case "pong":
         break;
     }
+  }
+
+  private holdsBlocks(): boolean {
+    return this.store.listContent().some((content) => content.component === "blocks");
   }
 
   /**
@@ -373,6 +447,7 @@ export class MirrorBridge {
       page: snapshot.page,
       rotation: snapshot.rotation,
       contents: snapshot.contents,
+      ...(mirrorConfig(this.config).unsure_wakes ? { features: ["unsure"] } : {}),
     };
     this.snapshotId = frame.id;
     const delivery = await this.sendTransient(frame);
@@ -380,6 +455,11 @@ export class MirrorBridge {
       this.snapshotId = null;
       this.synced = false;
     }
+  }
+
+  /** Send what is waiting now, for a screen that must not wait for the timer. */
+  flush(): void {
+    void this.drainOutbox();
   }
 
   private async drainOutbox(): Promise<void> {
@@ -437,7 +517,7 @@ export class MirrorBridge {
     this.inflightOutbox.add(row.messageId);
     this.store.noteOutboxAttempt(row.messageId);
     try {
-      const delivery = await this.handlers.onSpeakText?.(decoded.text, decoded.id);
+      const delivery = await this.handlers.onSpeakText?.(decoded.text, decoded.id, row.createdAtMs);
       if (delivery?.delivered || delivery?.suppressed) {
         this.store.acknowledgeOutbox(row.messageId);
       }
@@ -474,7 +554,9 @@ export class MirrorBridge {
       timer.unref?.();
       this.pendingAcks.set(parsed.data.id, { timer, resolve });
       try {
-        this.ws!.send(JSON.stringify(parsed.data));
+        this.ws!.send(
+          JSON.stringify(this.screenDrawsBlocks ? parsed.data : frameForOlderScreen(parsed.data)),
+        );
       } catch (err) {
         clearTimeout(timer);
         this.pendingAcks.delete(parsed.data.id);
