@@ -1,5 +1,4 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,26 +9,13 @@ import {
   prepareResting,
   restingCrop,
 } from "../integrations/mirror/src/resting.ts";
+import { hasFfmpeg, samplePhoto } from "./helpers/photo.ts";
 
 const NOW = Date.parse("2026-03-04T15:00:00Z");
 const root = mkdtempSync(join(tmpdir(), "resting-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-const source = join(root, "photo.jpg");
-execFileSync("ffmpeg", [
-  "-loglevel",
-  "error",
-  "-y",
-  "-f",
-  "lavfi",
-  "-i",
-  "testsrc2=size=1536x864",
-  "-frames:v",
-  "1",
-  "-q:v",
-  "2",
-  source,
-]);
+const source = await samplePhoto(join(root, "photo.jpg"), 1536, 864);
 const look: Look = {
   width: 1536,
   height: 864,
@@ -82,22 +68,25 @@ describe("resting news", () => {
     expect(gentle("x".repeat(73))).toBe(false);
   });
 
-  test("puts one gentle story up with its picture, and takes turns next time", async () => {
-    const w = world(
-      feed(["Wildfire spreads", "An old pear tree fruits again", "A new moth is found"]),
-    );
-    expect(await prepareResting(w.deps)).toBe("shown");
-    expect(await prepareResting(w.deps)).toBe("shown");
-    const shown = w.put.map((c) => c.props.stories[0].headline);
-    expect(shown).toEqual(["An old pear tree fruits again", "A new moth is found"]);
-    expect(w.put[0]).toMatchObject({
-      id: RESTING_ID,
-      component: "story_list",
-      lifespan: "session",
-      expiresAtMs: NOW + 3 * 3_600_000,
-    });
-    expect(w.put[0]!.props.stories[0]).toMatchObject({ source: "NASA", age: "2 hr ago" });
-  });
+  test.skipIf(!hasFfmpeg)(
+    "puts one gentle story up with its picture, and takes turns next time",
+    async () => {
+      const w = world(
+        feed(["Wildfire spreads", "An old pear tree fruits again", "A new moth is found"]),
+      );
+      expect(await prepareResting(w.deps)).toBe("shown");
+      expect(await prepareResting(w.deps)).toBe("shown");
+      const shown = w.put.map((c) => c.props.stories[0].headline);
+      expect(shown).toEqual(["An old pear tree fruits again", "A new moth is found"]);
+      expect(w.put[0]).toMatchObject({
+        id: RESTING_ID,
+        component: "story_list",
+        lifespan: "session",
+        expiresAtMs: NOW + 3 * 3_600_000,
+      });
+      expect(w.put[0]!.props.stories[0]).toMatchObject({ source: "NASA", age: "2 hr ago" });
+    },
+  );
 
   test("with nothing gentle there is no news picture", async () => {
     const w = world(feed(["Storm warnings widen"]));

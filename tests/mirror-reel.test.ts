@@ -1,5 +1,4 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,6 +24,7 @@ import {
 } from "../integrations/mirror/src/reel.ts";
 import { MirrorStore } from "../integrations/mirror/src/store.ts";
 import type { Config } from "../src/config/config.ts";
+import { hasFfmpeg, samplePhoto } from "./helpers/photo.ts";
 
 const NOW = Date.parse("2026-03-04T15:00:00Z");
 const root = mkdtempSync(join(tmpdir(), "reel-"));
@@ -164,22 +164,9 @@ const story = (title: string, i: number): Story => ({
   motion: "drift-left",
 });
 
+const picture = await samplePhoto(join(root, "picture.jpg"), 1500, 1000);
+
 describe("preparing", () => {
-  const picture = join(root, "picture.jpg");
-  execFileSync("ffmpeg", [
-    "-loglevel",
-    "error",
-    "-y",
-    "-f",
-    "lavfi",
-    "-i",
-    "testsrc2=size=1500x1000",
-    "-frames:v",
-    "1",
-    "-q:v",
-    "2",
-    picture,
-  ]);
   const web = (titles: string[]) =>
     (async (url: string) =>
       url.endsWith(".jpg")
@@ -199,62 +186,68 @@ describe("preparing", () => {
       feeds: [{ name: "Paper", url: "https://news.example/rss" }],
     });
 
-  test("cuts, uploads and stores a whole reel; a failure keeps the last good one", async () => {
-    const dir = join(root, "prepare");
-    const good = await run(dir, web(TITLES));
-    expect(good.ok).toBe(true);
-    expect(readReel(dir)!.stories).toHaveLength(8);
+  test.skipIf(!hasFfmpeg)(
+    "cuts, uploads and stores a whole reel; a failure keeps the last good one",
+    async () => {
+      const dir = join(root, "prepare");
+      const good = await run(dir, web(TITLES));
+      expect(good.ok).toBe(true);
+      expect(readReel(dir)!.stories).toHaveLength(8);
 
-    const dead = (async () => new Response("", { status: 503 })) as unknown as typeof fetch;
-    expect((await run(dir, dead)).ok).toBe(false);
-    const unreachable = await run(dir, web(TITLES), async () => {
-      throw new Error("no mirror");
-    });
-    expect(unreachable.ok).toBe(false);
-    expect(readReel(dir)!.stories).toHaveLength(8);
-  });
-
-  test("after a new set, asks the mirror to keep its pictures and the last set's", async () => {
-    const config = configAt("tidy");
-    const asked: (string[] | undefined)[] = [];
-    let set = 0;
-    let uploaded = 0;
-    const mirror = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch: async (request) => {
-        const url = new URL(request.url);
-        if (url.pathname === "/asset/newsreel/keep") {
-          asked.push(((await request.json()) as { keep?: string[] }).keep);
-          return Response.json({ ok: true });
-        }
-        expect(url.searchParams.get("set")).toBe("newsreel");
-        uploaded += 1;
-        return Response.json({ ok: true, url: `${url.origin}/asset/s${set}-${uploaded}.jpg` });
-      },
-    });
-    const at = configAt("tidy", mirror.port);
-    const next = () => {
-      set += 1;
-      uploaded = 0;
-      return prepareNewsreel(at, {
-        fetch: web(TITLES),
-        look: async () => look(),
-        now: () => NOW,
-        feeds: [{ name: "Paper", url: "https://news.example/rss" }],
+      const dead = (async () => new Response("", { status: 503 })) as unknown as typeof fetch;
+      expect((await run(dir, dead)).ok).toBe(false);
+      const unreachable = await run(dir, web(TITLES), async () => {
+        throw new Error("no mirror");
       });
-    };
-    const of = (n: number) => TITLES.map((_, i) => `s${n}-${i + 1}.jpg`);
-    for (let i = 0; i < 3; i += 1) expect((await next()).ok).toBe(true);
-    mirror.stop(true);
-    // Each cycle first asks whether it can tidy, then names what stays.
-    expect(asked.filter(Boolean).map((keep) => keep!.sort())).toEqual([
-      of(1),
-      [...of(1), ...of(2)],
-      [...of(2), ...of(3)],
-    ]);
-    expect(readReel(readyDir(config))!.stories).toHaveLength(8);
-  });
+      expect(unreachable.ok).toBe(false);
+      expect(readReel(dir)!.stories).toHaveLength(8);
+    },
+  );
+
+  test.skipIf(!hasFfmpeg)(
+    "after a new set, asks the mirror to keep its pictures and the last set's",
+    async () => {
+      const config = configAt("tidy");
+      const asked: (string[] | undefined)[] = [];
+      let set = 0;
+      let uploaded = 0;
+      const mirror = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch: async (request) => {
+          const url = new URL(request.url);
+          if (url.pathname === "/asset/newsreel/keep") {
+            asked.push(((await request.json()) as { keep?: string[] }).keep);
+            return Response.json({ ok: true });
+          }
+          expect(url.searchParams.get("set")).toBe("newsreel");
+          uploaded += 1;
+          return Response.json({ ok: true, url: `${url.origin}/asset/s${set}-${uploaded}.jpg` });
+        },
+      });
+      const at = configAt("tidy", mirror.port);
+      const next = () => {
+        set += 1;
+        uploaded = 0;
+        return prepareNewsreel(at, {
+          fetch: web(TITLES),
+          look: async () => look(),
+          now: () => NOW,
+          feeds: [{ name: "Paper", url: "https://news.example/rss" }],
+        });
+      };
+      const of = (n: number) => TITLES.map((_, i) => `s${n}-${i + 1}.jpg`);
+      for (let i = 0; i < 3; i += 1) expect((await next()).ok).toBe(true);
+      mirror.stop(true);
+      // Each cycle first asks whether it can tidy, then names what stays.
+      expect(asked.filter(Boolean).map((keep) => keep!.sort())).toEqual([
+        of(1),
+        [...of(1), ...of(2)],
+        [...of(2), ...of(3)],
+      ]);
+      expect(readReel(readyDir(config))!.stories).toHaveLength(8);
+    },
+  );
 
   test("sends no pictures to a mirror that cannot remove old ones", async () => {
     const paths: string[] = [];

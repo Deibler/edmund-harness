@@ -1,5 +1,4 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +11,7 @@ import {
   showAhead,
 } from "../integrations/mirror/src/ahead.ts";
 import { MirrorComponentSpecSchema } from "../integrations/mirror/src/protocol.ts";
+import { hasFfmpeg, samplePhoto } from "./helpers/photo.ts";
 
 const NOW = new Date(2026, 2, 4, 15, 0).getTime();
 const root = mkdtempSync(join(tmpdir(), "ahead-"));
@@ -19,19 +19,7 @@ afterAll(() => rmSync(root, { recursive: true, force: true }));
 const config = (name: string) => ({ paths: { data_dir: join(root, name) } }) as never;
 const dir = (name: string) => join(root, name, "mirror", "ready");
 
-const photo = join(root, "dish.jpg");
-execFileSync("ffmpeg", [
-  "-loglevel",
-  "error",
-  "-y",
-  "-f",
-  "lavfi",
-  "-i",
-  "testsrc2=size=1200x900",
-  "-frames:v",
-  "1",
-  photo,
-]);
+const photo = await samplePhoto(join(root, "dish.jpg"), 1200, 900);
 
 function glass() {
   const put: any[] = [];
@@ -62,32 +50,35 @@ describe("dinner, made ahead", () => {
     });
   });
 
-  test("shows the recipe's photo, uploading it once, and keeps it from the tidying", async () => {
-    let uploads = 0;
-    const deps = {
-      dir: dir("a"),
-      now: NOW,
-      tonight: async () => ({ name: "Tomato rigatoni", minutes: 35, eat: "18:30", photo }),
-      upload: async () => `http://127.0.0.1:8789/asset/dish${++uploads}.jpg`,
-    };
-    await prepareDinner(deps);
-    await prepareDinner(deps);
-    expect(uploads).toBe(1);
-    expect(aheadPictures(dir("a"))).toEqual(["dish1.jpg"]);
-    const { put, store } = glass();
-    const out = showAhead({ store, config: config("a"), now: NOW }, "dinner");
-    expect(out).toMatchObject({ ok: true, seconds: 60 });
-    expect(put[0]).toMatchObject({
-      id: "ready:dinner",
-      presentation: "page",
-      expiresAtMs: NOW + 60_000,
-    });
-    const spec = MirrorComponentSpecSchema.parse({
-      component: "text_block",
-      props: put[0].props,
-    }) as any;
-    expect(spec.props.dinner.photo).toBe("http://127.0.0.1:8789/asset/dish1.jpg");
-  });
+  test.skipIf(!hasFfmpeg)(
+    "shows the recipe's photo, uploading it once, and keeps it from the tidying",
+    async () => {
+      let uploads = 0;
+      const deps = {
+        dir: dir("a"),
+        now: NOW,
+        tonight: async () => ({ name: "Tomato rigatoni", minutes: 35, eat: "18:30", photo }),
+        upload: async () => `http://127.0.0.1:8789/asset/dish${++uploads}.jpg`,
+      };
+      await prepareDinner(deps);
+      await prepareDinner(deps);
+      expect(uploads).toBe(1);
+      expect(aheadPictures(dir("a"))).toEqual(["dish1.jpg"]);
+      const { put, store } = glass();
+      const out = showAhead({ store, config: config("a"), now: NOW }, "dinner");
+      expect(out).toMatchObject({ ok: true, seconds: 60 });
+      expect(put[0]).toMatchObject({
+        id: "ready:dinner",
+        presentation: "page",
+        expiresAtMs: NOW + 60_000,
+      });
+      const spec = MirrorComponentSpecSchema.parse({
+        component: "text_block",
+        props: put[0].props,
+      }) as any;
+      expect(spec.props.dinner.photo).toBe("http://127.0.0.1:8789/asset/dish1.jpg");
+    },
+  );
 
   test("a photo that will not send still leaves a screen", async () => {
     await prepareDinner({
@@ -125,19 +116,7 @@ describe("dinner, made ahead", () => {
   });
 });
 
-const crest = join(root, "crest.png");
-execFileSync("ffmpeg", [
-  "-loglevel",
-  "error",
-  "-y",
-  "-f",
-  "lavfi",
-  "-i",
-  "color=c=red:size=500x500",
-  "-frames:v",
-  "1",
-  crest,
-]);
+const crest = await samplePhoto(join(root, "crest.png"), 500, 500);
 
 const side = (homeAway: string, abbr: string, score: string) => ({
   homeAway,
@@ -193,35 +172,38 @@ async function game(name: string, fetch: never, teams = ["nba/har"]) {
 }
 
 describe("the game, made ahead", () => {
-  test("before it starts: both teams, the time, their art and a photo", async () => {
-    const about = (teams: string[], n: number) => ({
-      published: `2026-03-04T1${n}:00:00Z`,
-      categories: teams.map((teamId) => ({ type: "team", teamId })),
-      images: [{ name: "A photo", url: `https://img.example/photo/2026/r${n}_600x400_3-2.jpg` }],
-    });
-    // The newest is a league-wide story: its picture is somebody else's team.
-    const photos = [about(["HAR", "XYZ", "QRS"], 3), about(["HAR", "FOX"], 1)];
-    const g = await game("g1", sports(board("pre"), photos));
-    expect(g.shown).toMatchObject({
-      away: { name: "Harbors", color: "#008348" },
-      home: { name: "Foxes" },
-      time: "8:00",
-      when: "tonight",
-    });
-    expect(g.shown.photo).toBeDefined();
-    expect(
-      JSON.parse(readFileSync(join(dir("g1"), "game.json"), "utf8")).pictures[
-        "https://img.example/photo/2026/r1_1296x864_3-2.jpg"
-      ],
-    ).toBeDefined();
-    expect(g.shown.away.logo).toBeDefined();
-    expect(g.shown.away.score).toBeUndefined();
-    expect(g.next).toBe(120_000);
-    expect(aheadPictures(dir("g1"))).toHaveLength(3);
-    expect(
-      MirrorComponentSpecSchema.parse({ component: "text_block", props: g.put[0].props }),
-    ).toBeDefined();
-  });
+  test.skipIf(!hasFfmpeg)(
+    "before it starts: both teams, the time, their art and a photo",
+    async () => {
+      const about = (teams: string[], n: number) => ({
+        published: `2026-03-04T1${n}:00:00Z`,
+        categories: teams.map((teamId) => ({ type: "team", teamId })),
+        images: [{ name: "A photo", url: `https://img.example/photo/2026/r${n}_600x400_3-2.jpg` }],
+      });
+      // The newest is a league-wide story: its picture is somebody else's team.
+      const photos = [about(["HAR", "XYZ", "QRS"], 3), about(["HAR", "FOX"], 1)];
+      const g = await game("g1", sports(board("pre"), photos));
+      expect(g.shown).toMatchObject({
+        away: { name: "Harbors", color: "#008348" },
+        home: { name: "Foxes" },
+        time: "8:00",
+        when: "tonight",
+      });
+      expect(g.shown.photo).toBeDefined();
+      expect(
+        JSON.parse(readFileSync(join(dir("g1"), "game.json"), "utf8")).pictures[
+          "https://img.example/photo/2026/r1_1296x864_3-2.jpg"
+        ],
+      ).toBeDefined();
+      expect(g.shown.away.logo).toBeDefined();
+      expect(g.shown.away.score).toBeUndefined();
+      expect(g.next).toBe(120_000);
+      expect(aheadPictures(dir("g1"))).toHaveLength(3);
+      expect(
+        MirrorComponentSpecSchema.parse({ component: "text_block", props: g.put[0].props }),
+      ).toBeDefined();
+    },
+  );
 
   test("a tie in overtime shows both scores and stays longer", async () => {
     const g = await game("g2", sports(board("in", ["128", "128"])));
@@ -252,32 +234,35 @@ describe("the shopping list, made ahead", () => {
     Array.from({ length: n }, (_, i) => ({ text: `Thing ${i}` }));
   const jpeg = () => readFileSync(photo);
 
-  test("every item, a picture paid for once per set, and time to turn the pages", async () => {
-    let painted = 0;
-    const deps = {
-      dir: dir("s1"),
-      now: NOW,
-      items: items(14),
-      upload: async () => "http://127.0.0.1:8789/asset/g.jpg",
-      paint: async () => {
-        painted++;
-        return jpeg();
-      },
-    };
-    await prepareShopping(deps);
-    await prepareShopping(deps);
-    expect(painted).toBe(1);
-    const { put, store } = glass();
-    expect(showAhead({ store, config: config("s1"), now: NOW }, "shopping")).toMatchObject({
-      ok: true,
-      seconds: 60,
-    });
-    expect(put[0]).toMatchObject({ id: "ready:shopping", component: "text_block" });
-    expect(put[0].props.list.items).toHaveLength(14);
-    expect(
-      MirrorComponentSpecSchema.parse({ component: "text_block", props: put[0].props }),
-    ).toBeDefined();
-  });
+  test.skipIf(!hasFfmpeg)(
+    "every item, a picture paid for once per set, and time to turn the pages",
+    async () => {
+      let painted = 0;
+      const deps = {
+        dir: dir("s1"),
+        now: NOW,
+        items: items(14),
+        upload: async () => "http://127.0.0.1:8789/asset/g.jpg",
+        paint: async () => {
+          painted++;
+          return jpeg();
+        },
+      };
+      await prepareShopping(deps);
+      await prepareShopping(deps);
+      expect(painted).toBe(1);
+      const { put, store } = glass();
+      expect(showAhead({ store, config: config("s1"), now: NOW }, "shopping")).toMatchObject({
+        ok: true,
+        seconds: 60,
+      });
+      expect(put[0]).toMatchObject({ id: "ready:shopping", component: "text_block" });
+      expect(put[0].props.list.items).toHaveLength(14);
+      expect(
+        MirrorComponentSpecSchema.parse({ component: "text_block", props: put[0].props }),
+      ).toBeDefined();
+    },
+  );
 
   test("a changing list buys three pictures a day at most, even when sends fail", async () => {
     let painted = 0;
