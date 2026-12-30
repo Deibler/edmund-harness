@@ -95,7 +95,6 @@ const results: Result[] = await Promise.all(
         const res = await askJev(state, questions, {
           apiKey: config.keys.openrouter,
           model,
-          zeroRetention: true,
         });
         cost += res.cost;
         byModel[model] = {

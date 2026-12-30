@@ -137,7 +137,6 @@ export async function askChipIn(
           // A line that comes late is worse than none.
           tries: 2,
           attemptTimeoutMs: 4000,
-          zeroRetention: true,
         });
         cost += res.cost;
         const kind = CHIP_IN_KINDS.find((k) => k === res.answers.kind);

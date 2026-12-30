@@ -404,6 +404,16 @@ describe("asking the model once", () => {
     expect(zero.count()).toBe(1);
   });
 
+  test("only an endpoint that keeps nothing may answer, whoever is asking", async () => {
+    let body: { provider?: unknown } = {};
+    const doFetch = (async (_url: string, init: RequestInit) => {
+      body = JSON.parse(String(init.body));
+      return Response.json({ answers: { a: { type: "noul", noul: 0.5 } } });
+    }) as unknown as typeof fetch;
+    await askJev({}, q, { apiKey: "k", model: "m", fetch: doFetch });
+    expect(body.provider).toEqual({ zdr: true, data_collection: "deny" });
+  });
+
   test("the suggester asks for exactly that: one try, no longer than the turn will wait", () => {
     const src = readFileSync(join(import.meta.dir, "..", "src", "skills", "suggest.ts"), "utf8");
     expect(src).toContain("tries: 1,");

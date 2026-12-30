@@ -656,7 +656,6 @@ export class AddressChecker {
           // up on in seconds. p95 is 0.35 s for both (2026-12-30).
           tries: 3,
           attemptTimeoutMs: 4000,
-          zeroRetention: true,
         }).then((res) => {
           const scores = {
             addressed: Number(res.answers.addressed),

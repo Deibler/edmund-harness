@@ -450,7 +450,7 @@ Where the files are and what each channel holds is in [operations](operations.md
 A decision model reads each incoming message against the skills the
 conversation has and names one in the turn's envelope when it is sure enough.
 Off by default: it sends the text of every incoming message to the model's
-provider, and needs `[keys].openrouter`. See `docs/skills.md`.
+provider (only an endpoint that keeps nothing may answer), and needs `[keys].openrouter`. See `docs/skills.md`.
 
 | Key | Default | Meaning |
 |---|---|---|

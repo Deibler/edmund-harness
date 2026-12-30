@@ -242,6 +242,5 @@ It never holds the text: chat.db has that.
 In `shadow` or `on` mode, each candidate sends both models (through OpenRouter) the text of
 the new message and the eight before it, the assistant's names, and the
 senders as letters. No handles are sent, and no member names beyond what the
-texts already contain. Only endpoints that keep nothing are allowed
-(`zeroRetention` in `src/jev/client.ts`): a model without one refuses the
-request. A check costs about $0.0001 and takes about a quarter of a second.
+texts already contain. Only endpoints that keep nothing are allowed, as for
+everything `src/jev/client.ts` sends: a model without one refuses the request. A check costs about $0.0001 and takes about a quarter of a second.
