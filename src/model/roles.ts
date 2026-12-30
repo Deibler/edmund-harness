@@ -35,6 +35,8 @@ export function cliModelRoles(config: Config): ModelRole[] {
     ["[evals].probe_model", config.evals?.probe_model],
     ["[skill_curator].model", config.skill_curator?.model],
     ["[webchat].words_model", config.webchat?.words_model],
+    ["[web_search].openai_model", config.web_search?.openai_model],
+    ["[web_search].claude_model", config.web_search?.claude_model],
     ["[mirror].model", intSettings.mirror(config).model],
   ];
   return named
@@ -58,6 +60,8 @@ export const CLI_MODEL_SETTINGS = [
   "evals.probe_model",
   "skill_curator.model",
   "webchat.words_model",
+  "web_search.openai_model",
+  "web_search.claude_model",
 ] as const;
 
 /** The models set here that run on Codex, as one phrase for a message. */

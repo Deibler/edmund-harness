@@ -13,7 +13,9 @@ measure your own.
 | Maintainer, consolidator, ghost, curator, evals | Same subscription, smaller models by default | How often each runs; all are configurable and most are off in the example config |
 | Image, video, audio generation | OpenRouter, or the person's own wallet if credits are on | Per generation; capped per model by `[openrouter]` |
 | Transcription, video understanding | OpenRouter | Per voice memo or video |
-| Web search | Brave | Per search, whatever the count. The operator is texted at 80% of the monthly allowance and when it is spent. Page text from the index is paid by the call from credit |
+| Web search | OpenAI, Claude | Plan use of the CLI that runs it, no fee. Booked in the ledger as `web-search` |
+| Web search | DuckDuckGo | Nothing: this Mac opens the results page |
+| Web search | Brave | Per search, whatever the count. Asked for an ordinary search only while a monthly allowance covers it, or when the model picks it. The operator is texted at 80% of the monthly allowance and when it is spent. Page text from the index is paid by the call from credit |
 | SMS | Twilio | Per segment, both directions |
 | Tunnels | Cloudflare | Free tier covers a personal deployment |
 

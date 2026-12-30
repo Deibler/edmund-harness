@@ -6,7 +6,7 @@ when: looking something up online, and when a search misses or a page will not o
 
 # Looking things up
 
-Two tools do nearly all of it. `web_search(query, count?, kind?, since?)` finds pages.
+Two tools do nearly all of it. `web_search(query, count?, kind?, since?, engine?)` finds pages.
 `web_fetch(url, mode?, max_chars?)` reads one. Everything below is what to
 do around them, and what to do when one of them comes back short.
 
@@ -36,6 +36,27 @@ later is a job for helpers (`read_skill("agents")`).
    standings come from a page you read this turn.
 4. **Say where it came from** when it matters: one link, not a list.
 
+## Which engine
+
+`engine` picks who does the searching. Leave it out for an ordinary question.
+Pick one when you know what the search needs:
+
+- **`brave`**: the fastest, under a second, with dates and text from the page.
+  The only one that searches news, images and videos. Each search is paid for,
+  so not for a long hunt.
+- **`openai`**: about 4 seconds. Current news, local pages, and one site at a
+  time with `site:`.
+- **`claude`**: about 6 seconds. Up to 20 links and a written summary of them.
+  For a question that many pages answer in part, or an obscure document. Its
+  summary can be wrong: open the page.
+- **`duckduckgo`**: about 3 seconds, in this Mac's own browser. The usual ten
+  results with a line from each. Keeps to `since` and `site:`. Asked many times
+  quickly it wants proof of a person, and another engine answers instead.
+
+They miss different things. When it matters, ask two in the same step and
+compare. The first line of a result says which one answered. Only the engines
+set up here are offered.
+
 ## What `web_fetch` already does for you
 
 It asks the site. A page that will not come that way is opened in a browser
@@ -62,14 +83,14 @@ Four things in its result are worth reading every time:
 
 Try these in order, and stop at the first that works.
 
-1. **Reword.** Fewer words. The official name, or the other spelling. Drop
+1. **Another engine.** The same words, with a different `engine`. If the first
+   line says the one you picked gave no answer, that has been done for you.
+2. **Reword.** Fewer words. The official name, or the other spelling. Drop
    the question words. Search the thing, not the question.
-2. **Pin the source.** `site:` with the maker's, the agency's or the league's
+3. **Pin the source.** `site:` with the maker's, the agency's or the league's
    own domain.
-3. **News by date.** `kind: "news"` with `since` lists recent articles with
+4. **News by date.** `kind: "news"` with `since` lists recent articles with
    their dates, at addresses that open. (Links out of Google News do not.)
-4. **A second engine.** When `web_search` says it is out, or keeps missing,
-   use the built-in `WebSearch`: it runs on another service.
 5. **Several angles at once:** a job with a helper for each (`start_job`).
 
 ## When a page will not open

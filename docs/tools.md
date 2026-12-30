@@ -85,18 +85,49 @@ link to top up. See [generation-credits.md](generation-credits.md).
 ## Web
 
 `web_search` searches the web, the news, images or videos (`kind`), over all
-time or the last day, week, month or year (`since`). `kind: "pages"` brings
-back the text of the best pages instead of links, out of Brave's index: no
-site is visited, so none can refuse. Searches from one conversation are
-spaced at the rate Brave states with each answer, and one refused for the
-second is waited out. A spent allowance is different and is said as such: the
-model is sent to its built-in search and the operator is texted
-(`src/alerts/search-allowance.ts`). Page text is paid by the call from the
-account's credit, apart from that allowance; when the credit is spent, a
-`pages` search gives links.
+time or the last day, week, month or year (`since`), with the engine the model
+picks (`engine`):
 
-One tool searches and one reads: `web_search` (Brave) and `web_fetch` (with an
-SSRF guard that refuses private addresses on every hop). `check_bg_job`
+| Engine | How it is asked | Good for |
+|---|---|---|
+| `brave` | Its API, with `[keys].brave`. Under a second | Dates and text from the page. The only one for news, images, videos and page text |
+| `openai` | One search by a small model through Codex, on its sign-in. About 4 s | Current news, local pages, `site:` |
+| `claude` | One search by a small model through Claude Code, on its sign-in. About 6 s | Many links at once, with a summary of them |
+| `duckduckgo` | Its results page, in this Mac's own hidden browser. About 3 s | The usual ten results with nobody's plan or key; `since`, `site:` |
+
+Only the engines set up here are offered (`[web_search]`, `[keys].brave`). On
+29 searches people had made, graded blind on 2026-12-30, Brave got 8.4 of 10
+and OpenAI 8.1; Claude got 8.5 on the 12 it was tried on in the mode used
+here. On 16 others DuckDuckGo got 8.8 and OpenAI 8.6. They miss different things, so the model is told to ask another when one
+comes back thin.
+
+With none picked, a conversation asks Brave first, because someone is waiting,
+and a helper asks it last, because helpers search by the dozen. Brave goes last
+for both once 15% of its month is left, which is kept for what only it can
+search, and on a plan that bills each search. An engine that gives no answer is
+followed by the next, and the result says which one answered and what it could
+not do. The order is in `src/model/web-search.ts`; each search leaves a
+`web_search answered` line in the `tool` log with the engine and whether it was
+picked.
+
+For the two run by a CLI, what is read is the list the engine handed the model,
+not what the model wrote about it. The call has no tool but the search.
+
+DuckDuckGo's page for browsers without JavaScript lets robots in by its
+robots.txt; Google's and Bing's results pages do not, so they are not offered.
+It still asked for proof of a person on 1 of those 16 searches, made two at a
+time. Nothing here answers such a challenge: the next engine is asked.
+
+`kind: "pages"` brings back the text of the best pages instead of links, out of
+Brave's index: no site is visited, so none can refuse. It is paid by the call
+from the account's credit; when the credit is spent, it gives links. Searches
+from one conversation are spaced at the rate Brave states with each answer, and
+one refused for the second is waited out. A spent allowance is different: the
+other engines answer, and the operator is texted
+(`src/alerts/search-allowance.ts`).
+
+One tool searches and one reads: `web_search`, and `web_fetch` (with an SSRF
+guard that refuses private addresses on every hop). `check_bg_job`
 looks at one long running fetch, and `read_job` with no job lists them.
 
 `web_fetch` reads HTML, plain text, JSON and PDFs (through `pdftotext`).

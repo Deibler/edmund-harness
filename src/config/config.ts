@@ -1690,6 +1690,23 @@ export const ConfigSchema = z.object({
    * Off unless turned on, because it sends the text of every incoming
    * message to the model's provider (OpenRouter, with [keys].openrouter).
    */
+  /**
+   * The search engines `web_search` offers besides Brave ([keys].brave), none
+   * with a search fee. Two are run by a CLI on its own sign-in: the model
+   * named only presses the button, the results are the engine's own, and an
+   * empty name leaves the engine out.
+   */
+  web_search: z
+    .object({
+      /** OpenAI's search, through Codex. A small gpt-* model finds what the
+       *  large one does (6 searches, 2026-12-30), at an eightieth of the plan's rate. */
+      openai_model: z.string().default(""),
+      /** Claude's own web search, through Claude Code. */
+      claude_model: z.string().default("claude-haiku-5-5"),
+      /** DuckDuckGo, opened in this Mac's own hidden browser. No key and no plan. */
+      duckduckgo: z.boolean().default(false),
+    })
+    .prefault({}),
   skill_suggest: z
     .object({
       enabled: z.boolean().default(false),

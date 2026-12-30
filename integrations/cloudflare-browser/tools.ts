@@ -70,7 +70,7 @@ export function cloudflareBrowserTools(ctx: ToolContext): ToolDef[] {
     {
       name: "cf_markdown",
       description:
-        "Save a webpage as a Markdown file in cloudflare/markdown/ (handles JS, strips nav/ads), or convert HTML you already have. To just READ a page use web_fetch instead: it answers in the same turn and asks this same renderer when a site walls it. ALWAYS pass async:true here; you'll wake with the markdown text.",
+        "Save a webpage as a Markdown file in cloudflare/markdown/ (handles JS, strips nav/ads), or convert HTML you already have. To just READ a page use web_fetch instead: it answers in the same turn, and opens a walled page in a browser on this Mac. ALWAYS pass async:true here; you'll wake with the markdown text.",
       inputSchema: z.object({
         url: z.string().optional().describe("URL to extract markdown from."),
         html: z.string().optional().describe("Raw HTML to convert to markdown."),

@@ -377,7 +377,7 @@ const TOOLS_TEXT_TEMPLATE = [
   "",
   "## Web",
   "",
-  "- `web_search(query, count?, kind?, since?)` first for news, scores and prices. `web_fetch(url)` reads pages and PDFs with fallbacks. Check stored dates. On COULD NOT READ, use another source or say so. For reading, never retry the same address with another tool.",
+  "- `web_search(query, count?, kind?, since?, engine?)` first for news, scores and prices. When one `engine` misses, ask another before giving up. `web_fetch(url)` reads pages and PDFs with fallbacks. Check stored dates. On COULD NOT READ, use another source or say so. For reading, never retry the same address with another tool.",
   '- To deliver a page use `cf_screenshot(url, async:true)` or `cf_pdf(url, async:true)`. For other `cf_*` jobs such as `cf_markdown`, `cf_content`, `cf_snapshot`, `cf_links`, `cf_scrape` and `cf_json`, see `read_skill("cloudflare")` and always use async:true.',
   "",
   "%%RADAROMEGA%%",

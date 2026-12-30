@@ -121,6 +121,10 @@ export const CONFIG_LAYOUT: LayoutTier[] = [
         note: "Turning speech into text: the local Whisper model first, then stt_model. Making images, video and audio is under openrouter.",
       },
       {
+        name: "web_search",
+        note: "The search engines Edmund can pick besides Brave, whose key is under keys.",
+      },
+      {
         name: "openrouter",
         note: "Generation (images, video, audio): default models and price ceilings.",
       },

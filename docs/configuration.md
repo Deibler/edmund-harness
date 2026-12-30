@@ -490,7 +490,7 @@ All default to empty, and empty disables the feature that needs the key.
 | `gemini` | Video understanding fallback |
 | `elevenlabs` | Speech |
 | `openrouter` | The house generation key |
-| `brave` | `web_search`, and the last resort of `web_fetch`. Page text needs LLM Context switched on for the key and some credit on the account |
+| `brave` | Brave's engine in `web_search` (the only one for news, images, videos and page text), and the last resort of `web_fetch`. Page text needs LLM Context switched on for the key and some credit on the account |
 | `openrouter_provisioning` | Minting per person keys for credits |
 | `stripe_secret` | Checkout sessions |
 | `stripe_publishable` | Unused today |
@@ -531,6 +531,18 @@ Off by default. See [generation-credits.md](generation-credits.md).
 | Key | Default | Meaning |
 |---|---|---|
 | `stt_model` | `whisper-1` | |
+
+### `[web_search]`
+
+The engines `web_search` offers besides Brave. The two with a model run on that
+CLI's own sign-in, and the model only starts the search, so a small one does. See
+[tools.md](tools.md#web).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `openai_model` | `""` | A `gpt-*` model that runs OpenAI's search through Codex. Empty leaves the engine out |
+| `claude_model` | `claude-haiku-5-5` | The model that runs Claude's web search through Claude Code. Empty leaves it out |
+| `duckduckgo` | `false` | DuckDuckGo, opened in this Mac's own hidden browser. macOS only; no key and no plan |
 
 ## Channels and surfaces
 
