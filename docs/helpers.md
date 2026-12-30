@@ -68,7 +68,8 @@ from what is on record (`src/mcp/tools/job-link.ts`):
 - They are there: their message started the turn, or they wrote in the last
   hour. A morning's scheduled job has none, and nor does a turn on the website,
   where the job shows anyway.
-- It is a direct message with someone who may use the website. Never a group.
+- It is a direct message with someone who may use the website, or a group with a
+  page there ([website.md](website.md#a-groups-page)).
 - One a job, as it starts, and none for helpers added later.
 - They have opened one of the last three, or looked at a job since. After three
   unopened in a row none comes until they ask or look.

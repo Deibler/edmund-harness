@@ -32,7 +32,9 @@ something comes back, and it comes to you.
 
 **A new job has a page on your website**, where they see the team at work, and
 you are given the link to it. It goes at the end of the text where you say you
-are starting, every time, however short the job. It signs them in by itself.
+are starting, every time, however short the job. It signs them in by itself. In
+a group it opens for everyone, to look and nothing more, and `job_links` without
+a job gives the page with all of the group's tasks.
 Set `follow` with its title and its line: anyone who sees the link reads those,
 so keep them neutral for anything private. If you are told there is no link this
 time, say nothing of one. When they ask to see a job, or want no more links,

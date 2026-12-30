@@ -21,7 +21,7 @@ export function ReadOnly({
   line: ReactNode;
   /** Why nothing can be written here. */
   why: string;
-  actions: ReactNode;
+  actions?: ReactNode;
   children: ReactNode;
 }) {
   return (
@@ -33,8 +33,11 @@ export function ReadOnly({
   );
 }
 
+/** What a group's page says of itself: whoever has its link can only look. */
+export const IN_GROUP = "To ask for something, text the group.";
+
 /** In the place of the field: why there is none, and what can be done instead. */
-export function NotHere({ why, children }: { why: string; children: ReactNode }) {
+export function NotHere({ why, children }: { why: string; children?: ReactNode }) {
   return (
     <footer>
       <p>
@@ -44,7 +47,7 @@ export function NotHere({ why, children }: { why: string; children: ReactNode })
           <span className="why">. {why}</span>
         </span>
       </p>
-      <div>{children}</div>
+      {children ? <div>{children}</div> : null}
     </footer>
   );
 }

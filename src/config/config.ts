@@ -1229,6 +1229,9 @@ export const ConfigSchema = z.object({
       port: z.number().int().positive().default(4750),
       /** Whose conversations may be opened there. Guests' never are. */
       tiers: z.array(z.enum(["operator", "contact"])).default(["operator", "contact"]),
+      /** A group may have a link to a page of what he is doing for it. Anyone
+       *  who has the link can look, for a week, and nothing can be done there. */
+      groups: z.boolean().default(false),
       /** How long an unused sign-in link works. It works once. A link to a job
        *  carries one, and people come back to those hours later. */
       link_minutes: z.number().int().positive().max(1_440).default(1_440),

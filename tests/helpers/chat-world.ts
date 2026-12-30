@@ -15,9 +15,10 @@ import { ConfigSchema } from "../../src/config/config.ts";
 import { CronStore } from "../../src/cron/store.ts";
 import { ChatDb } from "../../src/imessage/db.ts";
 import { ContactBook } from "../../src/sessions/contacts.ts";
+import { groupKeyFor } from "../../src/sessions/key.ts";
 import { TopicStore } from "../../src/topics/store.ts";
 import { AccessStore } from "../../src/webchat/access.ts";
-import { websiteRefusal } from "../../src/webchat/admission.ts";
+import { groupRefusal, websiteRefusal } from "../../src/webchat/admission.ts";
 import type { DoorClient } from "../../src/webchat/door.ts";
 import { WebChatStore, webChatDbPath } from "../../src/webchat/store.ts";
 
@@ -26,6 +27,10 @@ export const PEOPLE = {
   friend: { name: "Sam", handle: "+15550100002" },
   stranger: { name: "Alex", handle: "+15550100003" },
 } as const;
+
+/** A group he answers in, which a test makes with `world.group()`. */
+export const GROUP = { guid: "any;+;chat5550100", name: "Cabin weekend" };
+export const GROUP_KEY = groupKeyFor(GROUP.guid);
 
 export const keyOf = (handle: string) => `imessage:dm:${handle}`;
 export const dmOf = (handle: string) => `any;-;${handle}`;
@@ -79,12 +84,12 @@ export class ChatWorld {
     const origin = opts.origin ?? "https://chat.example.com";
     const config = ConfigSchema.parse({
       self: { handles: ["bot@example.com"] },
-      allowlist: { dm: [operator.handle, friend.handle] },
+      allowlist: { dm: [operator.handle, friend.handle], groups: [GROUP.guid] },
       identity: {},
       security: { operator_handles: [operator.handle] },
       contacts: Object.values(PEOPLE).map((p) => ({ name: p.name, handles: [p.handle] })),
       paths: { data_dir: this.dataDir, chat_db: path },
-      webchat: { enabled: true, origin },
+      webchat: { enabled: true, origin, groups: true },
     });
     const secret = Buffer.alloc(32, 7);
     const { link_minutes, idle_days, max_days } = config.webchat;
@@ -96,6 +101,7 @@ export class ChatWorld {
     this.deps = {
       config,
       refuses: (key) => websiteRefusal(config, key),
+      refusesGroup: (key) => groupRefusal(config, key),
       dataDir: this.dataDir,
       origin,
       secret,
@@ -141,6 +147,13 @@ export class ChatWorld {
       this.insert("chat_handle_join", { chat_id: id, handle_id: this.handleId(h) });
     }
     return guid;
+  }
+
+  /** The group, with the operator and their friend in it. Returns its session key. */
+  group(): string {
+    const { operator, friend } = PEOPLE;
+    this.chat(GROUP.guid, [operator.handle, friend.handle], GROUP.name);
+    return GROUP_KEY;
   }
 
   text(chatGuid: string, t: NewText): string {

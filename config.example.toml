@@ -429,6 +429,7 @@ allow_unknown_senders = false
 # origin = "https://chat.example.com"
 # port = 4750
 # tiers = ["operator", "contact"]   # never guests
+# groups = false                    # a read-only page of tasks for a group chat, by a link anyone in it can open
 # link_minutes = 1440               # an unused link stops working; a day at most
 # idle_days = 14                    # a browser not used for this long is signed out
 # max_days = 90                     # and after this long whatever its use

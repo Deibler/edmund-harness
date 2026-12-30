@@ -4,6 +4,7 @@ import { atPresent } from "../dashboard/server/chat/agent-record.ts";
 import { TaskTopics } from "../dashboard/server/chat/task-topic.ts";
 import type { StartData, Topic, WorkItem } from "../dashboard/server/chat/types.ts";
 import { groupWork } from "../dashboard/user-web/src/chat/tasks/group.ts";
+import { HE_TELLS } from "../dashboard/user-web/src/chat/tasks/words.ts";
 import { agentLog, workLog } from "../dashboard/user-web/src/chat/tasks/work-log.ts";
 import { ChatSite } from "./helpers/chat-site.ts";
 import { PEOPLE } from "./helpers/chat-world.ts";
@@ -155,7 +156,7 @@ describe("an agent's thread", () => {
     expect(ended({ status: "failed", outcome: "x" })).toMatchObject({
       text: "This agent did not finish.",
     });
-    expect(ended({})).toMatchObject({ kind: "ended", text: expect.stringContaining("told you") });
+    expect(ended({})).toMatchObject({ kind: "ended", text: HE_TELLS });
     expect(ended({ outcome: "Two will do." })).toMatchObject({ text: "Two will do." });
   });
 });

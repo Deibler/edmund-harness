@@ -15,7 +15,7 @@ import { swap } from "../state/place";
 import { useSession } from "../state/session";
 import AgentPage from "../tasks/AgentPage";
 import { statusAndWhen } from "../tasks/words";
-import { NotHere } from "../thread/ReadOnly";
+import { IN_GROUP, NotHere } from "../thread/ReadOnly";
 import { ThreadHead } from "../thread/ThreadHead";
 import { AreaIcon } from "../topics/AreaIcon";
 import { Channel } from "./Channel";
@@ -42,6 +42,7 @@ export default function JobPage({ job, helper = null }: { job?: string; helper?:
  */
 function OnJob({ id, picked }: { id: string; picked: string | null }) {
   const { job, error, again } = useJob(id);
+  const group = useSession((s) => s.group);
   const [only, setOnly] = useKept<Kind>(`job/${id}/kind`, "all");
   if (!job) return error ? <Empty>{error}</Empty> : null;
   const { helpers, full } = job;
@@ -58,7 +59,7 @@ function OnJob({ id, picked }: { id: string; picked: string | null }) {
         title={job.title}
         line={<Line job={job} onPick={pick} />}
         actions={
-          stoppable ? (
+          group ? null : stoppable ? (
             <StopThis job={job} helper={many ? helper : undefined} onStopped={again} />
           ) : running ? null : (
             <CloseIt job={job} />
@@ -83,7 +84,13 @@ function OnJob({ id, picked }: { id: string; picked: string | null }) {
           <Channel job={job} only={kinds.includes(only) ? only : "all"} onPick={pick} />
         )}
       </div>
-      {running && full ? <JobField job={id} onSaid={again} /> : <Ask job={job} />}
+      {group ? (
+        <NotHere why={IN_GROUP} />
+      ) : running && full ? (
+        <JobField job={id} onSaid={again} />
+      ) : (
+        <Ask job={job} />
+      )}
     </section>
   );
 }

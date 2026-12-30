@@ -157,6 +157,11 @@ export function isSubagentSession(key: SessionKey | string): boolean {
   return key.startsWith("agent:") || process.env.EDMUND_AGENT === "1";
 }
 
+/** The session key of an iMessage group, from its chat GUID. Mirrors sessionKeyFor. */
+export function groupKeyFor(chatGuid: string): SessionKey {
+  return `${PREFIX_GROUP}${chatGuid}`;
+}
+
 /** Build the DM session key for a (normalized) handle. Mirrors sessionKeyFor. */
 export function dmKeyFor(handle: string): SessionKey {
   return `${PREFIX_DM}${normalizeHandle(handle)}`;

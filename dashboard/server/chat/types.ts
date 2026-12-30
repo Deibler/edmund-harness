@@ -162,6 +162,16 @@ export type JobPage = {
 /** A job read again: nothing but its tag when nothing on it has changed. */
 export type JobRead = { tag: string; job: JobPage | null };
 
+/** What Edmund is doing for a group, for the page anyone in it can open. */
+export type GroupPage = {
+  /** What the group is called, if somebody named it. */
+  name: string | null;
+  work: WorkItem[];
+  /** What each running agent is at, by its id. */
+  doing: Record<string, string>;
+};
+export type GroupRead = { tag: string; page: GroupPage | null };
+
 /** Something set for later, with what it is in plain words once that is known. */
 export type Scheduled = VisibleJob & { plain: PlainWords | null };
 

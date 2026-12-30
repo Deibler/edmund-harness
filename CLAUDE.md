@@ -456,7 +456,7 @@ Three things that are easy to get wrong:
 ## Helpers share a channel, and only a tool call counts
 Since 2026-12-29 work given to sub-agents is a job with one to eight helpers and
 a channel in `agents.db` (`docs/helpers.md`). It replaced eleven tools with six.
-Thirteen things that are easy to get wrong:
+Sixteen things that are easy to get wrong:
 
 - **Nothing is read out of words.** A run is done when `finish_work` set
   `report_seq`, never because it ended or said so. `tests/helper-live.test.ts`
@@ -507,6 +507,15 @@ Thirteen things that are easy to get wrong:
   place that texts the model's words calls it; `tests/signed-links.test.ts` fails
   for one that does not. The page still waits for a press: a preview that loads
   the address would use the key up.
+- **A group's link is a key to look, and no sign-in** (`docs/website.md`, "A
+  group's page"). It is another secret in another table, sent as a header, and
+  only the four reads in `dashboard/server/chat/group-routes.ts` take it. To
+  `websiteRefusal` a group is always refused and must stay so: every route for a
+  person trusts the conversation it was signed in to. The page is made of the job
+  page's parts, so a new button there asks `session.group` first; one that forgets
+  shows, and does nothing. The browser moves within `/group`, never to
+  `/job/<id>`: only a job with a link given is known at that address, and any
+  other opened the sign-in page when it was loaded again.
 - **Messages makes no preview card of what we send.** 1 of the 875 texts with a
   link in December 2026 had one, and all 9 there ever were had been typed by hand.
   The bridge sends text and files. So the picture made for a job is seen where the

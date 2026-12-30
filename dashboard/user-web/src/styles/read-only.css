@@ -83,7 +83,7 @@
   }
   /* Beside its buttons there is room for two words */
   @media (max-width: 39.99rem) {
-    .read-only > footer .why {
+    .read-only > footer:has(> div) .why {
       display: none;
     }
   }
@@ -112,6 +112,18 @@
   }
   .shell:has(> main[data-read-only])::before {
     opacity: 1;
+  }
+
+  /* The page of a group (src/group/): its tasks, as wide as the page of one of them */
+  .group-tasks {
+    max-width: calc(var(--reading-width) - 3rem);
+    margin-inline: auto;
+  }
+  .group-tasks > .working-here + section {
+    margin-top: 1.75rem;
+  }
+  .group-tasks > .read-only {
+    height: auto;
   }
 
   /* The first lines of something long */

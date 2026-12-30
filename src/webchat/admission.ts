@@ -1,9 +1,9 @@
 import type { Config } from "../config/config.ts";
-import { isAllowlistedDm } from "../gating/allowlist.ts";
+import { isAllowlistedDm, isRegisteredGroup } from "../gating/allowlist.ts";
 import { tierForSessionKey } from "../security/policy.ts";
 import { isLockedDown } from "../security/watch/state.ts";
 import { isBlocked } from "../sessions/blocked.ts";
-import { chatIdFromKey, isDmSession } from "../sessions/key.ts";
+import { chatIdFromKey, isDmSession, isGroupSession } from "../sessions/key.ts";
 
 /**
  * Why a conversation may not be opened on the website. `off` is the site and
@@ -24,15 +24,40 @@ export type Refusal = "off" | "blocked" | "lockdown" | "person";
  * allowlist or out of a tier closes the site to them without a restart.
  */
 export function websiteRefusal(config: Config, sessionKey: string): Refusal | null {
-  if (!config.webchat?.enabled) return "off";
-  const dataDir = config.paths?.data_dir;
-  if (dataDir && isLockedDown(dataDir)) return "lockdown";
+  const shut = shutToAll(config);
+  if (shut) return shut;
   if (isBlocked(sessionKey)) return "blocked";
   if (!isDmSession(sessionKey) || !sessionKey.startsWith("imessage:dm:")) return "person";
   if (!isAllowlistedDm(chatIdFromKey(sessionKey), config)) return "person";
   const tier = tierForSessionKey(config, sessionKey);
   return (config.webchat.tiers as readonly string[]).includes(tier) ? null : "person";
 }
+
+function shutToAll(config: Config): Refusal | null {
+  if (!config.webchat?.enabled) return "off";
+  const dataDir = config.paths?.data_dir;
+  return dataDir && isLockedDown(dataDir) ? "lockdown" : null;
+}
+
+/**
+ * The same for the page of a group, where anyone in it may see what Edmund is
+ * doing for it and nothing else. Asked apart, so that no answer about a person
+ * ever lets a group in where a conversation is: to `websiteRefusal` a group is
+ * always refused. `person` is a group he does not answer in, or any other
+ * kind of conversation.
+ */
+export function groupRefusal(config: Config, sessionKey: string): Refusal | null {
+  const shut = shutToAll(config);
+  if (shut) return shut;
+  if (!config.webchat.groups) return "off";
+  // `;+;` is a group on iMessage's own line: one on the SMS line is `sms:…`.
+  const guid = chatIdFromKey(sessionKey);
+  const isGroup = isGroupSession(sessionKey) && guid.includes(";+;");
+  return isGroup && isRegisteredGroup(guid, config) ? null : "person";
+}
+
+export const mayShowGroup = (config: Config, sessionKey: string): boolean =>
+  groupRefusal(config, sessionKey) === null;
 
 export const mayUseWebsite = (config: Config, sessionKey: string): boolean =>
   websiteRefusal(config, sessionKey) === null;

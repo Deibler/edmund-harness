@@ -2,6 +2,7 @@ import { fmtTime } from "@/lib/format";
 import { TZ, dayAndTime } from "@/lib/time";
 import type { JobHelper, JobLine, JobPage } from "@api/chat/types";
 import { memo, useMemo } from "react";
+import { useSession } from "../state/session";
 import { show } from "../state/ui";
 import { ThreadView } from "../thread/ThreadView";
 import { Edmund, Face } from "./Face";
@@ -60,6 +61,8 @@ function Row({
 
 /** The way back to where they asked for it. */
 function Asked({ job: { task, startedMs } }: { job: JobPage }) {
+  const group = useSession((s) => s.group);
+  if (group) return <p className="job-event">Asked in the group · {dayAndTime(startedMs)}</p>;
   const open = () => (task ? show("task", task) : show("moment", String(startedMs)));
   return (
     <p className="job-event">

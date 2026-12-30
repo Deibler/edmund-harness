@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 type Preview = {
   /** The page built for it (dashboard/user-web). */
-  built: "chat.html" | "index.html";
+  built: "chat.html" | "group.html" | "index.html";
   title: string;
   about: string;
   /** Its address on the site. */
@@ -34,6 +34,13 @@ const PREVIEWS = {
     about: "Pick up where you left off, on this device. The link works once.",
     picture: "/brand/card-open.jpg",
     shows: "Pick up where you left off.",
+  },
+  group: {
+    built: "group.html",
+    title: "What Edmund is working on",
+    about: "Everything he is doing for the group, as it happens.",
+    picture: "/brand/card.jpg",
+    shows: FIELD,
   },
   portal: {
     built: "index.html",

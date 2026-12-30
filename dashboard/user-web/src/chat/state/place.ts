@@ -1,4 +1,13 @@
-import { type Page, type Place, addressOf, jobInPath, keyInLink, readAddress } from "./address";
+import {
+  OWN,
+  type Page,
+  type Place,
+  addressOf,
+  jobInPath,
+  keyInLink,
+  keyOfGroup,
+  ofGroup,
+} from "./address";
 import { createStore, useStore } from "./store";
 
 /**
@@ -9,7 +18,14 @@ import { createStore, useStore } from "./store";
 
 const TOP = "top";
 
-const linked = jobInPath(location.pathname);
+/** The page of a group (group.html), which is only looked at. */
+export const isGroupPage = document.documentElement.dataset.site === "group";
+/** What opens it. It stays in the address: the page has no other way to know whose it is. */
+export const groupKey = isGroupPage ? keyOfGroup(location.hash) : null;
+const addresses = groupKey ? ofGroup(groupKey) : OWN;
+const here = (): Place => addresses.read(location.pathname, location.hash);
+
+const linked = isGroupPage ? null : jobInPath(location.pathname);
 /** What signs them in, when they came by a link to a job. It is out of the address before anything else happens. */
 export const keyOfLink = linked && keyInLink(location.hash);
 if (linked) history.replaceState(history.state, "", addressOf(linked));
@@ -31,21 +47,25 @@ type Now = Place & {
   came: number;
 };
 export const place = createStore<Now>({
-  ...readAddress(location.hash),
+  ...here(),
   at: at(),
   top: keptTop(),
   came: 0,
 });
 export const usePlace = <P>(pick: (s: Now) => P): P => useStore(place, pick);
 
-addEventListener("popstate", () => place.set({ ...readAddress(location.hash), at: at() }));
+addEventListener("popstate", () => {
+  // Another link was opened over this one, and only what is after the # differs.
+  if (isGroupPage && keyOfGroup(location.hash) !== groupKey) return location.reload();
+  place.set({ ...here(), at: at() });
+});
 
 export function go(page: Page, id: string | null = null): void {
   const now = place.get();
   if (page === "conversation") place.set({ came: now.came + 1 });
   if (now.page === page && now.id === id) return;
   const next = now.at + 1;
-  history.pushState({ at: next }, "", addressOf({ page, id }));
+  history.pushState({ at: next }, "", addresses.write({ page, id }));
   place.set({ page, id, at: next, top: next });
   try {
     sessionStorage.setItem(TOP, String(next));
@@ -56,7 +76,7 @@ export function go(page: Page, id: string | null = null): void {
 
 /** Look at something else on the same page: the way back leads past it, not through it. */
 export function swap(page: Page, id: string): void {
-  history.replaceState(history.state, "", addressOf({ page, id }));
+  history.replaceState(history.state, "", addresses.write({ page, id }));
   place.set({ page, id });
 }
 

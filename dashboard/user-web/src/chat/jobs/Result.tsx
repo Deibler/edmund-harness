@@ -1,6 +1,7 @@
 import type { JobPage } from "@api/chat/types";
 import { MessageFiles } from "../files/MessageFiles";
 import { Report } from "../tasks/AgentThread";
+import { HE_TELLS } from "../tasks/words";
 
 /** What came of a job, or how far it got. */
 export function Result({ job }: { job: JobPage }) {
@@ -12,9 +13,7 @@ export function Result({ job }: { job: JobPage }) {
   return (
     <div className="job-result">
       {summary ? <p className="standing">{summary}</p> : null}
-      {status === "done" && !full && !summary ? (
-        <p className="standing">Edmund told you what came of it in your conversation.</p>
-      ) : null}
+      {status === "done" && !full && !summary ? <p className="standing">{HE_TELLS}</p> : null}
       {missing.map((h) => (
         <p key={h.id}>
           {h.name} did not finish{h.why ? `: ${h.why}` : "."}

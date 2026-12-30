@@ -9,6 +9,7 @@ import { Attachments } from "./attachments.ts";
 import { conversationRoutes } from "./conversation-routes.ts";
 import type { ChatDeps, ChatEnv, ChatParts } from "./deps.ts";
 import { fileRoutes } from "./file-routes.ts";
+import { groupRoutes } from "./group-routes.ts";
 import {
   deviceOf,
   limit,
@@ -41,14 +42,15 @@ const AHEAD = "</api/start>; rel=preload; as=fetch; crossorigin";
  * says it is not to be listed, which a search engine only learns by reading it.
  */
 const ROBOTS =
-  "User-agent: *\nAllow: /$\nAllow: /open$\nAllow: /job/\nAllow: /brand/\nDisallow: /\n";
+  "User-agent: *\nAllow: /$\nAllow: /open$\nAllow: /group$\nAllow: /job/\nAllow: /brand/\nDisallow: /\n";
 
 /**
  * The website people talk to Edmund on.
  *
  * Everything under /api but signing in needs a signed-in browser, and so does
  * every file. Each answer is about that browser's own conversation: no route
- * takes a session from the request.
+ * takes a session from the request. A group's page stands apart: the key of
+ * its link opens what is under /api/group, and nothing else takes one.
  *
  * Files have an address of their own, not one under /api: a page of them is
  * thirty pictures at once, which is what a rule in front of the site that
@@ -66,16 +68,7 @@ export function chatApp(deps: ChatDeps): Hono<ChatEnv> {
     c.req.method === "HEAD" ? Promise.resolve(c.body(null, 405)) : next(),
   );
   app.use("/api/*", sameOriginOnly(deps.origin));
-  app.route("/api", signInRoutes(deps));
   app.use("/files/*", sameOriginOnly(deps.origin));
-  const perPerson = (max: number) => limit(max, 60_000, (c) => c.get("device").sessionKey);
-  const asked = perPerson(1_800);
-  for (const path of ["/api/*", "/files/*"]) app.use(path, signedInOnly(deps), asked);
-  // Reads a stretch of the conversation for each time the topic came up.
-  app.use("/api/topics/*", perPerson(120));
-  // An upload has a limit of its own and is never held in memory.
-  const small = smallBody(512 * 1024);
-  app.use("/api/*", (c, next) => (c.req.path === "/api/uploads" ? next() : small(c, next)));
 
   const attachments = new Attachments(deps);
   const plain = new PlainStore(deps.store.db);
@@ -91,6 +84,19 @@ export function chatApp(deps: ChatDeps): Hono<ChatEnv> {
     closed: new ClosedStore(deps.store.db),
     tasks: new TaskStore(deps.store.db),
   };
+  // These two ask for no signed-in browser, so they stand before what does.
+  app.route("/api", signInRoutes(deps));
+  app.route("/api/group", groupRoutes(parts));
+
+  const perPerson = (max: number) => limit(max, 60_000, (c) => c.get("device").sessionKey);
+  const asked = perPerson(1_800);
+  for (const path of ["/api/*", "/files/*"]) app.use(path, signedInOnly(deps), asked);
+  // Reads a stretch of the conversation for each time the topic came up.
+  app.use("/api/topics/*", perPerson(120));
+  // An upload has a limit of its own and is never held in memory.
+  const small = smallBody(512 * 1024);
+  app.use("/api/*", (c, next) => (c.req.path === "/api/uploads" ? next() : small(c, next)));
+
   app.route("/api", ownRoutes(parts));
   app.route("/api", conversationRoutes(parts));
   app.route("/api", taskRoutes(parts));
@@ -115,6 +121,7 @@ export function chatApp(deps: ChatDeps): Hono<ChatEnv> {
   for (const [path, page] of [
     ["/", "site"],
     ["/open", "invitation"],
+    ["/group", "group"],
   ] as const) {
     app.get(path, async (c) => {
       const html = await pageWithPreview({ distDir, page, origin, path });

@@ -28,9 +28,9 @@ conversation. Keys and defaults are in
 
 | | |
 |---|---|
-| Who | An iMessage DM of someone on the allowlist, in one of `tiers`. Never a guest, a group or the SMS line |
+| Who | An iMessage DM of someone on the allowlist, in one of `tiers`. Never a guest or the SMS line. A group has a page to look at and no conversation ([below](#a-groups-page)) |
 | The link | `send_chat_link` texts it to the person's own chat and never shows it to the model. The secret is after the `#`, which a browser does not send to a server. It works once, within a day |
-| A link in any other text | Edmund writes the plain address, of the site or of a job. On its way to the person's own chat it is given the same secret, and the code goes under it (`src/webchat/signed-links.ts`). It is made for whoever the text goes to. A group, a guest and the SMS line get the plain address |
+| A link in any other text | Edmund writes the plain address, of the site or of a job. On its way to the person's own chat it is given the same secret, and the code goes under it (`src/webchat/signed-links.ts`). It is made for whoever the text goes to. A guest and the SMS line get the plain address, and a group a key to its own page |
 | The code | Nine characters texted with the link, for a computer without Messages. The same invitation: using either uses both |
 | A browser | A random secret in a `__Host-` cookie no script can read, tied to one conversation. It ends after 14 days unused, after 90 days whatever its use, or when anyone signs it out |
 
@@ -63,6 +63,37 @@ through `withoutSignIn` (`src/util/sign-in-text.ts`) first, before any match, so
 a search cannot find it a letter at a time either. `tests/sign-in-hidden.test.ts`
 fails for a new reader that does not. A model with a shell can still read
 `chat.db` itself.
+
+## A group's page
+
+With `[webchat] groups = true`, a job started in a group chat comes with a link
+too, and anyone in the group can open it. What opens is a page with that
+group's tasks and nothing else: what Edmund is doing for the group, who is on
+each job, who waits for whom, what kind of step each is at, and what is done.
+Nothing on it can be pressed to change anything. "Send us the link" in the group
+gets the page with all of them, `/group`.
+
+- **A key, not a sign-in.** Everybody in a group has the same text, so its link
+  works for all of them, any number of times, for seven days from that text. It
+  is after the `#`, and the page sends it as a header with each thing it asks.
+  Nobody is signed in by it, and there is no code.
+- **It opens four reads and no more** (`dashboard/server/chat/group-routes.ts`).
+  Nothing a signed-in browser may ask takes it, and those four take nothing
+  else: `tests/webchat-group.test.ts` tries it on every other route there is.
+- **What the helpers wrote is not there**: their instructions, what they told
+  each other, results and files. It is as for everyone but the operator, since a
+  helper may have been told what Edmund knows from elsewhere. What came of a job
+  is what he texts the group.
+- **Whoever it is passed on to can look as well**, and somebody who has left the
+  group can until it ends: Messages does not reliably record that a person left.
+  "We don't want those links" (`job_links`) ends every one the group has, at
+  once. So do `LOCKDOWN`, taking the group off `[allowlist] groups`, and erasing
+  it. With `groups` turned off they are refused, and work again when it is on.
+- **Its own rule** (`groupRefusal`, `src/webchat/admission.ts`). To the rule for
+  people a group is always refused, so no mistake here opens a conversation.
+
+The page is `dashboard/user-web/group.html` and `src/group/`. It is made of the
+parts of the job page, which ask the session store whether they are on it.
 
 ## How it fits together
 

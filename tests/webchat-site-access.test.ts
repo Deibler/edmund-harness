@@ -9,7 +9,7 @@ import type { LibraryItem } from "../dashboard/server/chat/types.ts";
 import { ConfigSchema } from "../src/config/config.ts";
 import { blockForTest } from "../src/sessions/blocked.ts";
 import { type Shell, lockdownOff, lockdownOn } from "../src/watch/lockdown.ts";
-import { mayUseWebsite, siteOrigin } from "../src/webchat/admission.ts";
+import { mayUseWebsite, siteOrigin, websiteRefusal } from "../src/webchat/admission.ts";
 import { webChatDbPath } from "../src/webchat/store.ts";
 import { ChatSite, ORIGIN } from "./helpers/chat-site.ts";
 import { PEOPLE, dmOf, keyOf } from "./helpers/chat-world.ts";
@@ -299,7 +299,7 @@ describe("signing in", () => {
     const { config } = site.world.deps;
     const without = { ...config, allowlist: { ...config.allowlist, dm: [OPERATOR] } };
     let file: () => typeof config = () => config;
-    const refuses = admission(config, () => file());
+    const refuses = admission(config, websiteRefusal, () => file());
     const friend = keyOf(PEOPLE.friend.handle);
     expect(refuses(friend)).toBeNull();
     file = () => without;

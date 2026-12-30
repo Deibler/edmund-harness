@@ -19,7 +19,7 @@ import { StateStore } from "../src/sessions/store.ts";
 import { Chrome } from "../src/util/chrome.ts";
 import type { JobPicture } from "../src/webchat/wire.ts";
 import { ChatSite, ORIGIN } from "./helpers/chat-site.ts";
-import { PEOPLE, keyOf } from "./helpers/chat-world.ts";
+import { GROUP_KEY as GROUP, PEOPLE, keyOf } from "./helpers/chat-world.ts";
 
 const root = mkdtempSync(join(tmpdir(), "job-links-"));
 // Should a guard here break, what starts is this and never the real CLI.
@@ -34,7 +34,6 @@ afterAll(() => {
 
 const ROBIN = keyOf(PEOPLE.operator.handle);
 const SAM = keyOf(PEOPLE.friend.handle);
-const GROUP = "imessage:group:any;+;chat1";
 
 let site: ChatSite;
 let jobs: JobStore;
@@ -166,11 +165,47 @@ describe("Edmund is given a link", () => {
     expect(linkIn((await call("start_job", roof())).text)).toBeDefined();
   });
 
-  test("never in a group, or where the website is off: nothing there speaks of links", async () => {
+  test("in a group, for everybody in it, and the page of all its tasks when they ask", async () => {
+    turnOf(PEOPLE.friend.handle, GROUP);
+    const { text } = await call("start_job", roof(), GROUP);
+    expect(linkIn(text)).toBe(`${ORIGIN}/job/${newest().id}`);
+    expect(text).toContain("opens for anyone in the group");
+    expect(text).not.toMatch(/signs them in|a code/);
+    const all = await call("job_links", { wanted: true }, GROUP);
+    expect(all.text).toStartWith(`${ORIGIN}/group\n`);
+    // To one person the same words are only that they want links.
+    expect((await call("job_links", { wanted: true })).text).not.toContain("http");
+  });
+
+  test("in a group that wants none, and then the ones it has open nothing", async () => {
+    turnOf(PEOPLE.friend.handle, GROUP);
+    const { access } = site.world.deps;
+    const key = access.groupKey(GROUP);
+    const { cookie } = site.world.signIn(PEOPLE.friend.handle);
+    expect(access.groupOf(key)).toBe(GROUP);
+    const said = await call("job_links", { wanted: false }, GROUP);
+    expect(said.text).toContain("no longer open");
+    expect(access.groupOf(key)).toBeNull();
+    expect(linkIn((await call("start_job", roof(), GROUP)).text)).toBeUndefined();
+    // Nobody in it is signed out of their own conversation by that, there or in a direct message.
+    await call("job_links", { wanted: false }, keyOf(PEOPLE.friend.handle));
+    expect((await site.ask("/api/start", { cookie })).status).toBe(200);
+  });
+
+  test("never where the website is off, or off for groups: nothing there speaks of links", async () => {
     turnOf(PEOPLE.operator.handle, GROUP);
     const { config } = site.world.deps;
-    const off = { config: { ...config, webchat: { ...config.webchat, enabled: false } } };
-    for (const own of [tools(GROUP), tools(ROBIN, off)]) {
+    const without = (over: object) => ({
+      config: { ...config, webchat: { ...config.webchat, ...over } },
+    });
+    expect(tools(GROUP).has("job_links")).toBe(true);
+    const none = [
+      tools(GROUP, without({ groups: false })),
+      tools("imessage:group:any;+;stranger"),
+      tools("sms:group:CH01"),
+      tools(ROBIN, without({ enabled: false })),
+    ];
+    for (const own of none) {
       expect(own.has("job_links")).toBe(false);
       expect(JSON.stringify(own.get("start_job")!.inputSchema.safeParse(roof()))).not.toContain(
         "card_title",

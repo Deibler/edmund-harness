@@ -10,6 +10,9 @@ export const isRunning = (w: Pick<WorkItem, "status">) =>
 export const aboutToStart = ({ startsWhen }: Partial<WorkItem>): string =>
   startsWhen ? `Starts when ${startsWhen}` : "About to start";
 
+/** In the place of a result only the operator reads. One helper is done before he has told anybody. */
+export const HE_TELLS = "Edmund tells you what came of it.";
+
 type Standing = Pick<WorkItem, "status" | "startedMs" | "endedMs"> & Partial<WorkItem>;
 
 /** Where a task stands, as a person would say it. */

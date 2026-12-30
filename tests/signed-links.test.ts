@@ -32,6 +32,7 @@ const JOB = `${SITE}/job/d5wr10a8vqyt72pafpson3zgf`;
 const ROBIN = "+15550100001";
 const SAM = "+15550100002";
 const STRANGER = "+15550100009";
+const GROUP = "any;+;chat5550100";
 
 let dataDir: string;
 let echoes: InstanceType<typeof EchoCache>;
@@ -47,8 +48,8 @@ const configWith = (webchat: object = {}) =>
     paths: { data_dir: dataDir, chat_db: join(dataDir, "none.db") },
     self: { handles: [] },
     identity: {},
-    allowlist: { dm: [ROBIN, SAM] },
-    webchat: { enabled: true, origin: SITE, ...webchat },
+    allowlist: { dm: [ROBIN, SAM], groups: [GROUP] },
+    webchat: { enabled: true, origin: SITE, groups: true, ...webchat },
   });
 const sign = (text: string, handle = ROBIN, over: { isGroup?: boolean; webchat?: object } = {}) =>
   signedLinks(
@@ -120,6 +121,45 @@ describe("a link in a text", () => {
   });
 });
 
+describe("a link in a text to a group", () => {
+  const opensGroup = (key: string) => {
+    const store = access();
+    try {
+      return store.groupOf(key);
+    } finally {
+      store.close();
+    }
+  };
+  const inGroup = (text: string) => sign(text, GROUP, { isGroup: true });
+
+  test("opens the group's page any number of times, and signs nobody in", () => {
+    for (const link of [JOB, `${SITE}/group`]) {
+      const sent = inGroup(`On it.\n\n${link}`);
+      const key = keyIn(sent)!;
+      // No code either: there is nothing to type one into.
+      expect(sent).toBe(`On it.\n\n${link}#${key}`);
+      for (let i = 0; i < 2; i++) expect(opensGroup(key)).toBe(`imessage:group:${GROUP}`);
+      expect(opens({ ticket: key })).toBeNull();
+    }
+    expect(invitations()).toBe(0);
+  });
+
+  test("is no way into anybody's conversation, and a person's link is none into a group", () => {
+    // The site itself opens a conversation, which a group has none of there.
+    for (const link of [SITE, `${SITE}/open`]) expect(inGroup(link)).toBe(link);
+    expect(sign(`${SITE}/group`)).toBe(`${SITE}/group`);
+    expect(opensGroup(keyIn(sign(JOB))!)).toBeNull();
+  });
+
+  test("is read back without its key, wherever in the page it was copied", () => {
+    for (const text of [JOB, `${SITE}/group`, `Here (${SITE}/group), and ${JOB}.`]) {
+      expect(withoutSignIn(inGroup(text))).toBe(text);
+    }
+    const copied = `${inGroup(`${SITE}/group`)}/agent/agent_1_2 look at this`;
+    expect(withoutSignIn(copied)).toBe(`${SITE}/group look at this`);
+  });
+});
+
 describe("nothing is added", () => {
   const same = (text: string, ...rest: [string?, Parameters<typeof sign>[2]?]) => {
     expect(sign(text, ...rest)).toBe(text);
@@ -133,9 +173,11 @@ describe("nothing is added", () => {
     expect(invitations()).toBe(0);
   });
   test("where the person may not open the site", () => {
-    same(JOB, "any;+;chat1", { isGroup: true });
-    // The group's id could be anyone's: what decides is that it is one.
+    // Groups have no page here, and what is one is not read from the id.
+    same(JOB, GROUP, { isGroup: true, webchat: { groups: false } });
+    same(JOB, "any;+;stranger", { isGroup: true });
     same(JOB, ROBIN, { isGroup: true });
+    same(JOB, GROUP);
     same(JOB, STRANGER);
     same(JOB, ROBIN, { webchat: { enabled: false } });
     same(JOB, ROBIN, { webchat: { origin: "http://chat.example.com" } });
@@ -179,10 +221,12 @@ describe("on its way out", () => {
     expect(echoes.isEcho(texted[0]!.text!)).toBe(true);
   });
 
-  test("to a group it goes as it is", async () => {
-    const group = { to: "any;+;chat1", isGroup: true, chatGuid: "any;+;chat1" };
-    await deliverReply({ ...group, text: said }, configWith(), echoes);
-    expect(texted.map((m) => m.text)).toEqual([said]);
+  test("to a group it has the group's key, whoever the turn was about", async () => {
+    const group = { to: GROUP, isGroup: true, chatGuid: GROUP };
+    const out = await deliverReply({ ...group, text: said }, configWith(), echoes);
+    expect(texted.map((m) => m.text)).toEqual([`${said}#${keyIn(texted[0]!.text!)}`]);
+    expect(out.sentChunks).toEqual([said]);
+    expect(invitations()).toBe(0);
   });
 
   test("a text sent in the middle of a turn is signed, and he is not told the key", async () => {

@@ -1,7 +1,8 @@
 /** A secret is 43 letters; one cut short still counts, and another site's `/open#prices` does not. */
 const LINK = /(\/open)#[\w-]{20,}/g;
-/** The same on a link to a job, which is one without it. */
-const JOB_LINK = /(\/job\/[a-z0-9]+)#[\w-]{20,}/g;
+/** The same on a link to a job or to a group's page, which are links without it. After
+ *  a group's key the page writes where in it somebody is, and they may paste that. */
+const WORK_LINK = /(\/job\/[a-z0-9]+|\/group)#[\w-]{20,}(?:\/[\w%/-]*)?/g;
 const CODE = "[2-9B-DF-HJ-NP-TV-Z]{3}(?:-[2-9B-DF-HJ-NP-TV-Z]{3}){2}";
 const ANY_CODE = new RegExp(`\\b${CODE}\\b`, "g");
 const SENT_CODE = new RegExp(`\\b(enter) ${CODE}\\b`, "g");
@@ -24,7 +25,7 @@ const CODE_LINE = new RegExp(`\\s*${IF_ASKED} ${CODE}`, "g");
  * own in the same shape is theirs to be remembered.
  */
 export function withoutSignIn(text: string, ours = true): string {
-  const unlinked = text.replace(LINK, "$1#hidden").replace(JOB_LINK, "$1").replace(CODE_LINE, "");
+  const unlinked = text.replace(LINK, "$1#hidden").replace(WORK_LINK, "$1").replace(CODE_LINE, "");
   return ours ? unlinked.replace(ANY_CODE, "(code)") : unlinked.replace(SENT_CODE, "$1 (code)");
 }
 

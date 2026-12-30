@@ -1,7 +1,7 @@
 import type { AgentEntry, AgentPage, JobLine, WorkItem } from "@api/chat/types";
 import type { Step } from "../thread/Steps";
 import type { Item } from "../thread/useFollow";
-import { isRunning, statusOf } from "./words";
+import { HE_TELLS, isRunning, statusOf } from "./words";
 
 /** An agent's work as it is read: what was said, between that what was done, and what came of it. */
 export type Entry = Item &
@@ -26,7 +26,6 @@ const UNFINISHED: Partial<Record<WorkItem["status"], string>> = {
   failed: "This agent did not finish.",
   stopped: "This agent was stopped before it finished.",
 };
-const TOLD = "Edmund told you what came of it in your conversation.";
 
 /** All of it: what Edmund asked, how the agent went about it, and what came of it once it is over. */
 export function agentLog(
@@ -41,7 +40,7 @@ export function agentLog(
     log.unshift({ key: "asked", id: "asked", kind: "told", text: asked, atMs: item.startedMs });
   }
   if (isRunning(item)) return log;
-  const text = UNFINISHED[item.status] ?? item.outcome ?? (result ? null : TOLD);
+  const text = UNFINISHED[item.status] ?? item.outcome ?? (result ? null : HE_TELLS);
   const how = statusOf(item, item.endedMs ?? item.startedMs);
   log.push({ key: ENDED, id: ENDED, kind: "ended", how, text });
   if (result) log.push({ key: "report", id: "report", kind: "report", text: result });

@@ -25,7 +25,7 @@ import { FakeDaemon } from "../tests/helpers/chat-site.ts";
 import { ChatWorld, PEOPLE, dmOf, keyOf } from "../tests/helpers/chat-world.ts";
 import { helperFiles } from "./webchat-demo/helper.ts";
 import { fill } from "./webchat-demo/history.ts";
-import { teamNow } from "./webchat-demo/jobs.ts";
+import { groupAtWork, teamNow } from "./webchat-demo/jobs.ts";
 import { NOTEBOOK } from "./webchat-demo/notebook.ts";
 
 const { values } = parseArgs({
@@ -197,10 +197,16 @@ const server = Bun.serve({
     return app.fetch(req);
   },
 });
-const linked = new JobStore(world.deps.agents).list().find((j) => j.endedAt === null);
+const group = world.group();
+const groupJob = groupAtWork(world, group, Date.now());
+const linked = new JobStore(world.deps.agents)
+  .list({ within: keyOf(PEOPLE.operator.handle) })
+  .find((j) => j.endedAt === null);
 const { ticket, code } = world.deps.access.invite(keyOf(PEOPLE.operator.handle));
 console.log(`${origin}/open#${ticket}\ncode ${code}`);
 if (linked) console.log(`a job ${origin}${jobLinkPath(linked.id)}`);
+const key = world.deps.access.groupKey(group);
+console.log(`a group ${origin}/group#${key}\nits job ${origin}${jobLinkPath(groupJob)}#${key}`);
 process.on("SIGINT", () => {
   server.stop(true);
   world.close();

@@ -563,6 +563,7 @@ The website. Off by default; see [website.md](website.md).
 | `origin` | `""` | Its address: `https`, and used by nothing else here |
 | `port` | `4750` | Loopback listener for the tunnel |
 | `tiers` | `["operator", "contact"]` | Who may open their conversation there. Never guests |
+| `groups` | `false` | A read-only page of tasks for each group chat, opened by a link anyone in the group can use for a week |
 | `link_minutes` | `1440` | How long an unused link or code works, in minutes. A day at most |
 | `idle_days`, `max_days` | `14`, `90` | When a browser is signed out: unused, and in any case |
 | `max_upload_mb` | `50` | One file |

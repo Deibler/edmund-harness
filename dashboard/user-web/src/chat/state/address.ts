@@ -82,3 +82,26 @@ export function jobInPath(path: string): Place | null {
 
 /** What signs somebody in, after the # of a link that was texted to them. */
 export const keyInLink = (hash: string): string | null => /^#([\w-]{43})$/.exec(hash)?.[1] ?? null;
+
+/** How places are written in the address, and read back. */
+export type Addresses = {
+  read: (path: string, hash: string) => Place;
+  write: (at: Place) => string;
+};
+
+export const OWN: Addresses = { read: (_, hash) => readAddress(hash), write: addressOf };
+
+/** What opens a group's page, after the # of its link and before the place in it. */
+export const keyOfGroup = (hash: string): string | null =>
+  /^#([\w-]{43})(?:\/|$)/.exec(hash)?.[1] ?? null;
+
+/**
+ * On a group's page every address has the key in it. Loaded again, kept, or
+ * sent on to somebody else in the group, each of them opens what it shows.
+ * A link comes to `/job/<id>`, and from there on everything is at `/group`:
+ * a job nobody was given the link of has no address of its own.
+ */
+export const ofGroup = (key: string): Addresses => ({
+  read: (path, hash) => jobInPath(path) ?? readAddress(`#${hash.slice(key.length + 2)}`),
+  write: (at) => `/group#${key}${at.page === "home" ? "" : `/${addressOf(at).split("#")[1]}`}`,
+});

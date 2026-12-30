@@ -41,17 +41,20 @@ class DemoJob {
   constructor(
     private readonly world: ChatWorld,
     private readonly jobs: JobStore,
-    about: { title: string; outcome: string; task?: string },
+    about: { title: string; outcome: string; task?: string; group?: string },
     team: Record<string, Member>,
     startedMs = Date.now(),
   ) {
     const person = keyOf(PEOPLE.operator.handle);
-    const sessionKey = about.task ? taskKey(person, about.task) : person;
+    const sessionKey = about.group ?? (about.task ? taskKey(person, about.task) : person);
     this.at = startedMs;
     this.id = jobs.create({ sessionKey, title: about.title, outcome: about.outcome }).id;
     this.folder = `${world.dir}/sandbox/dm_${PEOPLE.operator.handle.replace(/\D/g, "")}`;
     this.set("jobs", "created_at", startedMs, this.id);
-    for (const [name, m] of Object.entries(team)) this.add(name, m, about.title, sessionKey);
+    const members = Object.entries(team);
+    for (const [name, m] of members) {
+      this.add(name, m, members.length > 1 ? `${about.title}: ${name}` : about.title, sessionKey);
+    }
   }
 
   private get agents() {
@@ -72,7 +75,7 @@ class DemoJob {
         parentSessionKey,
         teamId: this.id,
         name,
-        title: `${title}: ${name}`,
+        title,
         role: m.role,
         task: m.task,
         held: m.after !== undefined,
@@ -307,6 +310,40 @@ export function floorDone(world: ChatWorld, startedMs: number): void {
     "Three sheets come to **$141** at the closest store, and one box of deck screws is $12.\n\nThey cut sheets for free, so ask for two at 4 by 6.",
     { files: [path], unchecked: "whether they deliver." },
   );
+}
+
+/** What he is doing for a group: a team at work, and one that is done. Returns the first one's id. */
+export function groupAtWork(world: ChatWorld, group: string, now: number): string {
+  const jobs = new JobStore(world.deps.agents);
+  const drive = new DemoJob(
+    world,
+    jobs,
+    { title: "Who drives on Friday", outcome: "Two cars and when to leave", group },
+    { Route: { role: "The drive up", task: "When to leave to miss the traffic." } },
+    now - 26 * 60 * MIN,
+  );
+  drive.moment(now - 26 * 60 * MIN + 6 * MIN).finishes("Route", "Leave at 2, or after 7.");
+  const start = now - 7 * MIN;
+  const cabin = new DemoJob(
+    world,
+    jobs,
+    { title: "A cabin for the weekend", outcome: "Three to choose from", group },
+    {
+      Cabins: { role: "What is free", task: "Find three cabins that sleep six." },
+      Weather: { role: "Which weekend", task: "Which of the two weekends looks drier." },
+      Shortlist: { role: "Puts them side by side", task: "Three on one page.", after: "Cabins" },
+    },
+    start,
+  );
+  const card = { title: "A cabin for the weekend", about: "Three to choose from" };
+  new JobLinks(jobs).give(jobs.get(cabin.id)!, card);
+  const at = (minutes: number) => cabin.moment(start + minutes * MIN);
+  at(1).does("Cabins", { use: "web_search", on: "cabins that sleep six" });
+  at(2).does("Weather", { use: "get_weather", on: "the lake" });
+  at(4).says("Cabins", "Two of the five are taken already.");
+  at(5).finishes("Weather", "The second weekend is drier.");
+  at(6).does("Cabins", { use: "browser", on: "A cabin's calendar" });
+  return cabin.id;
 }
 
 /** A team that begins now, for as long as somebody watches. */

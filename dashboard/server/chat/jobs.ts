@@ -15,6 +15,7 @@ import type { PlainStore } from "../../../src/webchat/plain/store.ts";
 import { wordsForTask } from "../../../src/webchat/plain/tasks.ts";
 import type { ChatDeps } from "./deps.ts";
 import { linesOf, shownWhen } from "./job-lines.ts";
+import { tagOf } from "./tag.ts";
 import { fileOf } from "./timeline.ts";
 import type {
   HelperState,
@@ -63,7 +64,7 @@ export class Jobs {
     // Without a tag it has just been opened. After that the page asks again by itself.
     if (!seen) this.links.looked(sessionKey, job.id);
     const page = this.page(sessionKey, job);
-    const tag = Bun.hash(JSON.stringify(page)).toString(36);
+    const tag = tagOf(page);
     return { tag, job: tag === seen ? null : page };
   }
 
