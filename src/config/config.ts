@@ -1275,18 +1275,18 @@ export const ConfigSchema = z.object({
   group_addressing: z
     .object({
       mode: z.enum(["off", "shadow", "on"]).default("off"),
-      model: z.string().default("typesafe/jev-1.13"),
+      /** Decision models on OpenRouter, asked at once and averaged. Two from
+       *  different makers miss different messages: together they beat every
+       *  single model tried (docs/group-addressing.md). */
+      models: z
+        .array(z.string().min(1))
+        .min(1)
+        .default(["typesafe/jev-1.16", "google/gemini-decision-2"]),
       /** A message this soon after the assistant spoke is a candidate. */
       window_minutes: z.number().positive().default(10),
-      /** Wake when Jev's "wants a reply" probability reaches this. Measured
-       *  2026-09-24: 0.6-0.7 was for him 18% of the time. */
-      reply_threshold: z.number().min(0).max(1).default(0.7),
-      /** Soon after he spoke, "said to him" must also reach this: Jev reads
-       *  "wants a reply" as from anybody. */
-      addressed_floor: z.number().min(0).max(1).default(0.5),
-      /** For a misspelled name or a swipe-reply to him: wake when "said to
-       *  him" reaches this, even if no reply is expected. */
-      addressed_threshold: z.number().min(0).max(1).default(0.7),
+      /** Wake when the score, the average of "said to him" and "wants a
+       *  reply" over the models, reaches this. Lower answers more messages. */
+      wake_threshold: z.number().min(0).max(1).default(0.5),
       /** Expected wrong wakes allowed in one un-named streak (wakes soon after
        *  he spoke, since someone last named him or swipe-replied to him), each
        *  counted as 1 minus its measured rate. Stops a runaway of misfires
@@ -1294,6 +1294,35 @@ export const ConfigSchema = z.object({
       streak_budget: z.number().min(0).default(0.6),
       /** Each wake is a full turn; this bounds a misbehaving day. */
       max_wakes_per_group_per_day: z.number().int().positive().default(20),
+    })
+    .prefault({}),
+  /**
+   * Joining in on a live group conversation nobody brought him into. Not an
+   * answer to anything (that is `group_addressing`) and not outreach on a
+   * schedule (that is `brown_nose`): it shares no setting with either.
+   */
+  chip_in: z
+    .object({
+      /** "shadow" records what it would have done and wakes nobody. */
+      mode: z.enum(["off", "shadow", "on"]).default("off"),
+      /** Chat guids, or "*" for every group he answers in. Only these are ever
+       *  looked at or sent to a model. */
+      groups: z.array(z.string()).default(["*"]),
+      /** Decision models on OpenRouter, asked at once and averaged. */
+      models: z
+        .array(z.string().min(1))
+        .min(1)
+        .default(["typesafe/jev-1.16", "google/gemini-decision-2"]),
+      /** He waits for this much quiet before judging the moment, so he never
+       *  talks over somebody mid-thought. */
+      pause_seconds: z.number().positive().default(8),
+      /** How good a moment has to score, 0 to 1. 0 leaves it to him: against
+       *  43 moments where somebody picked his line or no response, the score
+       *  told the two apart no better than chance (docs/chip-in.md). */
+      threshold: z.number().min(0).max(1).default(0),
+      max_per_group_per_day: z.number().int().positive().default(3),
+      /** Doubles each time one of his gets nothing back. */
+      min_minutes_between: z.number().positive().default(90),
     })
     .prefault({}),
   /**

@@ -121,7 +121,8 @@ where every allowlisted contact was the operator.
 |---|---|---|
 | Conversation turns | Anthropic or OpenAI, through the CLI you are logged into | Every turn |
 | Media generation, transcription, video understanding | OpenRouter, or the provider you configure | When a tool is called or a voice memo arrives |
-| Group messages that don't name the assistant | OpenRouter (Jev), the new message and the eight before it, senders as letters | If `[group_addressing].mode` is on or shadow; see [group-addressing.md](group-addressing.md#what-leaves-the-machine) |
+| Group messages that don't name the assistant | OpenRouter (Jev and Gemini Decision, zero-retention endpoints only), the new message and the eight before it, senders as letters | If `[group_addressing].mode` is on or shadow; see [group-addressing.md](group-addressing.md#what-leaves-the-machine) |
+| Live group conversation he has no part in | The same models and endpoints, the newest message and the eight before it, senders as letters | If `[chip_in].mode` is on or shadow, in every group he answers in unless `[chip_in].groups` lists some; see [chip-in.md](chip-in.md#what-leaves-the-machine) |
 | Direct conversations, for sorting into topics | OpenRouter, only hosts that keep nothing and train on nothing | If `[topics].enabled`: after a talk goes quiet, and 90 days back the first time. Never a guest or a group |
 | Tool calls to servers under `[mcp_servers]` | The server's `url`, with its configured headers | When the model calls one of its tools; never from guest sessions |
 | Web search | Brave | When the model searches |

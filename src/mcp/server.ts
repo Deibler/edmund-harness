@@ -19,6 +19,7 @@ import { backgroundTools } from "./tools/background.ts";
 import { blindCheckTools } from "./tools/blind-check.ts";
 import { brownNoseTools } from "./tools/brown-nose.ts";
 import { callTools } from "./tools/calls.ts";
+import { chipInTools } from "./tools/chip-in.ts";
 import { connectionTools } from "./tools/connections.ts";
 import { contactsTools } from "./tools/contacts.ts";
 import { cronTools } from "./tools/cron.ts";
@@ -342,6 +343,7 @@ function assembleByTier(ctx: ToolContext): ToolDef[] {
     ...(guest ? [] : missionTools(ctx)),
     ...(guest ? [] : triggerTools(ctx)),
     ...(guest ? [] : brownNoseTools(ctx)),
+    ...(subagent || guest ? [] : chipInTools(ctx)),
   ];
 }
 
