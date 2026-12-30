@@ -32,8 +32,13 @@ export type InboundMessage = {
   /** The task or topic a website message was written from (src/webchat/). */
   about?: { kind: "agent" | "job" | "topic" | "task"; id: string; title: string } | null;
   /** Set when a group message that doesn't name the assistant was let in
-   *  because Jev judged it to be for him (see gating/address-check.ts). */
+   *  because the decision models judged it to be for him (see gating/address-check.ts). */
   unnamedWake?: UnnamedWake;
+  /** Set when nobody spoke to the assistant at all and the moment looked right
+   *  for joining in (src/gating/chip-in.ts). Never written down with a parked
+   *  message: a restart drops it, since a remark that comes late is worse than
+   *  none. */
+  chipIn?: { kind: ChipInKind | null };
   /** One in-process recovery of an unsent draft and its follow-ups. */
   retryingDraft?: "original" | "follow-up";
   /** Set on a Grok connector request: who called, as the key they presented
@@ -42,7 +47,16 @@ export type InboundMessage = {
   grokCaller?: GrokCaller;
 };
 
-/** Why an un-named group message was let in, and Jev's probabilities. */
+/** What is going on in a group he might join in on. */
+export type ChipInKind = "banter" | "plans" | "asking" | "sharing" | "private";
+
+/** A turn nobody asked for: every message in it was let in to chip in on. One
+ *  that names him, or is for him, makes it an ordinary turn again. */
+export function isChipInTurn(messages: Pick<InboundMessage, "chipIn">[]): boolean {
+  return messages.length > 0 && messages.every((m) => m.chipIn);
+}
+
+/** Why an un-named group message was let in, and the models' probabilities, averaged. */
 export type UnnamedWake = {
   reason: "reply-to-assistant" | "after-assistant" | "name-like" | "answers-question";
   /** P(the message is said to the assistant). */

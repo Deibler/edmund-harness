@@ -36,6 +36,10 @@ export const CONFIG_LAYOUT: LayoutTier[] = [
         note: "When Edmund answers in a group without being named, and how many times a day it may.",
       },
       {
+        name: "chip_in",
+        note: "Whether Edmund joins in when a group is talking and nobody has brought him into it: which groups, and how often.",
+      },
+      {
         name: "people_maintainer",
         note: "Memory upkeep after conversations. consolidation_model writes each chat's operating rules: judgment, so a strong model.",
       },

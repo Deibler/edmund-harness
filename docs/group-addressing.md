@@ -6,12 +6,13 @@ message, or misspell "Edmund". Over 90 days to 2026-09-24, senders had to point
 at an ignored message with a bare "Edmund^" 32 times, and 31 of those were
 within five minutes of him speaking.
 
-The missed-name check (`[group_addressing]`, off by default) lets a small
-classifier wake him for those messages. The split of responsibility:
+The missed-name check (`[group_addressing]`, off by default) lets small
+classifiers wake him for those messages. The split of responsibility:
 
 - **Code** picks the candidates and enforces the limits.
-- **Jev** (`typesafe/jev-1.13`, through OpenRouter) judges whether each
-  candidate is for him.
+- **Two decision models** (`typesafe/jev-1.16` and `google/gemini-decision-2`,
+  through OpenRouter) judge whether each candidate is for him. Their answers
+  are averaged.
 - **The assistant**, once woken, decides whether anything needs saying. The
   note he gets says he was not named and that `KEEP_QUIET` is his call.
 
@@ -23,19 +24,31 @@ This page is the approach and the measurements behind each number. The code is
 
 Only a group message the gate turned away for not naming him can be a
 candidate. Messages from unregistered groups, DMs, and his own messages are
-never sent to Jev. A candidate is one of:
+never sent to a model. A candidate is one of:
 
 | Reason | What code checks |
 |---|---|
 | `reply-to-assistant` | A swipe-reply whose parent is his message (`thread_originator_guid`) |
-| `name-like` | A word within two edits of one of his names of five letters or more ("Edmudn", "edmun") |
+| `name-like` | A word within two edits of one of his names of six letters or more ("Edmudn", "edmun"), or one edit of a name of five |
+| `answers-question` | His last message ended in a question, within the hour, with fewer than three messages from others since |
 | `after-assistant` | Arrived within `window_minutes` of his last message |
 
 Both inbound paths run the check: the live watcher, and the boot catch-up.
 
-## What Jev is told
+Two things code rules out, measured on 2026-12-30:
 
-Jev gets a small structured state, not a transcript:
+- **Everyday words near a short name.** With two edits allowed from a
+  five-letter nickname, "just" was 134 of the 161 labelled nominations. One
+  edit from a five-letter name kept every real misspelling, dropped 98
+  pointless checks and lost one real message, a link sent 39 hours after he
+  last spoke.
+- **Reactions.** The watcher turns a tapback into words, and 134 of 952 checks
+  were tapbacks. One on his own open question can be the answer and is still a
+  candidate; the other 130 were not.
+
+## What the models are told
+
+They get a small structured state, not a transcript:
 
 - the assistant's name and the names he also answers to;
 - the last eight messages, each with its sender, how long ago it was sent, and its text;
@@ -44,19 +57,19 @@ Jev gets a small structured state, not a transcript:
 
 Senders become "Person A", "Person B": handles never leave the Mac.
 
-It then answers two yes/no questions, each with criteria and invented examples:
+Each then answers two yes/no questions, each with criteria and invented examples:
 
 - `addressed`: is the message said to him?
 - `wants_reply`: does the sender want him to reply or act?
 
-**Short context on purpose.** Longer history made Jev worse. On the same 87
+**Short context on purpose.** Longer history made Jev 1.13 worse. On the same 87
 labels, the area under the curve fell from 0.907 with 6 lines to 0.862 with 20
 lines, and adding the group's culture notes gave 0.866.
 
 **One fact code adds: the message opens with someone else's name.** Because
-senders are letters, Jev had no way to know that a message opening "Sam
+senders are letters, a model has no way to know that a message opening "Sam
 who's playing Sunday?" was said to Sam, a member of the chat. On
-2026-09-24, right after the sender had been talking to the assistant, it woke
+2026-09-24, right after the sender had been talking to the assistant, Jev woke
 him for exactly that message at 0.86.
 
 Code now checks locally whether the first word is the first name of another
@@ -67,51 +80,62 @@ him" and 0.13 "wants a reply", with nothing else getting worse.
 
 ## The wake rule
 
-Scores alone decide first:
+The score is one number: "said to him" and "wants a reply", averaged over both
+questions and both models. He is woken when it reaches `wake_threshold` (0.5),
+whatever made the message a candidate.
 
-| Candidate | Wakes when |
-|---|---|
-| `after-assistant` | `wants_reply` ≥ `reply_threshold` (0.7) **and** `addressed` ≥ `addressed_floor` (0.5) |
-| `reply-to-assistant`, `name-like` | `wants_reply` ≥ `reply_threshold`, **or** `addressed` ≥ `addressed_threshold` (0.7) |
+Averaging the questions replaced three thresholds. A plain thanks is said to
+him and wants nothing; a friend asking a friend wants a reply, but not his. Each
+question alone is fooled by one of those, and the average by neither.
 
-A swipe-reply or a misspelled name is already aimed at him, so "said to him"
-is enough for those. Soon after he spoke, "wants a reply" is not: Jev reads it
-as wanting a reply from anybody. All 29 wrong wakes under the first rule
-(`wants_reply` ≥ 0.6 alone) were friends asking each other things right after
-he had spoken: plans, and questions from one friend to another.
+**When one model gives no answer**, the other must reach 0.8. At that bar either
+one alone was wrong no more often than the pair. With no answer at all, the
+message is dropped.
 
-Measured over 840 labels:
+Measured 2026-12-30 by running the checker itself over the live candidates of
+2026-09-25 to 12-30, in order, streak budget included. The labels are one
+reader's: 187 needed an answer, 125 were said to him and needed none, and 469
+were not for him.
 
-| Rule | Real ones woken (yes and yes-ish) | Wrong wakes |
-|---|---|---|
-| `wants_reply` ≥ 0.6 alone (the first version) | 87 of 100 | 29 of 726 |
-| ≥ 0.7, floor 0.5 (now) | 82 of 100 | 8 of 726 |
-| ≥ 0.8, floor 0.5 | 73 of 100 | 1 of 726 |
+| Rule | Needed an answer | Said to him, needed none | Not for him |
+|---|---|---|---|
+| Jev 1.13, 0.7 / 0.5 / 0.7 (the first thresholds) | 163 | 26 | 15 |
+| Jev 1.13, 0.5 / 0.3 / 0.6 (loosened by config) | 165 | 32 | 39 |
+| The pair at 0.55 | 174 | 39 | 5 |
+| **The pair at 0.50 (now)** | **179** | **51** | **11** |
+| The pair at 0.45 | 180 | 64 | 18 |
 
-The five real messages the current rule gives up are short asides that read
-ambiguously even to a person: a two-word score update, a one-line joke.
+Under today's settings the replay agreed with the live log on 193 of 194
+decisions. It cannot show how a chat would have gone on after a different
+answer.
 
-## What Jev's numbers mean
+**The middle column counts.** Once woken he nearly always texts: 23 of the 24
+that needed no reply got one within five minutes, and so did 11 of the 14 that
+were not for him. So the threshold is what keeps him from being tiresome, not
+`KEEP_QUIET`. When "wants a reply" is under 0.5 his note now says the message
+reads as needing no answer and that a tapback is often enough. That line
+would have been on 23 of the 51 and on 3 of the messages that did need one.
+Whether it changes what he does is not measured yet.
 
-OpenRouter's explainer says TypeSafe calibrated Jev so that "when it says 0.8
-... Jev is right about that kind of answer about 80% of the time", averaged over
-many answers. TypeSafe's own model page adds that jev-1.13's "score levels are
-weak in numerical calibration". Both say to pick thresholds from your own
-labelled data.
+## Choosing the models
 
-On this question the scores are not calibrated. They form a steep S-curve.
-These are the after-assistant candidates with `addressed` ≥ 0.5, in the
-`2026-09-24.2` wording:
+Twenty-six decision models with a zero-retention endpoint were given the same
+two questions about the same messages on 2026-12-30. The ones that matter, by
+area under the curve ("subtle" is the 160 messages the models disagreed on
+most):
 
-| `wants_reply` | Really for him | Rate used, smoothed (yes + 1) / (n + 2) |
-|---|---|---|
-| 0.6-0.7 | 0 of 5 | 0.14 |
-| 0.7-0.8 | 9 of 16 | 0.56 |
-| 0.8-0.9 | 27 of 28 | 0.93 |
-| 0.9-1.0 | 37 of 37 | 0.97 |
+| Model | All | Subtle | $ per 1,000 |
+|---|---|---|---|
+| Jev 1.16 and Gemini Decision 2, averaged | 0.996 | 0.966 | 0.12 |
+| `google/gemini-decision-2` | 0.993 | 0.948 | 0.09 |
+| `perplexity/guardian-1-decider` | 0.991 | 0.942 | 0.02 |
+| `typesafe/jev-1.16` | 0.990 | 0.940 | 0.03 |
+| `typesafe/jev-1.13` (before) | 0.984 | 0.912 | 0.05 |
+| `openai/gpt-6-luna-decisions` | 0.953 | | 0.11 |
 
-So a 0.75 is a coin flip, and a 0.85 is right about 19 times in 20. The code
-never treats the raw score as a probability. It looks up the measured rate.
+The top single models are too close to rank on this many messages. The pair wins
+because the two fail differently: Jev 1.16 is generous and Gemini is strict. A
+pair of similar models gained less (Jev 1.16 with Guardian, 0.993).
 
 ## Runaway misfires: the streak budget
 
@@ -134,8 +158,14 @@ while that sum stays within `streak_budget` (0.6).
 
 | Run | Cost per wake | What happens |
 |---|---|---|
-| Confident (0.9+, rate 0.97) | about 0.03 | About twenty in a row fit. A real back-and-forth is barely slowed |
-| Middling (0.7-0.8, rate 0.56) | about 0.44 | One is allowed and the second is not. Four "0.75" wakes in a row cannot happen |
+| Confident (0.9+, rate 0.99) | about 0.01 | A real back-and-forth is not slowed |
+| Middling (0.5-0.6, rate 0.81) | about 0.19 | Three are allowed and the fourth is not |
+
+The rate is how often a message with that score was really said to him,
+smoothed as (yes + 1) / (n + 2). It comes from the table the calibration script
+writes, because the scores are a steep curve and not probabilities. At 0.5 the
+budget stopped nothing in the replay; it is there for the run that has not
+happened yet.
 
 The streak resets when someone says his name or swipe-replies to him. It never
 resets with time, because in a real runaway the errors reinforce each other.
@@ -154,8 +184,8 @@ budget.
 the Nth message in a row he was woken for without his name, and that the
 longer the run, the likelier one of them was never for him.
 
-**What the budget does not catch** is a confident mistake. A message Jev scores
-0.86 is in a band that is right 93% of the time, so it passes. The
+**What the budget does not catch** is a confident mistake. A message in
+a band that is right 95% of the time passes. The
 `opensWithNameOf` fact fixed the one such case seen live; the next will need a
 better input, not a lower budget.
 
@@ -163,39 +193,45 @@ better input, not a lower budget.
 
 | Idea | Why not |
 |---|---|
-| A second Jev watching the first for runaways | No runaway exists to calibrate it against. It would read the same messages and likely share the same blind spot (untested). And "N wakes since anyone said his name" is a count, which code gets exactly right |
+| A second model watching the first for runaways | No runaway exists to calibrate it against. It would read the same messages and likely share the same blind spot (untested). And "N wakes since anyone said his name" is a count, which code gets exactly right |
 | A `choice` question, "who is this for?" (assistant / someone else / everyone) | It separated worse than `wants_reply` (0.926 against 0.947 area under the curve). As a second condition it left 16 wrong wakes where the `addressed` floor leaves 12 |
 | `addressed` alone | A plain thanks scored 0.92 |
+| Three more questions (is it the next turn, is it to a person, who is it to) | No better on the 160 subtle messages, for either model: 0.928 against 0.931 for Jev 1.16, 0.953 against 0.953 for Gemini |
+| More facts in the state (who he last answered, how many spoke since, whether he asked something), and both ends of a long message | Within 0.01 either way on the same 160 |
+| A small model trained on the scores and those facts | 0.997 against 0.996 for the plain average, held out by chat and week. Not worth a model to keep up to date |
+| Waking when either model says so, or only when both do | Both worse than the average (0.993) |
 | `min(addressed, wants_reply)` | It dropped working-thread instructions that score low on "said to him" |
 | More history, or the group's culture notes | The area under the curve fell, as measured above |
 
 ## Recalibrating
 
-1. Label messages in `data/evals/addressing/labels.json`, which is gitignored:
-   `{"labels": [{"row": <chat.db ROWID>, "label": "yes" | "yes-ish" | "ambiguous" | "no"}]}`.
-   Live decisions in `data/state/addressing.jsonl` carry the row id, so the messages
-   people corrected him on make good labels.
+1. Label messages in `data/evals/addressing/labels*.json`, which is gitignored:
+   `{"labels": [{"row": <chat.db ROWID>, "label": "yes" | "yes-ish" | "optional" | "ambiguous" | "no"}]}`.
+   "optional" is said to him but needs no reply. Live decisions in
+   `data/state/addressing.jsonl` carry the row id, so the messages people
+   corrected him on make good labels.
 2. Run `bun scripts/addressing-calibrate.ts`. It rebuilds each row as of its
-   own moment, asks Jev exactly what production asks, prints the table for
-   several thresholds, and writes
-   `data/evals/addressing/calibration-<version>.json`. That file includes the `rates`
-   the daemon uses. It costs about $0.00005 per candidate.
+   own moment, asks the models exactly what production asks, prints the table
+   for several thresholds, and writes
+   `data/evals/addressing/calibration-<version>.json`. That file includes the
+   `rates` the daemon uses. It also keeps every answer, so a second run pays
+   only for new rows, about $0.0001 each.
 3. Restart the daemon to load the new rates.
 
 Any change to the questions, criteria or state shape must bump
 `ADDRESS_QUESTIONS_VERSION`, because scores move with wording. Rewording the
 setting text once shifted the mean `wants_reply` from 0.33 to 0.27 on the same
-messages. A table measured on another wording is ignored. Until the new
-wording is calibrated, the rate falls back to Jev's own probability and the
-daemon logs that it has done so.
+messages. A table measured on another wording or on other models is ignored.
+Until there is one, the rate falls back to the score itself and the daemon logs
+that it has done so.
 
 ## What is recorded
 
 For each decision, `data/state/addressing.jsonl` holds:
 
 - the row id and chat;
-- the mode and the question version;
-- the scores, whether the message opens with another member's name, and the
+- the mode, the question version, the models and the threshold;
+- each model's scores and their average, whether the message opens with another member's name, and the
   measured rate and its source;
 - the streak, whether it went over budget, and whether he was actually woken.
 
@@ -203,7 +239,9 @@ It never holds the text: chat.db has that.
 
 ## What leaves the machine
 
-In `shadow` or `on` mode, each candidate sends Jev (through OpenRouter) the text of
+In `shadow` or `on` mode, each candidate sends both models (through OpenRouter) the text of
 the new message and the eight before it, the assistant's names, and the
 senders as letters. No handles are sent, and no member names beyond what the
-texts already contain. A call costs about $0.00005, with a median of 0.2 s.
+texts already contain. Only endpoints that keep nothing are allowed
+(`zeroRetention` in `src/jev/client.ts`): a model without one refuses the
+request. A check costs about $0.0001 and takes about a quarter of a second.

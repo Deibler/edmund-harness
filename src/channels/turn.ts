@@ -24,7 +24,7 @@ import { getChatDisplayName } from "../imessage/participants.ts";
 import { looksLikeLeakedScaffolding, sanitizeInbound } from "../imessage/sanitize.ts";
 import { isPermanentSendError } from "../imessage/send.ts";
 import { enrichInboundMedia } from "../imessage/transcribe-inbound.ts";
-import type { InboundMessage } from "../imessage/types.ts";
+import { type InboundMessage, isChipInTurn } from "../imessage/types.ts";
 import { TypingSession } from "../imessage/typing.ts";
 import type { MirrorEnvelopeBlockFn } from "../integrations/contracts.ts";
 import { integrationExport } from "../integrations/optional.ts";
@@ -187,7 +187,7 @@ export function passesGroupRegate(
   names: string[],
   untranscribed = 0,
 ): boolean {
-  if (messages.some((m) => m.unnamedWake)) return true;
+  if (messages.some((m) => m.unnamedWake || m.chipIn)) return true;
   // A Grok connector message (a Bot's report, woken into the group it was asked
   // from) is the system waking Edmund, not a person who might not mean him.
   if (messages.some(isGrokAnyInbound)) return true;
@@ -436,6 +436,9 @@ async function handleBatchInner(
   // Website messages ride here too, and where the reply goes is decided the
   // same way: from what this turn answers, which a parked text can change.
   let webTurn = webTurnOf(batch);
+  // Nobody asked for this turn, so nobody is owed anything by it: no typing
+  // bubble that then goes away, no feature offered, no second try when it fails.
+  const chippingIn = isChipInTurn(batch);
 
   const sessionBefore = state.getSession(key);
   const stale = isSessionStale(sessionBefore, config.behavior.session_idle_hours);
@@ -647,6 +650,7 @@ async function handleBatchInner(
     !callVoice &&
     !isSmsSession(key) &&
     !grokOnly &&
+    !chippingIn &&
     !repliesOnWebsite(webTurn)
       ? new TypingSession({
           isGroup,
@@ -1244,12 +1248,14 @@ async function handleBatchInner(
       historyLines: historyBundle.lines,
       historyScope: historyBundle.scope,
       grokNote: grokTurn ? config.grok?.caller_note : undefined,
-      invocation: historyBundle.invocation,
+      invocation: isChipInTurn(cleaned) ? undefined : historyBundle.invocation,
       // On a recovery catch-up turn, replace the routine pile-up nudge with the stronger
       // "you were offline — review like a person, reply once or stay silent" framing.
       catchUpNudge: opts?.catchUp
         ? buildDowntimeNudge(opts.catchUp.count, opts.catchUp.downtimeMs)
-        : historyBundle.catchUpNudge,
+        : isChipInTurn(cleaned)
+          ? undefined
+          : historyBundle.catchUpNudge,
       reactionLines: iter === 0 && taskOf(key) === null ? buildReactionLines(key, deps) : [],
       transcripts,
       attachmentNotes,
@@ -1279,7 +1285,7 @@ async function handleBatchInner(
     // Offer at most one capability per turn, and only on the first model
     // iteration: a tool-using turn loops through here several times, and
     // re-picking would spend several chances on one conversation.
-    if (iter === 0 && !guest) {
+    if (iter === 0 && !guest && !chippingIn) {
       heldPage = deps.ideationObserver?.heldPageBlock(key) ?? null;
       pendingOffer = heldPage || websiteOffer ? null : pickOffer(key, announceDeps);
     }
@@ -1548,7 +1554,7 @@ async function handleBatchInner(
       // bounded retry below. Never settle or send for the failed revision.
       // A validation failure must not run again. Quota or configuration
       // failures need time for the operator to act, so use the delayed retry.
-      const retryable = isRetryable(result.error);
+      const retryable = isRetryable(result.error) && !isChipInTurn(folded);
       if (isCoalesce && deps.pipeline && !retryingDraft && retryable && !actionable) {
         reEnqueue(
           folded.map((message, i) => ({

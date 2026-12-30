@@ -1,6 +1,12 @@
 import { callerShort, describeCaller } from "../grok/caller.ts";
 import { isGrokAsyncInbound, isGrokInbound, isGrokReportInbound } from "../grok/session.ts";
-import type { InboundMessage, ReplyContext, UnnamedWake } from "../imessage/types.ts";
+import {
+  type ChipInKind,
+  type InboundMessage,
+  type ReplyContext,
+  type UnnamedWake,
+  isChipInTurn,
+} from "../imessage/types.ts";
 import { describeFile } from "../persona/media-paths.ts";
 import type { RecentItem } from "../persona/recent-received.ts";
 import type { ContactBook } from "../sessions/contacts.ts";
@@ -165,7 +171,32 @@ function describeUnnamedWake(w: UnnamedWake): string {
     w.streak && w.streak >= 2
       ? ` It is the ${ordinal(w.streak)} message in a row you were woken for without anyone saying your name: each of your replies opens the way for the next, so the longer the run, the likelier one of them was never for you.`
       : "";
-  return `this message doesn't say your name, but ${why}, and a classifier judged it's for you (${scores}). It can be wrong.${run} If it isn't for you, or nothing needs saying, reply KEEP_QUIET.`;
+  // Woken, he nearly always texts: 23 of 24 that needed no reply got one in the
+  // three months to 2026-12-30. So he is told when one reads that way.
+  const light =
+    w.wantsReply < 0.5
+      ? " It reads as said to you without needing an answer: join in only if you have something worth adding, and a tapback is often enough."
+      : "";
+  return `this message doesn't say your name, but ${why}, and a classifier judged it's for you (${scores}). It can be wrong.${run}${light} If it isn't for you, or nothing needs saying, reply KEEP_QUIET.`;
+}
+
+/**
+ * For a turn nobody asked for (gating/chip-in.ts). The failure to avoid is an
+ * assistant's: an answer, an offer or a fact dropped into friends talking. So
+ * it says what would sound like one of them, and that saying nothing is fine.
+ */
+function describeChipIn(kind: ChipInKind | null): string {
+  const moment =
+    kind === "banter"
+      ? " They're joking around."
+      : kind === "plans"
+        ? " They're making plans. You're one of the people in them, not the organiser."
+        : kind === "asking"
+          ? " Somebody is wondering about something."
+          : kind === "sharing"
+            ? " Somebody shared something. Only say something if you can see what it is."
+            : "";
+  return `nobody said your name and nobody is asking you. Friends are talking and you've been reading along.${moment} What matters is whether you have a line, not whether there's a gap. Think of a few different ones and send the one somebody in this chat would really have typed, or none. What tends to land: their last words handed back (flipped, taken literally, or just seconded); a dig at whoever is bailing, bragging or being dramatic, or a word in their defence; you as one of them, wanting in on the plan or the bit; one short true fact that feeds the argument or the joke, with a quick lookup if you need it; a picture, when the bit calls for a prop. Two to eight words, usually, and thrown away. A polished one-liner reads as written: between clever and quick, go quick, and don't make the same kind of joke twice running. No offer, no recap, no explaining it, nothing about having been listening, and leave slurs alone, theirs included. If they're sorting out something practical between themselves, the exchange just closed, somebody is really having a bad time, or nothing comes, reply KEEP_QUIET. That is a good outcome here, and nobody will know.`;
 }
 
 function ordinal(n: number): string {
@@ -243,6 +274,9 @@ export function buildEnvelope(ctx: EnvelopeContext): string {
   // callback is the system waking him, and "cold" or "passing reference" would mislead.
   if (ctx.isGroup && ctx.invocation && !allGrok) {
     header.push(`Invocation: ${describeInvocation(ctx.invocation)}`);
+  }
+  if (ctx.isGroup && isChipInTurn(ctx.messages)) {
+    header.push(`Chipping in: ${describeChipIn(ctx.messages.at(-1)?.chipIn?.kind ?? null)}`);
   }
   const unnamed = ctx.messages.find((m) => m.unnamedWake)?.unnamedWake;
   if (ctx.isGroup && unnamed) header.push(`Not named: ${describeUnnamedWake(unnamed)}`);

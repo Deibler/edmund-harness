@@ -699,6 +699,8 @@ describe("nothing goes round it", () => {
       "integrations/printer/scripts/camera-host.ts":
         "serves only the tokens the printer hands it, which leaves out who is blocked",
       "integrations/wrapped/src/research.ts": "a tool server for one background run, on loopback",
+      "scripts/chip-in-tune.ts":
+        "the operator's own labelling page, on loopback, while they have the script running",
       "scripts/webchat-demo.ts": "a demo with made-up people",
       "src/agents/job-card.ts":
         "shows a link's picture to the browser that takes it, on loopback, for a second",

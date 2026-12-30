@@ -15,8 +15,9 @@ import { gateInbound, isAssistantMentioned } from "./allowlist.ts";
  * The missed-name check for groups. A group message that doesn't say the
  * assistant's name is dropped by the gate, yet some are plainly for him: a
  * follow-up in a conversation he is in, a swipe-reply to his message, his
- * name misspelled. Code picks those candidates; Jev decides whether each one
- * is for him; the assistant, once woken, decides whether to answer.
+ * name misspelled. Code picks those candidates; small decision models judge
+ * whether each one is for him; the assistant, once woken, decides whether to
+ * answer.
  *
  * Measured 2026-09-24 over 90 days of group traffic: 32 times a sender had to
  * point at an ignored message with a bare "<name>^", 31 of them within five
@@ -26,10 +27,15 @@ import { gateInbound, isAssistantMentioned } from "./allowlist.ts";
  * recalibrate are in docs/group-addressing.md.
  */
 
-/** Bump when the questions, criteria or state shape change: scores shift with
- *  wording, and the measured rates in data/evals/addressing/calibration-<version>.json
- *  belong to one wording. */
-export const ADDRESS_QUESTIONS_VERSION = "2026-09-24.2";
+/** Bump when the questions, criteria, state shape or the way answers become a
+ *  score change: scores shift with each, and the measured rates in
+ *  data/evals/addressing/calibration-<version>.json belong to one of them. */
+export const ADDRESS_QUESTIONS_VERSION = "2026-12-30.1";
+
+/** What a lone answer must score when another model was asked and gave none.
+ *  One model alone is wrong more often: at 0.8 either of the two defaults
+ *  woke him wrongly no more than 8 times in 469 (2026-12-30). */
+const LONE_ANSWER_THRESHOLD = 0.8;
 
 export type CandidateReason = UnnamedWake["reason"];
 
@@ -42,21 +48,26 @@ export type Streak = {
   expected: number;
 };
 
+/** Probability of yes for each question. */
+export type AddressScores = { addressed: number; wants_reply: number };
+
 export type AddressDecision = {
   reason: CandidateReason;
   wake: boolean;
-  /** For a message soon after he spoke: how often a message with this
-   *  "wants a reply" score was really for him, and where that figure came
-   *  from. */
-  rate?: { value: number; source: "measured" | "jev" };
+  /** For a message soon after he spoke: how often a message with this score
+   *  was really for him, and where that figure came from. */
+  rate?: { value: number; source: "measured" | "model" };
   streak?: Streak;
   /** Scores alone would have woken him; the streak budget did not. */
   overBudget?: boolean;
   /** The message marked un-named, when he should be woken now: mode "on",
    *  a wake decision, and under the day's cap. */
   woken?: InboundMessage & { unnamedWake: UnnamedWake };
-  /** Probability of yes for each question. Absent when Jev gave no answer. */
-  scores?: { addressed: number; wants_reply: number };
+  /** The models' answers averaged. Absent when none of them answered. */
+  scores?: AddressScores;
+  /** Each model's own answers. */
+  byModel?: Record<string, AddressScores>;
+  /** Why no model answered, or why some of them did not. */
   error?: string;
 };
 
@@ -121,17 +132,35 @@ function editDistance(a: string, b: string): number {
 }
 
 /**
- * A word within two edits of one of the assistant's names ("Edmudn", "edmun",
- * "Eemund"). Only names of five or more letters: two edits from a short name
- * like "ed" match half the dictionary. This only nominates a candidate; Jev
- * decides whether the word was meant as his name.
+ * A word close to one of the assistant's names ("Edmudn", "edmun", "Eemund"):
+ * within two edits of a name of six letters or more, one of a name of five,
+ * and never a shorter name. Two edits from a short name match everyday words:
+ * from a five-letter nickname, "just" was 134 of the 161 nominations labelled by
+ * 2026-12-30. This only nominates; the models decide whether the word
+ * was meant as his name.
  */
 export function nameLikeWord(text: string, names: string[]): string | null {
   const long = names.map((n) => n.toLowerCase()).filter((n) => n.length >= 5);
   for (const w of text.toLowerCase().match(/[a-z]{4,}/g) ?? []) {
-    if (long.some((n) => editDistance(w, n) <= 2)) return w;
+    if (long.some((n) => editDistance(w, n) <= (n.length >= 6 ? 2 : 1))) return w;
   }
   return null;
+}
+
+/**
+ * Whose message this reacts to, or null when it is not a reaction. The watcher
+ * turns a tapback into words, so one would otherwise be judged as speech.
+ */
+export function reactionTo(chatDb: ChatDb, rowId: number): "assistant" | "other" | null {
+  const r = chatDb
+    .query<{ type: number | null; target: string | null }>(
+      `SELECT associated_message_type AS type, associated_message_guid AS target
+         FROM message WHERE ROWID = ?`,
+    )
+    .get(rowId);
+  if (!r?.type || r.type < 2000 || r.type > 3999) return null;
+  const guid = (r.target ?? "").replace(/^(?:p:\d+\/|bp:)/, "");
+  return lookupReplyContext(chatDb, guid)?.fromMe ? "assistant" : "other";
 }
 
 /** Unix ms of the assistant's last message in this chat before `beforeRowId`, or null. */
@@ -267,29 +296,21 @@ export function lastEngagedRow(
 }
 
 /** One band of the measured table: of `n` labelled messages soon after he
- *  spoke, with "wants a reply" in [from, to) and "said to him" at or above
- *  the floor, `yes` were really for him. */
+ *  spoke with a score in [from, to), `yes` were really for him. */
 export type RateBand = { from: number; to: number; n: number; yes: number; rate: number };
-export type Calibration = { version: string; bands: RateBand[] };
+export type Calibration = { version: string; models: string[]; bands: RateBand[] };
 
 /**
- * The table the calibration script writes: tenth-wide bands of "wants a
- * reply", each rate smoothed as (yes + 1) / (n + 2) so a small band never
- * claims certainty.
+ * The table the calibration script writes: tenth-wide bands of the score, each
+ * rate smoothed as (yes + 1) / (n + 2) so a small band never claims certainty.
  */
-export function rateBands(
-  rows: { wantsReply: number; addressed: number; forHim: boolean }[],
-  floor: number,
-): RateBand[] {
+export function rateBands(rows: { score: number; forHim: boolean }[]): RateBand[] {
   const bands: RateBand[] = [];
   for (let i = 0; i < 10; i++) {
     const from = i / 10;
     const to = (i + 1) / 10;
     const inBand = rows.filter(
-      (r) =>
-        r.addressed >= floor &&
-        r.wantsReply >= from &&
-        (r.wantsReply < to || (i === 9 && r.wantsReply <= 1)),
+      (r) => r.score >= from && (r.score < to || (i === 9 && r.score <= 1)),
     );
     const yes = inBand.filter((r) => r.forHim).length;
     bands.push({ from, to, n: inBand.length, yes, rate: (yes + 1) / (inBand.length + 2) });
@@ -298,25 +319,24 @@ export function rateBands(
 }
 
 /**
- * How often a message with this "wants a reply" score was really for him.
- * Jev is documented as calibrated in general, but on this question it is a
- * steep S-curve: 0.7-0.8 was right about half the time and 0.9+ every time
- * (2026-09-24). So the measured band decides, and Jev's own probability is
- * used only where this wording has no measurement.
+ * How often a message with this score was really for him. The scores are a
+ * steep S-curve, not a probability, so the measured band decides, and the score
+ * itself is used only where nothing was measured.
  */
 export function measuredRate(
-  wantsReply: number,
+  score: number,
   cal: Calibration | null,
-): { value: number; source: "measured" | "jev" } {
+): { value: number; source: "measured" | "model" } {
   const band = cal?.bands.find(
-    (b) => wantsReply >= b.from && (wantsReply < b.to || (b.to >= 1 && wantsReply <= 1)),
+    (b) => score >= b.from && (score < b.to || (b.to >= 1 && score <= 1)),
   );
   if (band && band.n > 0) return { value: band.rate, source: "measured" };
-  return { value: wantsReply, source: "jev" };
+  return { value: score, source: "model" };
 }
 
-/** The measured table for the current wording, or null when there is none. */
-export function loadCalibration(dataDir: string): Calibration | null {
+/** The measured table for the current wording and these models, or null when
+ *  there is none: another model's scores say nothing about these. */
+export function loadCalibration(dataDir: string, models: string[]): Calibration | null {
   const path = join(
     dataDir,
     "evals",
@@ -325,18 +345,21 @@ export function loadCalibration(dataDir: string): Calibration | null {
   );
   if (!existsSync(path)) return null;
   try {
-    const f = JSON.parse(readFileSync(path, "utf8")) as { version?: string; rates?: RateBand[] };
+    const f = JSON.parse(readFileSync(path, "utf8")) as Partial<Calibration> & {
+      rates?: RateBand[];
+    };
     if (f.version !== ADDRESS_QUESTIONS_VERSION || !Array.isArray(f.rates)) return null;
-    return { version: f.version, bands: f.rates };
+    if ([...(f.models ?? [])].sort().join() !== [...models].sort().join()) return null;
+    return { version: f.version, models, bands: f.rates };
   } catch {
     return null;
   }
 }
 
 /**
- * Why this un-named group message is worth asking Jev about, or null when it
- * isn't. The caller has already established that the gate rejected it for
- * not naming the assistant in a registered group.
+ * Why this un-named group message is worth asking the models about, or null
+ * when it isn't. The caller has already established that the gate rejected it
+ * for not naming the assistant in a registered group.
  */
 export function candidateReason(
   msg: InboundMessage,
@@ -344,11 +367,16 @@ export function candidateReason(
   config: Config,
 ): CandidateReason | null {
   if (!msg.isGroup || msg.fromMe || !msg.text.trim()) return null;
+  // A reaction can answer his open question ("want me to send it?"). Any other
+  // is not speech, and 130 of the 134 checked in three months were the other kind.
+  const reaction = reactionTo(chatDb, msg.rowId);
+  if (reaction === "other") return null;
   if (msg.replyToGuid && lookupReplyContext(chatDb, msg.replyToGuid)?.fromMe)
     return "reply-to-assistant";
-  if (nameLikeWord(msg.text, config.identity.names)) return "name-like";
+  if (!reaction && nameLikeWord(msg.text, config.identity.names)) return "name-like";
   const question = openAssistantQuestion(chatDb, msg.chatGuid, msg.rowId, msg.timestampMs);
   if (question && question.othersSince < QUESTION_MAX_OTHERS) return "answers-question";
+  if (reaction) return null;
   const last = lastAssistantMs(chatDb, msg.chatGuid, msg.rowId);
   const windowMs = config.group_addressing.window_minutes * 60_000;
   if (last !== null && msg.timestampMs - last <= windowMs) return "after-assistant";
@@ -356,7 +384,7 @@ export function candidateReason(
 }
 
 /**
- * Jev's view of the moment: the last eight messages as objects, the new one in
+ * The models' view of the moment: the last eight messages as objects, the new one in
  * its own field, and the parent when it is a swipe-reply. Senders become
  * "Person A", "Person B"; handles never leave the Mac.
  */
@@ -410,29 +438,32 @@ export function addressState(
 }
 
 /**
- * What the scores alone decide; the streak budget comes after. A misspelled
- * name or a swipe-reply to him is already aimed his way, so for those "said to
- * him" is enough: he decides whether a thanks or a laugh needs an answer.
- * Soon after he spoke, "wants a reply" must also come with some "said to
- * him": Jev reads "wants a reply" as wanting one from anybody, and all 29
- * wrong wakes in the labelled set were friends asking each other things
- * right after he had spoken.
+ * One number for how much a message is for him: "said to him" and "wants a
+ * reply" averaged. Each covers the other's blind spot. A plain thanks is said
+ * to him and wants nothing; a friend asking a friend wants a reply, but not his.
  */
-export function shouldWake(
-  reason: CandidateReason,
-  scores: { addressed: number; wants_reply: number },
-  config: Config,
-): boolean {
+export function addressScore(s: AddressScores): number {
+  return (s.addressed + s.wants_reply) / 2;
+}
+
+/** Several models' answers averaged, question by question. */
+export function averageScores(all: AddressScores[]): AddressScores {
+  const mean = (k: keyof AddressScores) => all.reduce((sum, s) => sum + s[k], 0) / all.length;
+  return { addressed: mean("addressed"), wants_reply: mean("wants_reply") };
+}
+
+/**
+ * What the score alone decides; the streak budget comes after. `answered` is
+ * how many of the configured models gave an answer: with one missing, the rest
+ * must be surer.
+ */
+export function shouldWake(scores: AddressScores, answered: number, config: Config): boolean {
   const c = config.group_addressing;
-  if (reason === "after-assistant") {
-    return scores.wants_reply >= c.reply_threshold && scores.addressed >= c.addressed_floor;
-  }
-  // An answer to his own question need not want a reply: being said to him
-  // is enough, and he decides whether it needs one.
-  if (reason === "answers-question") {
-    return scores.addressed >= c.addressed_floor || scores.wants_reply >= c.reply_threshold;
-  }
-  return scores.wants_reply >= c.reply_threshold || scores.addressed >= c.addressed_threshold;
+  const bar =
+    answered < c.models.length
+      ? Math.max(c.wake_threshold, LONE_ANSWER_THRESHOLD)
+      : c.wake_threshold;
+  return addressScore(scores) >= bar;
 }
 
 export type AddressCheckerOptions = {
@@ -470,7 +501,7 @@ export class AddressChecker {
    * Why `msg` should be checked, or null. Only a message the gate turned away
    * for not naming the assistant can be a candidate: one from an unregistered
    * group, from him, or refused for any other reason stays refused whatever
-   * Jev would say. Uses the plain gate, never shouldAccept, which records
+   * the models would say. Uses the plain gate, never shouldAccept, which records
    * guest attempts as a side effect.
    */
   nominate(msg: InboundMessage): CandidateReason | null {
@@ -551,12 +582,12 @@ export class AddressChecker {
 
   private rates(): Calibration | null {
     if (this.calibration === undefined) {
-      this.calibration = loadCalibration(this.o.config.paths.data_dir);
+      this.calibration = loadCalibration(this.o.config.paths.data_dir, this.cfg.models);
       if (!this.calibration) {
         log.warn(
           "addressing",
-          "no measured rates for this wording; using Jev's own probability until calibrated",
-          { version: ADDRESS_QUESTIONS_VERSION },
+          "no measured rates for this wording and these models; using the score itself until calibrated",
+          { version: ADDRESS_QUESTIONS_VERSION, models: this.cfg.models.join(",") },
         );
       }
     }
@@ -604,6 +635,52 @@ export class AddressChecker {
     this.wakes?.set(chat, list.slice(-100));
   }
 
+  /**
+   * Every configured model's answers, asked at once. One that fails is left
+   * out; when none answers this throws.
+   */
+  private async ask(state: unknown): Promise<{
+    byModel: Record<string, AddressScores>;
+    attempts: string[];
+    error?: string;
+  }> {
+    const questions = addressQuestions(assistantName(this.o.config));
+    const asked = await Promise.allSettled(
+      this.cfg.models.map((model) =>
+        askJev(state, questions, {
+          apiKey: this.o.config.keys.openrouter,
+          model,
+          fetch: this.o.fetch,
+          sleep: this.o.sleep,
+          // The slower model holds the message, so a struggling one is given
+          // up on in seconds. p95 is 0.35 s for both (2026-12-30).
+          tries: 3,
+          attemptTimeoutMs: 4000,
+          zeroRetention: true,
+        }).then((res) => {
+          const scores = {
+            addressed: Number(res.answers.addressed),
+            wants_reply: Number(res.answers.wants_reply),
+          };
+          if (!Number.isFinite(addressScore(scores))) throw new Error(`${model} gave no number`);
+          return { scores, attempts: res.attempts };
+        }),
+      ),
+    );
+    const byModel: Record<string, AddressScores> = {};
+    const attempts: string[] = [];
+    const errors: string[] = [];
+    asked.forEach((a, i) => {
+      const model = this.cfg.models[i]!;
+      if (a.status === "fulfilled") {
+        byModel[model] = a.value.scores;
+        attempts.push(...a.value.attempts.map((t) => `${model}: ${t}`));
+      } else errors.push((a.reason as Error).message);
+    });
+    if (Object.keys(byModel).length === 0) throw new Error(errors.join("; "));
+    return { byModel, attempts, ...(errors.length > 0 ? { error: errors.join("; ") } : {}) };
+  }
+
   private async checkNow(msg: InboundMessage, reason: CandidateReason): Promise<AddressDecision> {
     const now = this.o.now ?? Date.now;
     let decision: AddressDecision;
@@ -614,23 +691,22 @@ export class AddressChecker {
       const state = addressState(msg, this.o.chatDb, this.o.config, {
         opensWithOtherMember: opensWithOther,
       });
-      const res = await askJev(state, addressQuestions(assistantName(this.o.config)), {
-        apiKey: this.o.config.keys.openrouter,
-        model: this.cfg.model,
-        fetch: this.o.fetch,
-        sleep: this.o.sleep,
-      });
+      const res = await this.ask(state);
       attempts = res.attempts;
-      const scores = {
-        addressed: Number(res.answers.addressed),
-        wants_reply: Number(res.answers.wants_reply),
+      const answers = Object.values(res.byModel);
+      const scores = averageScores(answers);
+      decision = {
+        reason,
+        scores,
+        byModel: res.byModel,
+        wake: shouldWake(scores, answers.length, this.o.config),
+        ...(res.error ? { error: res.error } : {}),
       };
-      decision = { reason, scores, wake: shouldWake(reason, scores, this.o.config) };
       if (reason === "after-assistant") {
         // Each wake soon after he spoke may be a misfire, and his reply opens
         // the next window. Spend at most `streak_budget` expected wrong wakes
         // between times someone names him or swipe-replies to him.
-        decision.rate = measuredRate(scores.wants_reply, this.rates());
+        decision.rate = measuredRate(addressScore(scores), this.rates());
         decision.streak = this.streak(msg);
         if (
           decision.wake &&
@@ -682,8 +758,8 @@ export class AddressChecker {
       this.loggedWakes(msg.chatGuid);
       this.remember(msg.chatGuid, msg.rowId, d.rate.value);
     }
-    const what = d.error
-      ? "no answer from Jev, dropped"
+    const what = !d.scores
+      ? "no answer from the models, dropped"
       : d.overBudget
         ? "for the assistant, but the un-named streak is over budget"
         : !d.wake
@@ -695,6 +771,7 @@ export class AddressChecker {
       mode: this.cfg.mode,
       row: msg.rowId,
       reason: d.reason,
+      ...(d.scores ? { score: Number(addressScore(d.scores).toFixed(3)) } : {}),
       addressed: d.scores?.addressed,
       wants_reply: d.scores?.wants_reply,
       ...(d.rate ? { rate: d.rate.value, rate_source: d.rate.source } : {}),
@@ -714,9 +791,11 @@ export class AddressChecker {
           chat: msg.chatGuid,
           mode: this.cfg.mode,
           version: ADDRESS_QUESTIONS_VERSION,
-          model: this.cfg.model,
+          models: this.cfg.models,
           reason: d.reason,
           scores: d.scores ?? null,
+          byModel: d.byModel ?? null,
+          threshold: this.cfg.wake_threshold,
           opensWithOther,
           rate: d.rate?.value ?? null,
           rateSource: d.rate?.source ?? null,

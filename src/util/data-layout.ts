@@ -297,6 +297,12 @@ export const DATA_LAYOUT: DataEntry[] = [
     "Group addressing decisions, for calibration.",
   ),
   state(
+    "state/chip-in.jsonl",
+    "src/gating/chip-in.ts",
+    "Each moment he could have joined a group's conversation, and what was decided.",
+  ),
+  state("state/chip-in-off.json", "src/gating/chip-in.ts", "Groups that told him to stay out."),
+  state(
     "state/runtime-crash-cursor.json",
     "src/boot/runtime-crash.ts",
     "How far launchd's stderr has been read for crash reports.",

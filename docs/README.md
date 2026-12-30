@@ -16,6 +16,7 @@ code looks the way it does, rather than how to operate it.
 | [proactive-economics.md](proactive-economics.md) | Gates, intensity, engagement decay, outcome backfill |
 | [failure-model.md](failure-model.md) | Sent is a claim; classified failures, guards, barge-in |
 | [group-addressing.md](group-addressing.md) | Waking him for group messages that forget his name: measured thresholds, and a budget against runaway misfires |
+| [chip-in.md](chip-in.md) | Joining a live group conversation uninvited: how a moment is chosen, tuning it on your own groups, turning it off |
 | [skill-exchange.md](skill-exchange.md) | One person's playbook offered to another, and the consent gate |
 | [engineering-notes.md](engineering-notes.md) | Rules that cost days to learn, most of them not about messaging |
 

@@ -71,6 +71,7 @@ import { CronStore } from "./cron/store.ts";
 import { maybeRunPersonaProbes, runWeeklyEvalIfDue } from "./evals/loop.ts";
 import { AddressChecker } from "./gating/address-check.ts";
 import { guestGateFor } from "./gating/allowlist.ts";
+import { ChipIn } from "./gating/chip-in.ts";
 import { intensityTable, resolveIntensity } from "./ghost/intensity.ts";
 import { GhostObserver } from "./ghost/observer.ts";
 import { sweepFireOutcomes } from "./ghost/outcomes.ts";
@@ -1502,7 +1503,19 @@ async function main() {
   // Everything after the gate: which session owns the message, durable ack,
   // park-or-enqueue. It never moves the watcher cursor; the watcher does,
   // once this returns. The address check calls it too, for an un-named group
-  // message Jev judged to be for the assistant, after the cursor has moved on.
+  // message the models judged to be for the assistant, after the cursor has moved on.
+  // Not through routeAccepted: nobody is waiting for this, so there is no
+  // routing record and no durable ack for recovery to answer it from later.
+  const chipIn = new ChipIn({
+    config,
+    chatDb,
+    busy: (msg) => activeSessions.has(sessionKeyFor(msg, contacts)),
+    join: (msg) => {
+      const key = sessionKeyFor(msg, contacts);
+      if (!leftUnanswered(key, msg)) pipeline.enqueue(key, msg);
+    },
+  });
+
   const routeAccepted = (msg: InboundMessage): void => {
     const key = sessionKeyFor(msg, contacts);
     website?.textArrived(key, msg.timestampMs);
@@ -1642,7 +1655,7 @@ async function main() {
       // and the watcher's onConsecutiveErrors alert will fire if it keeps
       // failing. Prevents the "silent message loss on enqueue failure" bug.
       if (!shouldAccept(msg, config, echoes, guestGate)) {
-        void addressChecker.consider(msg, routeAccepted);
+        if (!addressChecker.consider(msg, routeAccepted)) chipIn.consider(msg);
         state.setCursor(CURSOR_KEY, msg.rowId);
         return;
       }
@@ -1742,6 +1755,7 @@ async function main() {
     await callRuntime?.stop();
     creditsMaintenance.stop();
     dataTriggerWatcher?.stop();
+    chipIn.stop();
     dataTriggerStore?.close();
     refreshWatcher.stop();
     refreshStore.close();

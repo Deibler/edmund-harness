@@ -20,7 +20,6 @@ const NOT_A_CLI_MODEL = new Set([
   "openrouter.default_edit_model",
   "openrouter.default_video_model",
   "openrouter.default_audio_model",
-  "group_addressing.model",
   "memory_recall.model",
   "skill_suggest.model",
   "topics.model",

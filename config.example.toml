@@ -75,14 +75,25 @@ fire_defer_max_minutes = 15
 
 [group_addressing]
 mode = "off"                     # "off" | "shadow" | "on"
-model = "typesafe/jev-1.13"
+# Decision models on OpenRouter, asked at once and averaged.
+models = ["typesafe/jev-1.16", "google/gemini-decision-2"]
 window_minutes = 10
-reply_threshold = 0.7            # wake when "wants a reply" reaches this
-addressed_floor = 0.5            # soon after he spoke, "said to him" must also reach this
-addressed_threshold = 0.7        # swipe-replies and misspelled names: "said to him" is enough
+wake_threshold = 0.5             # wake when the averaged score reaches this; lower answers more
 streak_budget = 0.6              # expected wrong wakes per run since someone last named him
 max_wakes_per_group_per_day = 20
 # How the numbers were chosen, and how to recalibrate: docs/group-addressing.md
+
+# Joining in on a live group conversation nobody brought him into. Separate from
+# group_addressing (messages meant for him) and brown_nose (outreach on a schedule).
+[chip_in]
+mode = "off"                     # "off" | "shadow" (record, say nothing) | "on"
+groups = ["*"]                   # every group he answers in, or chat guids, e.g. "any;+;chat123"
+models = ["typesafe/jev-1.16", "google/gemini-decision-2"]
+threshold = 0                    # how good a moment has to score, 0 to 1; 0 leaves it to him
+pause_seconds = 8                # quiet he waits for before judging
+max_per_group_per_day = 3
+min_minutes_between = 90         # doubles each time a remark of his gets nothing back
+# Tune it on your own groups: docs/chip-in.md
 
 # Background maintainer that keeps persona/people/<handle>.md current from
 # recent conversation — so the model's notes on someone don't go stale.

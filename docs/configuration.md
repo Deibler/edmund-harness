@@ -20,7 +20,7 @@ part changes (measured from dashboard save backups, agent edits and the
 example's history), each section with a one-line note:
 
 1. **The knobs that get turned**: `[claude]` models and effort, `[brown_nose]`,
-   `[group_addressing]`, `[people_maintainer]`, guest access and campaigns,
+   `[group_addressing]`, `[chip_in]`, `[people_maintainer]`, guest access and campaigns,
    `[computer_use]`, `[imessage_actions]`, `[mcp_servers]`.
 2. **Features and services**: integrations, the printer, kitchen, shelf,
    mirror, SMS, the dashboard, generation providers and credits.
@@ -175,14 +175,29 @@ each default are in [group-addressing.md](group-addressing.md).
 | Key | Default | Meaning |
 |---|---|---|
 | `mode` | `"off"` | `"off"`, `"shadow"` (record decisions in `data/state/addressing.jsonl`, wake nobody) or `"on"` |
-| `model` | `"typesafe/jev-1.13"` | The decision model, through OpenRouter (`[keys].openrouter`) |
+| `models` | `["typesafe/jev-1.16", "google/gemini-decision-2"]` | The decision models, through OpenRouter (`[keys].openrouter`), asked at once and averaged. Each needs an endpoint that keeps nothing it is sent |
 | `window_minutes` | `10` | A message this soon after he spoke is a candidate |
-| `reply_threshold` | `0.7` | Wake when "wants a reply" reaches this |
-| `addressed_floor` | `0.5` | Soon after he spoke, "said to him" must also reach this |
-| `addressed_threshold` | `0.7` | For a swipe-reply to him or a misspelled name, "said to him" alone wakes him at this |
-| (fixed) | 60 min | A message after his own question (fewer than three others since) is a candidate too; "said to him" at `addressed_floor` wakes him |
+| `wake_threshold` | `0.5` | Wake when the score reaches this: the average of "said to him" and "wants a reply" over the models. Lower answers more messages |
+| (fixed) | 0.8 | The bar instead, when one of several models gives no answer |
+| (fixed) | 60 min | A message after his own question (fewer than three others since) is a candidate too |
 | `streak_budget` | `0.6` | Expected wrong wakes allowed in one run of wakes since someone last named him or swipe-replied to him |
 | `max_wakes_per_group_per_day` | `20` | Each wake is a full turn; this bounds a bad day |
+
+### `[chip_in]`
+
+Off by default. Lets him join a live group conversation nobody brought him
+into. How a moment is chosen, and how to tune it on your own groups:
+[chip-in.md](chip-in.md).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `mode` | `"off"` | `"off"`, `"shadow"` (record in `data/state/chip-in.jsonl`, say nothing) or `"on"` |
+| `groups` | `["*"]` | `"*"` is every group he answers in. Chat guids limit it to those: nothing else is looked at or sent to a model |
+| `models` | `["typesafe/jev-1.16", "google/gemini-decision-2"]` | Decision models, asked at once and averaged. All of them have to answer |
+| `threshold` | `0` | How good a moment has to score, 0 to 1. `0` leaves it to him, see [chip-in.md](chip-in.md) |
+| `pause_seconds` | `8` | Quiet he waits for before judging |
+| `max_per_group_per_day` | `3` | Over the last 24 hours |
+| `min_minutes_between` | `90` | Doubles for each remark in a row that got nothing back |
 
 ## The model
 

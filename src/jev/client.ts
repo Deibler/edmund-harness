@@ -1,6 +1,7 @@
 /**
- * A small client for Jev, TypeSafe's decision model on OpenRouter. It is not
- * called through chat completions: a request is `{model, state, questions}`
+ * A small client for the decision models on OpenRouter: Jev, TypeSafe's, and
+ * the others that take the same request. They are not called through chat
+ * completions: a request is `{model, state, questions}`
  * and each answer comes back under its question's id. `noul` answers are the
  * probability of yes; `score` answers are the expected level.
  *
@@ -10,7 +11,7 @@
  * caller's policy, never this module's.
  */
 
-const ENDPOINT = "https://openrouter.ai/api/alpha/decisions";
+const ENDPOINT = "https://openrouter.ai/api/v1/decisions";
 const RETRY_DELAYS_MS = [500, 1500, 4000];
 const ATTEMPT_TIMEOUT_MS = 10_000;
 const MAX_IN_FLIGHT = 3;
@@ -41,6 +42,11 @@ export type JevOptions = {
   tries?: number;
   /** How long one try may take. Default 10 s. */
   attemptTimeoutMs?: number;
+  /**
+   * Only an endpoint that keeps nothing it is sent may answer. A model with no
+   * such endpoint refuses the request rather than using another.
+   */
+  zeroRetention?: boolean;
 };
 
 let inFlight = 0;
@@ -80,21 +86,26 @@ export async function askJev(
         res = await doFetch(ENDPOINT, {
           method: "POST",
           headers: { Authorization: `Bearer ${o.apiKey}`, "Content-Type": "application/json" },
-          body: JSON.stringify({ model: o.model, state, questions }),
+          body: JSON.stringify({
+            model: o.model,
+            state,
+            questions,
+            ...(o.zeroRetention ? { provider: { zdr: true, data_collection: "deny" } } : {}),
+          }),
           signal: AbortSignal.timeout(o.attemptTimeoutMs ?? ATTEMPT_TIMEOUT_MS),
         });
       } catch (err) {
         const why = err instanceof Error ? err.message : String(err);
         attempts.push(`no answer after ${took()}: ${why}`);
-        last = `could not reach Jev: ${why}`;
+        last = `could not reach ${o.model}: ${why}`;
         continue;
       }
       attempts.push(`HTTP ${res.status} after ${took()}`);
       if (res.status === 429 || res.status >= 500) {
-        last = `Jev answered HTTP ${res.status}`;
+        last = `${o.model} answered HTTP ${res.status}`;
         continue;
       }
-      if (!res.ok) throw new Error(`Jev refused the request: HTTP ${res.status}`);
+      if (!res.ok) throw new Error(`${o.model} refused the request: HTTP ${res.status}`);
       return { ...readAnswers(await res.json(), Object.keys(questions)), attempts };
     }
     throw new Error(last);
@@ -114,7 +125,7 @@ export function readAnswers(body: unknown, ids: string[]): Omit<JevResult, "atte
     const a = b.answers?.[id];
     const value = a?.type === "noul" ? a.noul : a?.type === "score" ? a.score : a?.choice;
     if (typeof value !== "number" && typeof value !== "string") {
-      throw new Error(`Jev response is missing an answer for "${id}"`);
+      throw new Error(`the response is missing an answer for "${id}"`);
     }
     answers[id] = value;
   }

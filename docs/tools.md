@@ -194,6 +194,7 @@ models. Details in integrations/printer/README.md and the `printing` skill.
 | `set_trigger`, `list_triggers`, `cancel_trigger` | A probe and a predicate the daemon evaluates without the model; fires only on a real change |
 | `start_mission`, `list_missions`, `end_mission` | A recurring job with a brief and a notes file whose routine checks stay silent |
 | `set_brown_nose`, `enable_brown_nose`, `disable_brown_nose` | Per-person proactive outreach settings |
+| `set_chip_in` | Whether he joins this group's conversations uninvited; there only in groups `[chip_in]` covers |
 | `add_focus_suggestion`, `clear_focus_suggestions`, `query_ghost`, `ghost_status` | Steer and inspect the proactive observer |
 | `get_portal_link` | A link to the person's own portal |
 

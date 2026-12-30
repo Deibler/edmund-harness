@@ -720,6 +720,23 @@ boot's load went. The shape to look for next time: a query that was cheap
 when it was written, on a table that has since grown, with a comment still
 quoting the old cost (this one said 200 ms).
 
+## Chipping in is judged by the line, not by the moment
+`[chip_in]` (`src/gating/chip-in.ts`, `docs/chip-in.md`) lets him join a live
+group conversation nobody brought him into. It shares nothing with
+`[group_addressing]` or `[brown_nose]`. Measured 2026-12-30 with somebody from
+the groups choosing. Four things that are easy to get wrong:
+
+- **Do not tune a question about the moment.** No wording of one predicted what
+  they wanted (0.38 to 0.63, where guessing is 0.5), so `threshold` is 0. Shown
+  what he would really send, they took one of his lines in 16 of 19 moments.
+- **Test him with his own turn.** `scripts/chip-in-tune.ts propose` builds the
+  live prompt and envelope at a past moment, recall as of that day. Lines from a
+  cut-down prompt are somebody else's.
+- **He is not much of a brake.** He kept quiet in 7 of 32 turns where no response
+  was wanted. The pause, the daily limit, the gap and either model's "private"
+  hold him back.
+- **`"*"` is every group the gate already lets him answer in**, and no other.
+
 ## A block is asked where everything passes, never in a feature
 `[allowlist] blocked` turns everything off for one person and deletes nothing
 (`src/sessions/blocked.ts`, since 2026-12-28; the file lists the places that

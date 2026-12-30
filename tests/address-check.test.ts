@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 /**
  * The missed-name check for groups: code nominates an un-named group message,
- * Jev decides whether it is for the assistant, and a woken message reaches
+ * two decision models judge whether it is for the assistant, and a woken message reaches
  * his turn marked as un-named so he can decide whether to answer.
  *
  * Also pins the swipe-reply parent: iMessage stores it in
@@ -21,7 +21,9 @@ import {
   ADDRESS_QUESTIONS_VERSION,
   AddressChecker,
   type RateBand,
+  addressScore,
   addressState,
+  averageScores,
   candidateReason,
   lastEngagedRow,
   loadCalibration,
@@ -134,9 +136,19 @@ const dbPath = join(dir, "chat.db");
   add(44, 7, { handle: 2, at: NOW - 19 * min, text: "yes" });
   add(45, 7, { handle: 1, at: NOW - 18 * min, text: "where" });
   add(46, 7, { handle: 2, at: NOW, text: "the usual" });
+  // Reactions, which the watcher turns into words: on his open question, on his
+  // plain statement (row 7), and on somebody else's message.
+  add(47, 6, { handle: 1, at: NOW, text: "Liked a message", assoc: ["p:0/g40", 2001] });
+  add(48, 1, { handle: 1, at: NOW, text: "Loved Edmudn a message", assoc: ["p:0/g4", 2000] });
+  // While his question is still open, somebody reacts to a friend's answer to it.
+  add(49, 6, { handle: 2, at: NOW, text: "Laughed at a message", assoc: ["p:0/g41", 2003] });
   w.close();
 }
 const chatDb = new ChatDb(dbPath);
+
+const JEV = "typesafe/jev-1.16";
+const GEMINI = "google/gemini-decision-2";
+const MODELS = [JEV, GEMINI];
 
 function makeConfig(
   mode: "off" | "shadow" | "on",
@@ -160,7 +172,7 @@ function freshConfig(rates?: RateBand[]) {
     mkdirSync(join(d, "evals", "addressing"), { recursive: true });
     writeFileSync(
       join(d, "evals", "addressing", `calibration-${ADDRESS_QUESTIONS_VERSION}.json`),
-      JSON.stringify({ version: ADDRESS_QUESTIONS_VERSION, rates }),
+      JSON.stringify({ version: ADDRESS_QUESTIONS_VERSION, models: MODELS, rates }),
     );
   }
   return makeConfig("on", {}, d);
@@ -207,6 +219,24 @@ function jev(addressed: number, wantsReply: number, status = 200, delays: number
   return { f, calls };
 }
 
+/** An endpoint where each model has its own answer: [addressed, wants_reply], or an HTTP status. */
+function each(answers: Record<string, [number, number] | number>) {
+  const bodies: { model: string; provider?: unknown }[] = [];
+  const f = (async (_url: string, init: RequestInit) => {
+    const body = JSON.parse(String(init.body));
+    bodies.push(body);
+    const a = answers[body.model]!;
+    if (typeof a === "number") return new Response("{}", { status: a });
+    return Response.json({
+      answers: {
+        addressed: { type: "noul", noul: a[0] },
+        wants_reply: { type: "noul", noul: a[1] },
+      },
+    });
+  }) as unknown as typeof fetch;
+  return { f, bodies };
+}
+
 afterAll(() => {
   chatDb.close();
   rmSync(dir, { recursive: true, force: true });
@@ -246,6 +276,22 @@ describe("which messages are asked about", () => {
     expect(nameLikeWord("Ted and Fred went home", ["ed", "eddy"])).toBeNull();
   });
 
+  test("an everyday word near a five-letter nickname is not his name", () => {
+    for (const text of ["I just got home", "it was dirty", "must be busy"])
+      expect(nameLikeWord(text, ["dusty"])).toBeNull();
+    expect(nameLikeWord("dustyy which exit", ["dusty"])).toBe("dustyy");
+    // Two edits still reach a longer name.
+    expect(nameLikeWord("edmnd's exit", ["edmunds"])).toBe("edmnd");
+  });
+
+  test("a reaction only when it is on his own open question", () => {
+    expect(candidateReason(msg(47), chatDb, config)).toBe("answers-question");
+    expect(candidateReason(msg(49), chatDb, config)).toBeNull();
+    expect(candidateReason(msg(7), chatDb, config)).toBeNull();
+    // On someone else's message, whatever words it carries.
+    expect(candidateReason(msg(48), chatDb, config)).toBeNull();
+  });
+
   test("a message soon after he spoke, and not one long after", () => {
     expect(candidateReason(msg(4), chatDb, config)).toBe("after-assistant");
     expect(candidateReason(msg(9), chatDb, config)).toBeNull();
@@ -263,16 +309,9 @@ describe("which messages are asked about", () => {
     expect(candidateReason(msg(46), chatDb, config)).toBeNull();
     expect(candidateReason(msg(9), chatDb, config)).toBeNull();
   });
-
-  test("an answer wakes him when it is said to him, even if it wants no reply", () => {
-    expect(shouldWake("answers-question", { addressed: 0.6, wants_reply: 0.3 }, config)).toBe(true);
-    expect(shouldWake("answers-question", { addressed: 0.2, wants_reply: 0.3 }, config)).toBe(
-      false,
-    );
-  });
 });
 
-describe("what Jev is shown", () => {
+describe("what the models are shown", () => {
   test("recent messages with senders as letters, the parent of a swipe-reply, and no handle", () => {
     const state = addressState(msg(5), chatDb, makeConfig("shadow")) as {
       recentMessages: { from: string; text: string }[];
@@ -290,27 +329,74 @@ describe("what Jev is shown", () => {
 describe("deciding to wake him", () => {
   const config = makeConfig("on");
 
-  test("soon after he spoke, 'wants a reply' wakes him only with some 'said to him'", () => {
+  test("the average of the two questions decides, at the threshold", () => {
     const wake = (addressed: number, wants_reply: number) =>
-      shouldWake("after-assistant", { addressed, wants_reply }, config);
-    expect(wake(0.95, 0.2)).toBe(false);
+      shouldWake({ addressed, wants_reply }, 2, config);
+    // A plain thanks: said to him, wants nothing.
+    expect(wake(0.7, 0.1)).toBe(false);
     // A friend asking a friend: wants a reply, not from him.
-    expect(wake(0.3, 0.9)).toBe(false);
-    // 0.6-0.7 was for him 18% of the time.
-    expect(wake(0.6, 0.65)).toBe(false);
-    expect(wake(0.6, 0.75)).toBe(true);
+    expect(wake(0.1, 0.8)).toBe(false);
+    expect(wake(0.5, 0.49)).toBe(false);
+    expect(wake(0.7, 0.3)).toBe(true);
+    const stricter = makeConfig("on", { wake_threshold: 0.6 });
+    expect(shouldWake({ addressed: 0.7, wants_reply: 0.3 }, 2, stricter)).toBe(false);
   });
 
-  test("a misspelled name or a swipe-reply to him: 'said to him' is enough", () => {
-    expect(shouldWake("name-like", { addressed: 0.8, wants_reply: 0.3 }, config)).toBe(true);
-    expect(shouldWake("reply-to-assistant", { addressed: 0.8, wants_reply: 0.3 }, config)).toBe(
-      true,
+  test("with a model missing, the one that answered must be surer", () => {
+    expect(shouldWake({ addressed: 0.75, wants_reply: 0.75 }, 1, config)).toBe(false);
+    expect(shouldWake({ addressed: 0.85, wants_reply: 0.85 }, 1, config)).toBe(true);
+    // A single model by choice is not a missing one.
+    const one = makeConfig("on", { models: [JEV] });
+    expect(shouldWake({ addressed: 0.75, wants_reply: 0.75 }, 1, one)).toBe(true);
+  });
+
+  test("answers are averaged question by question", () => {
+    const s = averageScores([
+      { addressed: 0.9, wants_reply: 0.5 },
+      { addressed: 0.5, wants_reply: 0.1 },
+    ]);
+    expect(s.addressed).toBeCloseTo(0.7);
+    expect(s.wants_reply).toBeCloseTo(0.3);
+    expect(addressScore(s)).toBeCloseTo(0.5);
+  });
+});
+
+describe("asking two models", () => {
+  test("both are asked, only where nothing is kept, and their average decides", async () => {
+    // Either alone would decide the other way: 0.9 wakes, 0.2 does not.
+    const { f, bodies } = each({ [JEV]: [0.9, 0.9], [GEMINI]: [0.2, 0.2] });
+    const config = freshConfig();
+    const d = await new AddressChecker({ config, chatDb, fetch: f }).check(msg(4), "name-like");
+    expect(bodies.map((b) => b.model).sort()).toEqual([...MODELS].sort());
+    for (const b of bodies) expect(b.provider).toEqual({ zdr: true, data_collection: "deny" });
+    expect(d.scores?.addressed).toBeCloseTo(0.55);
+    expect(d.wake).toBe(true);
+    const logged = JSON.parse(
+      readFileSync(join(config.paths.data_dir, "state", "addressing.jsonl"), "utf8"),
     );
+    expect(logged.byModel[GEMINI]).toEqual({ addressed: 0.2, wants_reply: 0.2 });
+    expect(logged.models).toEqual(MODELS);
+  });
+
+  test("one failing leaves the other to decide, at the higher bar, and says so", async () => {
+    const ask = (a: number) =>
+      new AddressChecker({
+        config: freshConfig(),
+        chatDb,
+        fetch: each({ [JEV]: [a, a], [GEMINI]: 503 }).f,
+        sleep: async () => {},
+      }).check(msg(4), "name-like");
+    const unsure = await ask(0.7);
+    expect(unsure.wake).toBe(false);
+    expect(unsure.error).toContain(`${GEMINI} answered HTTP 503`);
+    const sure = await ask(0.9);
+    expect(sure.wake).toBe(true);
+    expect(sure.woken?.unnamedWake.addressed).toBe(0.9);
   });
 });
 
 describe("the checker", () => {
-  test("in 'on' mode a message Jev judges for him is handed over, marked un-named", async () => {
+  test("in 'on' mode a message judged for him is handed over, marked un-named", async () => {
     const woken: InboundMessage[] = [];
     const { f } = jev(0.9, 0.85);
     const checker = new AddressChecker({
@@ -340,7 +426,7 @@ describe("the checker", () => {
     expect(woken).toHaveLength(0);
   });
 
-  test("an unregistered group, a DM and a named message are never sent to Jev", () => {
+  test("an unregistered group, a DM and a named message are never sent to a model", () => {
     const { f, calls } = jev(0.99, 0.99);
     const checker = new AddressChecker({
       config: makeConfig("on"),
@@ -354,7 +440,7 @@ describe("the checker", () => {
     expect(calls).toHaveLength(0);
   });
 
-  test("no answer from Jev means no wake", async () => {
+  test("no answer from any model means no wake", async () => {
     const woken: InboundMessage[] = [];
     const checker = new AddressChecker({
       config: makeConfig("on"),
@@ -430,7 +516,16 @@ describe("a woken message reaches the turn", () => {
     expect(marked).toContain("Not named:");
     expect(marked).toContain("KEEP_QUIET");
     expect(marked).not.toContain("in a row");
+    expect(marked).not.toContain("without needing an answer");
     expect(buildEnvelope({ ...base, messages: [msg(4)] })).not.toContain("Not named:");
+  });
+
+  test("one that wants no reply is marked as such, so a tapback or quiet can do", () => {
+    const base = { senderLabel: "Friend", lastInboundMs: null, isGroup: true };
+    const light = { ...wake, wantsReply: 0.3 };
+    expect(buildEnvelope({ ...base, messages: [{ ...msg(4), unnamedWake: light }] })).toContain(
+      "said to you without needing an answer",
+    );
   });
 
   test("deep in an un-named run, the envelope says how deep", () => {
@@ -475,44 +570,56 @@ describe("who else is in the chat", () => {
     await checker.check(msg(29), "after-assistant");
     const sent = calls as { state: { latestMessage: Record<string, unknown> } }[];
     expect(sent[0]!.state.latestMessage.opensWithNameOf).toBe("someone else in this chat");
-    expect(sent[1]!.state.latestMessage.opensWithNameOf).toBeUndefined();
-    // Jev gets the fact, not the member list: no name the text doesn't hold.
+    // Two models to a message: the third request is the second message's first.
+    expect(sent).toHaveLength(4);
+    expect(sent[2]!.state.latestMessage.opensWithNameOf).toBeUndefined();
+    // They get the fact, not the member list: no name the text doesn't hold.
     expect(JSON.stringify(sent)).not.toContain("Rivera");
     expect(JSON.stringify(sent)).not.toContain("Alex");
   });
 });
 
 describe("measured rates", () => {
-  test("bands count only messages that pass the floor, smoothed so none claims certainty", () => {
-    const rows = [
-      { wantsReply: 0.75, addressed: 0.8, forHim: true },
-      { wantsReply: 0.72, addressed: 0.6, forHim: false },
-      { wantsReply: 0.78, addressed: 0.2, forHim: true },
-      { wantsReply: 1, addressed: 0.9, forHim: true },
-    ];
-    const bands = rateBands(rows, 0.5);
+  test("bands are smoothed so none claims certainty", () => {
+    const bands = rateBands([
+      { score: 0.75, forHim: true },
+      { score: 0.72, forHim: false },
+      { score: 1, forHim: true },
+    ]);
     expect(bands[7]).toMatchObject({ n: 2, yes: 1, rate: 0.5 });
     expect(bands[9]).toMatchObject({ n: 1, yes: 1, rate: 2 / 3 });
   });
 
-  test("a score takes its band's rate; Jev's own probability where nothing was measured", () => {
-    const cal = { version: ADDRESS_QUESTIONS_VERSION, bands: [band(0.7, 25, 15), band(0.8, 0, 0)] };
+  test("a score takes its band's rate, or stands for itself where nothing was measured", () => {
+    const cal = {
+      version: ADDRESS_QUESTIONS_VERSION,
+      models: MODELS,
+      bands: [band(0.7, 25, 15), band(0.8, 0, 0)],
+    };
     expect(measuredRate(0.75, cal)).toEqual({ value: 16 / 27, source: "measured" });
-    expect(measuredRate(0.85, cal)).toEqual({ value: 0.85, source: "jev" });
-    expect(measuredRate(0.85, null)).toEqual({ value: 0.85, source: "jev" });
+    expect(measuredRate(0.85, cal)).toEqual({ value: 0.85, source: "model" });
+    expect(measuredRate(0.85, null)).toEqual({ value: 0.85, source: "model" });
   });
 
-  test("a table measured on another wording is not used", () => {
+  test("a table measured on another wording, or on other models, is not used", () => {
     const d = mkdtempSync(join(dir, "cal-"));
     mkdirSync(join(d, "evals", "addressing"), { recursive: true });
     const path = join(d, "evals", "addressing", `calibration-${ADDRESS_QUESTIONS_VERSION}.json`);
-    writeFileSync(path, JSON.stringify({ version: "older", rates: [band(0.7, 25, 15)] }));
-    expect(loadCalibration(d)).toBeNull();
     writeFileSync(
       path,
-      JSON.stringify({ version: ADDRESS_QUESTIONS_VERSION, rates: [band(0.7, 25, 15)] }),
+      JSON.stringify({ version: "older", models: MODELS, rates: [band(0.7, 25, 15)] }),
     );
-    expect(loadCalibration(d)?.bands).toHaveLength(1);
+    expect(loadCalibration(d, MODELS)).toBeNull();
+    writeFileSync(
+      path,
+      JSON.stringify({
+        version: ADDRESS_QUESTIONS_VERSION,
+        models: MODELS,
+        rates: [band(0.7, 25, 15)],
+      }),
+    );
+    expect(loadCalibration(d, [GEMINI, JEV])?.bands).toHaveLength(1);
+    expect(loadCalibration(d, [JEV])).toBeNull();
   });
 });
 
@@ -565,10 +672,10 @@ describe("the un-named streak", () => {
     expect(streaks).toEqual([1, 2, 3]);
   });
 
-  test("without a measured table, Jev's own probability is the rate", async () => {
-    const checker = new AddressChecker({ config: freshConfig(), chatDb, fetch: jev(0.8, 0.75).f });
+  test("without a measured table, the score is the rate", async () => {
+    const checker = new AddressChecker({ config: freshConfig(), chatDb, fetch: jev(0.75, 0.75).f });
     const a = await checker.check(msg(22), "after-assistant");
-    expect(a.rate).toEqual({ value: 0.75, source: "jev" });
+    expect(a.rate).toEqual({ value: 0.75, source: "model" });
     expect(a.wake).toBe(true);
     expect((await checker.check(msg(24), "after-assistant")).wake).toBe(true);
     expect((await checker.check(msg(26), "after-assistant")).overBudget).toBe(true);
@@ -585,8 +692,8 @@ describe("the un-named streak", () => {
   });
 
   test("two messages at once are judged in order, so both cannot spend the same budget", async () => {
-    // Jev answers the second message first, as a real one can.
-    const { f } = jev(0.8, 0.75, 200, [40, 0]);
+    // The second message would be answered first, as a real one can be.
+    const { f } = jev(0.8, 0.75, 200, [40, 40, 0, 0]);
     const checker = new AddressChecker({ config: freshConfig(middling), chatDb, fetch: f });
     const [a, b] = await Promise.all([
       checker.check(msg(22), "after-assistant"),
@@ -662,7 +769,7 @@ describe("both inbound paths run the check", () => {
       // biome-ignore lint/suspicious/noExplicitAny: minimal stubs for grouping
     }) as any;
 
-  test("a backlog message Jev wakes him for joins its chat's batch, marked", async () => {
+  test("a backlog message he is woken for joins its chat's batch, marked", async () => {
     const config = makeConfig("on");
     const checker = new AddressChecker({ config, chatDb, fetch: jev(0.9, 0.85).f });
     const groups = await backlogGroups([msg(4), msg(9)], catchupDeps(config), checker);
@@ -684,7 +791,7 @@ describe("both inbound paths run the check", () => {
   test("the daemon hands the checker to catch-up and to the live watcher", () => {
     const main = readFileSync(join(import.meta.dir, "../src/main.ts"), "utf8");
     expect(main).toMatch(/runCatchUp\(\{[^}]*addressChecker,/);
-    expect(main).toContain("void addressChecker.consider(msg, routeAccepted);");
+    expect(main).toContain("addressChecker.consider(msg, routeAccepted)");
     const catchup = readFileSync(join(import.meta.dir, "../src/boot/catchup.ts"), "utf8");
     expect(catchup).toContain("await backlogGroups(messages, deps, addressChecker)");
   });
