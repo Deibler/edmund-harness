@@ -42,9 +42,11 @@ export function StopThis({
   return (
     <AlertDialog open={open} onOpenChange={turn}>
       <AlertDialogTrigger
-        render={<Button variant="outline" size="lg" className="rounded-full px-4" />}
+        render={
+          <Button variant="outline" size="lg" className="max-w-[45%] shrink rounded-full px-4" />
+        }
       >
-        {helper ? `Stop ${helper.name}` : "Stop"}
+        <span className="truncate">{helper ? `Stop ${helper.name}` : "Stop"}</span>
       </AlertDialogTrigger>
       <AlertDialogContent className="bg-card">
         <AlertDialogHeader>
