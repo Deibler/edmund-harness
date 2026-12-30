@@ -211,9 +211,7 @@ async function startQuick(
   const { ClaudeQuickModel } = await import("./src/quick-model.ts");
   const { quickModel, quickMemory } = await import("./src/quick-setup.ts");
   const sessionKey = mirrorConfig(config).session_key as SessionKey;
-  // The ready screens, when that part is installed.
-  const path = "./src/ready.ts";
-  const ready = await import(path).catch(() => null);
+  const ready = await import("./src/ready.ts");
   const { serveQuickTools } = await import("./src/quick-tools.ts");
   // The server needs the layer's handlers, and the layer the model that calls it.
   let quick: InstanceType<typeof QuickLayer> | null = null;
@@ -237,15 +235,10 @@ async function startQuick(
       new ClaudeQuickModel(mirrorConfig(config).quick_model, prompt, tools),
     ),
     memory: quickMemory(config),
-    screens: ready
-      ? {
-          list: () =>
-            (ready.readyScreens(config) as Array<string | { name: string }>).map((s) =>
-              typeof s === "string" ? s : s.name,
-            ),
-          show: (name) => ready.showReadyScreen({ store, config }, name),
-        }
-      : null,
+    screens: {
+      list: () => ready.readyScreens().map((screen) => screen.name),
+      show: (name) => ready.showReadyScreen({ store, config }, name),
+    },
     handOver: (task, jobId) => {
       const now = Date.now();
       pipeline.enqueue(sessionKey, {

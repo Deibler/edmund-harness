@@ -30,7 +30,7 @@ export type Source = "home" | "said" | "kitchen";
 export type Snippet = { source: Source; text: string };
 
 /** Never said aloud from memory, whatever it was written in. */
-export const NOT_FOR_THE_ROOM =
+const NOT_FOR_THE_ROOM =
   /\b(rent|mortgage|salar\w*|paycheck|paid|pays?|paying|payments?|owe[sd]?|bank\w*|credit|debit|debt|money|dollars?|prices?|costs?|budget|bills?|doctors?|dentist|therap\w*|medicat\w*|meds|medicine|prescri\w*|diagnos\w*|pregnan\w*|sick|illness|hospital|surgery|depress\w*|anxiety|weight|diet\w*|calori\w*|allerg\w*|gifts?|presents? for|surprises?|wish ?list|secrets?|passwords?|passcode|pin (code|number)|ssn|social security)\b|\$\s?\d/i;
 
 // Private communications and impersonation can be phrased without naming
@@ -111,7 +111,7 @@ export function readAllowed(places: MemoryPlaces, path: string): string | null {
 }
 
 /** Each bullet or paragraph with its heading. */
-export function homeSnippets(markdown: string): string[] {
+function homeSnippets(markdown: string): string[] {
   const out: string[] = [];
   let heading = "";
   let block = "";
@@ -138,7 +138,7 @@ export function homeSnippets(markdown: string): string[] {
   return out;
 }
 
-export function kitchenSnippets(listJson: string | null, events: string | null): string[] {
+function kitchenSnippets(listJson: string | null, events: string | null): string[] {
   const out: string[] = [];
   const parse = <T>(text: string): T | null => {
     try {

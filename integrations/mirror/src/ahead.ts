@@ -29,7 +29,7 @@ export const aheadAbout: Record<AheadName, string> = {
 
 const readyDir = (config: Config) => join(config.paths.data_dir, "mirror", "ready");
 const dayOf = (ms: number) => new Date(ms).toLocaleDateString("en-CA");
-export const hourAndMinute = (d: Date) =>
+const hourAndMinute = (d: Date) =>
   `${d.getHours() % 12 || 12}:${String(d.getMinutes()).padStart(2, "0")}`;
 
 type Saved = {
@@ -86,7 +86,7 @@ async function household(config: Config): Promise<any | null> {
   return (wanted ? all.find((a) => a.id === wanted) : all.length === 1 ? all[0] : null) ?? null;
 }
 
-export async function kitchenTonight(config: Config, now: number): Promise<Tonight | null> {
+async function kitchenTonight(config: Config, now: number): Promise<Tonight | null> {
   const from = <T>(file: string, name: string) => integrationExport<T>("kitchen", file, name);
   const nightOf = await from<(d: Date) => string>("src/journal.ts", "nightOf");
   const eveningOf = await from<(a: string, n: string, acct: any) => any>(
@@ -444,7 +444,7 @@ export type ListRow = { text: string; meta?: string };
 const PICTURES_A_DAY = 3;
 const IMAGE_MODEL = "google/gemini-3-pro-image";
 
-export async function kitchenList(config: Config): Promise<ListRow[] | null> {
+async function kitchenList(config: Config): Promise<ListRow[] | null> {
   const acct = await household(config);
   const shopping = await integrationExport<
     (a: string) => { lines: Array<{ name: string; amount: string | null }> }

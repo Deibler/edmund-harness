@@ -27,17 +27,17 @@ import { placeOf, putSky, readForecast, skyAt, startWeather } from "./weather.ts
 
 export const READY_ID = "ready:newsreel";
 const ON_A_REEL = 6;
-export const SECONDS_EACH = 7;
+const SECONDS_EACH = 7;
 /** New stories fewer than this, and the reel is filled with ones already seen. */
 const ENOUGH_NEW = 3;
 const EVERY_MS = 60 * 60_000;
 const RETRY_MS = 10 * 60_000;
 /** Older than this, the screen says when the reel was made. */
-export const STALE_MS = 150 * 60_000;
+const STALE_MS = 150 * 60_000;
 
 export const readyDir = (config: Config) => join(config.paths.data_dir, "mirror", "ready");
 
-export function readyScreens(_config?: Config): { name: string; about: string }[] {
+export function readyScreens(): { name: string; about: string }[] {
   return [
     {
       name: "newsreel",

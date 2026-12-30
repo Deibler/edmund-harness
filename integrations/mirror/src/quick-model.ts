@@ -33,7 +33,7 @@ type Waiting = {
 /** How the Claude process reaches the tools; another model uses their url and key. */
 export type QuickToolAccess = { configPath: string; allowed: string[] };
 
-export function quickArgs(model: string, prompt: string, tools?: QuickToolAccess): string[] {
+function quickArgs(model: string, prompt: string, tools?: QuickToolAccess): string[] {
   return [
     "-p",
     "--input-format",

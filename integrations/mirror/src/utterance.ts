@@ -425,7 +425,7 @@ const WAKE_OPENINGS = new Set(["hey", "hay", "hi", "say", "add", "amen", "a", "a
 /** An opening word the name is heard as, and that people also say all the time. */
 const WAKE_MISHEARINGS = new Set(["hey", "hay", "hi", "say", "add", "amen", "and"]);
 /** Scores needed where the words alone do not settle it. */
-export const WAKE_BARS = {
+const WAKE_BARS = {
   /** The recording opens with a mishearing. */
   mishearing: 0.8,
   /** No words came back: keep listening, as after the name alone. */

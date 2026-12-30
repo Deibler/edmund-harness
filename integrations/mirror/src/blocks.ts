@@ -44,7 +44,7 @@ const src = z
   );
 const finite = z.number().finite();
 const clockTime = z.string().regex(/^([01]?\d|2[0-3]):[0-5]\d$/, 'time must be 24-hour "HH:MM"');
-export const ICONS = [
+const ICONS = [
   "sun",
   "cloud",
   "rain",
@@ -296,7 +296,7 @@ function walk(
   return parsed.data as Block;
 }
 
-export const BLOCKS_GUIDE = [
+const BLOCKS_GUIDE = [
   "Drawn pieces, each {type, ...}:",
   "row{children≤4} column{children≤12} (2 levels of nesting);",
   "figure{value,unit?,label?,size:hero|display|title} text{text,size:title|body|meta|label}",

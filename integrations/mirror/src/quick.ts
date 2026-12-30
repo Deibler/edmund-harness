@@ -22,7 +22,7 @@ import type { QuickToolHandlers, ToolReply } from "./quick-tools.ts";
 import type { MirrorStore } from "./store.ts";
 
 /** What the orchestrator gives a turn (see MirrorOrchestrator). */
-export interface QuickHost {
+interface QuickHost {
   onTurnStarted(turnId: string): void;
   onModelTextDelta(turnId: string, delta: string): void;
   onModelPhase(turnId: string, phase: "working"): void;
@@ -43,7 +43,7 @@ export interface QuickHost {
   sentAway(): boolean;
 }
 
-export type ReadyScreens = {
+type ReadyScreens = {
   list(): string[];
   show(name: string): { ok: boolean; onGlass: string; say?: string };
 };

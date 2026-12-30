@@ -13,9 +13,9 @@ import type { MirrorStore } from "./store.ts";
 
 export const WEATHER_ID = "ready:weather";
 export const REST_ID = "ready:weather-rest";
-export const SECONDS_SHOWN = 20;
+const SECONDS_SHOWN = 20;
 /** Older than this, the screen says when the forecast was fetched. */
-export const STALE_MS = 90 * 60_000;
+const STALE_MS = 90 * 60_000;
 /** Older than this there is no forecast: the glass keeps the clock. */
 const DEAD_MS = 12 * 3_600_000;
 const FETCH_MS = 30 * 60_000;
@@ -137,13 +137,13 @@ const WORDS = [
   "noon",
 ];
 /** The hour as said aloud, in the place's own time. */
-export function hourWord(at: string): string {
+function hourWord(at: string): string {
   const h = Number(at.slice(11, 13));
   return h === 0 || h === 12 ? WORDS[h]! : WORDS[h % 12]!;
 }
 
 const FALLING = /snow|flurr|sleet|blizzard|wintry|rain|shower|drizzle|thunder|freezing/i;
-export function wet(hour: Hour): "rain" | "snow" | null {
+function wet(hour: Hour): "rain" | "snow" | null {
   // A slim chance is not weather: the glass does not rain on it.
   if (!FALLING.test(hour.sky) || (hour.pop > 0 && hour.pop < 30)) return null;
   return /snow|flurr|blizzard/i.test(hour.sky) && !/rain/i.test(hour.sky) ? "snow" : "rain";

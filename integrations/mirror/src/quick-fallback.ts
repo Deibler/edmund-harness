@@ -9,7 +9,7 @@ import type { QuickModel } from "./quick-model.ts";
 /** A model that can say when a stopped reply has really ended. */
 type Model = QuickModel & { idle?(): Promise<void> };
 
-export const SILENT_FOR_MS = 4_000;
+const SILENT_FOR_MS = 4_000;
 
 export class FallbackQuickModel implements QuickModel {
   private stops = 0;

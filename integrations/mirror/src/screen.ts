@@ -8,7 +8,7 @@ import { mirrorConfig } from "../config.ts";
 import { BLOCK_LIMITS, countWords } from "./blocks.ts";
 import type { MirrorContent } from "./protocol.ts";
 
-export type ScreenItem = {
+type ScreenItem = {
   id: string;
   component: string;
   status: "shown" | "shrunk" | "waiting" | "cut" | "not_drawn";
@@ -29,7 +29,7 @@ export type ScreenReport = {
 };
 
 /** Past the outbox drain, the entry fade and the layout's own fitting. */
-export const REPORT_WAIT_MS = 6_000;
+const REPORT_WAIT_MS = 6_000;
 
 export type Looked = { ok: true; report: ScreenReport } | { ok: false; why: string };
 

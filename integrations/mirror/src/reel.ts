@@ -44,7 +44,7 @@ export type Candidate = {
   image: string;
 };
 
-export type Picture = {
+type Picture = {
   /** The prepared file's size. */
   w: number;
   h: number;
@@ -163,7 +163,7 @@ const COMMON = new Set(
   ).split(" "),
 );
 
-export function stems(title: string): Set<string> {
+function stems(title: string): Set<string> {
   const words =
     title
       .toLowerCase()
@@ -302,7 +302,7 @@ export function visionLook(dir: string): (path: string) => Promise<Look> {
 
 const AGENT = { "User-Agent": "mirror-newsreel/1.0" };
 
-export function reelPath(dir: string): string {
+function reelPath(dir: string): string {
   return join(dir, "newsreel.json");
 }
 

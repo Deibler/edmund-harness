@@ -72,7 +72,7 @@ export function findOpencode(binary = ""): string | null {
 }
 
 /** The only hosts allowed: zero retention, no training on it, under the price, fastest first. */
-export function routing(maxPrice: number) {
+function routing(maxPrice: number) {
   return {
     sort: "latency",
     zdr: true,
@@ -82,7 +82,7 @@ export function routing(maxPrice: number) {
 }
 
 /** opencode's settings. Holds the tool server's password, never the OpenRouter key. */
-export function opencodeConfig(
+function opencodeConfig(
   settings: OpencodeSettings,
   mcp: { url: string; headers: Record<string, string> },
   toolNames: string[],
