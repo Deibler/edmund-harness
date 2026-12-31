@@ -7,6 +7,7 @@ import {
   TransformersEmbedProvider,
   setEmbedHealthHook,
 } from "../src/memory/embed-provider.ts";
+import { goneAtOnce } from "./_gone-at-once.ts";
 
 // The outage this guards against (2026-10-30 to 2026-11-16): the embedder
 // could not load its model, stayed that way until the daemon restarted, and
@@ -171,4 +172,18 @@ describe("the embedding process and its owner", () => {
     expect(exited).toBe(0);
     expect((await new Response(once.stdout).text()).trim()).toBe("5");
   }, 10_000);
+});
+
+test("a process that is gone before it was handed over fails the call, and the next one works", async () => {
+  const embedder = make();
+  const spawn = Bun.spawn;
+  let first: Promise<unknown>;
+  try {
+    Bun.spawn = goneAtOnce(spawn);
+    first = embedder.embed(["x"]);
+  } finally {
+    Bun.spawn = spawn;
+  }
+  await expect(first).rejects.toThrow("embedding process exited");
+  expect((await embedder.embed(["x"])).vectors.length).toBe(1);
 });

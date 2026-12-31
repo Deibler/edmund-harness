@@ -21,6 +21,7 @@ import {
 } from "../src/memory/recall-socket.ts";
 import type { SearchHit } from "../src/memory/vector-store.ts";
 import { ContactBook } from "../src/sessions/contacts.ts";
+import { goneAtOnce } from "./_gone-at-once.ts";
 
 const REPO = join(import.meta.dir, "..");
 const fake = new URL("./fixtures/fake-recall-process.ts", import.meta.url);
@@ -140,6 +141,19 @@ describe("when the recall process dies", () => {
       Bun.spawn = spawn;
     }
     expect(starts[3]! - starts[2]!).toBeGreaterThan(155);
+  });
+
+  test("one that is gone before it was handed over is started again", async () => {
+    const spawn = Bun.spawn;
+    try {
+      Bun.spawn = goneAtOnce(spawn);
+      start();
+      Bun.spawn = spawn;
+      await expect(ask("x")).rejects.toThrow(/exited/);
+      expect((await ask("x")).pid).toBeGreaterThan(0);
+    } finally {
+      Bun.spawn = spawn;
+    }
   });
 
   test("it does not outlive a daemon that closes it, or one that is killed", async () => {
