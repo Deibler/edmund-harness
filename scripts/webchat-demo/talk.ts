@@ -1,9 +1,5 @@
 import type { SortedTopic } from "../../src/topics/store.ts";
 
-/**
- * What the invented person and Edmund have been talking about, matter by
- * matter. Each stretch of talk becomes texts, and a stretch of its topic.
- */
 /** The next time that day of the year comes round. */
 function next(month: number, day: number): string {
   const now = new Date();
@@ -16,7 +12,11 @@ export type Matter = Omit<SortedTopic, "id" | "spans"> & {
   talks: Array<{ daysAgo: number; hour: number; lines: string[] }>;
 };
 
-/** A line starting with ">" is Edmund's. */
+/**
+ * What the invented person and Edmund have been talking about, matter by
+ * matter. Each stretch of talk becomes texts, and a stretch of its topic.
+ * A line starting with ">" is Edmund's.
+ */
 export const MATTERS: Matter[] = [
   {
     title: "Ferry for the cabin",

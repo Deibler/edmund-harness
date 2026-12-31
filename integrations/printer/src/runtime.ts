@@ -832,7 +832,6 @@ export class PrinterRuntime {
     }
   }
 
-  /** A frame with the chamber light on, saved to `path` (or the frames dir). */
   /**
    * Whether the chamber light is on. For a few seconds after this runtime
    * switches it, the printer still reports the old state, so its own last
@@ -846,6 +845,8 @@ export class PrinterRuntime {
   }
 
   /**
+   * A frame with the chamber light on, saved to `path` (or the frames dir).
+   *
    * A frame with the chamber light on, saved to `path` (or the frames dir).
    *
    * Two looks come seconds apart at every start: Edmund's own, then the

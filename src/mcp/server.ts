@@ -147,11 +147,6 @@ async function main() {
 }
 
 /**
- * One tool call, from the arguments as the model sent them to the result it
- * is shown. Outside the request handler so a test can drive it: what happens
- * to a misnamed argument is decided here, before the tool runs.
- */
-/**
  * Which skills are the playbook for which tools: an integration's tools take
  * theirs from its manifest, a tool that ships with the harness from its own
  * definition.
@@ -178,6 +173,11 @@ export async function answerToolCall(
   return annotate(name, await callTool(toolMap, name, rawArguments));
 }
 
+/**
+ * One tool call, from the arguments as the model sent them to the result it
+ * is shown. Outside the request handler so a test can drive it: what happens
+ * to a misnamed argument is decided here, before the tool runs.
+ */
 export async function callTool(
   toolMap: ReadonlyMap<string, ToolDef>,
   name: string,
@@ -247,20 +247,6 @@ export function withRepairs(result: ToolResult, repairs: string[]): ToolResult {
 }
 
 /**
- * The in-repo server's tool list for one session. Exported so tests can
- * assert the loadout structurally (guest sessions must simply not have the
- * excluded tools — see docs/design/guest-access-plan.md).
- *
- * Two session-shaped reductions:
- *  - helpers get the tools named for them (tools/helper.ts) and no others;
- *  - guest tiers keep only the conversational surface: this-chat messaging
- *    and typing, media understanding/generation, voice, web, and background
- *    jobs. Everything that reads the operator's world (history, semantic
- *    recall, person files, memory, contacts, brown-nose),
- *    schedules future work (cron, triggers, missions, errands), spawns
- *    agents, or executes skills is not registered at all.
- */
-/**
  * Tools an allowlisted contact does not get under [security].contact_tier =
  * "contact". Everything here either reaches another person (relay, errands,
  * the contact list), writes memory every conversation reads (SOUL, domain
@@ -285,6 +271,20 @@ export const CONTACT_TIER_EXCLUDED = new Set([
   "uninstall_skill",
 ]);
 
+/**
+ * The in-repo server's tool list for one session. Exported so tests can
+ * assert the loadout structurally (guest sessions must simply not have the
+ * excluded tools — see docs/design/guest-access-plan.md).
+ *
+ * Two session-shaped reductions:
+ *  - helpers get the tools named for them (tools/helper.ts) and no others;
+ *  - guest tiers keep only the conversational surface: this-chat messaging
+ *    and typing, media understanding/generation, voice, web, and background
+ *    jobs. Everything that reads the operator's world (history, semantic
+ *    recall, person files, memory, contacts, brown-nose),
+ *    schedules future work (cron, triggers, missions, errands), spawns
+ *    agents, or executes skills is not registered at all.
+ */
 export function assembleCoreTools(ctx: ToolContext): ToolDef[] {
   const all = assembleByTier(ctx);
   // A helper gets what is named for it and nothing else, so a tool added
@@ -347,11 +347,6 @@ function assembleByTier(ctx: ToolContext): ToolDef[] {
   ];
 }
 
-/**
- * Compact args for the one-liner log. Full args are in the DEBUG line
- * right below. Long strings are shortened, binary-ish fields are shown
- * only as length, and secret-ish keys are redacted by log.ts.
- */
 /**
  * Common aliases the model reaches for when it doesn't recall the exact
  * field name. Renames in-place ONLY when the canonical key isn't already
@@ -512,6 +507,11 @@ export function redactSecrets(value: unknown, keyName = ""): unknown {
   return value;
 }
 
+/**
+ * Compact args for the one-liner log. Full args are in the DEBUG line
+ * right below. Long strings are shortened, binary-ish fields are shown
+ * only as length, and secret-ish keys are redacted by log.ts.
+ */
 function summarizeArgs(args: unknown): Record<string, unknown> {
   if (!args || typeof args !== "object") return {};
   const out: Record<string, unknown> = {};

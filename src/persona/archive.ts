@@ -420,24 +420,6 @@ export function reconcileRewrite(snapshot: string, latest: string, rewrite: stri
 }
 
 /**
- * Archive the dated observations a full rewrite is about to drop.
- *
- * The maintainer's full rewrite replaced the file wholesale and kept the old
- * version only as `<file>.bak`, which the next rewrite overwrites. On
- * 2026-10-22 two rewrites dropped 45 of 98 and 41 of 91 bullets that were
- * then in neither the live file nor the archive. A bullet the rewrite kept
- * verbatim stays where it is; anything else that was a dated observation
- * goes to the archive under its old section, so recall can still reach it.
- * Matching is by exact line, so a bullet the rewrite reworded is archived in
- * its old wording beside the new one: a near-duplicate in recall, never a
- * loss. `oldBody` must be the file as it is when the rewrite is written (see
- * reconcileRewrite), not the snapshot the model was shown.
- *
- * Only for the maintainer's housekeeping rewrite. A model-requested write
- * (`write_person_file`) may be removing something the person asked it to
- * forget, and archiving that would bring it back through recall.
- */
-/**
  * Archive lines a later conversation showed were wrong or finished, under
  * their sections, marked as superseded. Live and archive together still hold
  * every line the file held; the live file just stops asserting the old one.
@@ -471,6 +453,24 @@ export function archiveSectionLines(
   return appendToArchive(livePath, liveBody, new Map([[section, lines]]), "archived");
 }
 
+/**
+ * Archive the dated observations a full rewrite is about to drop.
+ *
+ * The maintainer's full rewrite replaced the file wholesale and kept the old
+ * version only as `<file>.bak`, which the next rewrite overwrites. On
+ * 2026-10-22 two rewrites dropped 45 of 98 and 41 of 91 bullets that were
+ * then in neither the live file nor the archive. A bullet the rewrite kept
+ * verbatim stays where it is; anything else that was a dated observation
+ * goes to the archive under its old section, so recall can still reach it.
+ * Matching is by exact line, so a bullet the rewrite reworded is archived in
+ * its old wording beside the new one: a near-duplicate in recall, never a
+ * loss. `oldBody` must be the file as it is when the rewrite is written (see
+ * reconcileRewrite), not the snapshot the model was shown.
+ *
+ * Only for the maintainer's housekeeping rewrite. A model-requested write
+ * (`write_person_file`) may be removing something the person asked it to
+ * forget, and archiving that would bring it back through recall.
+ */
 export function archiveRewriteDrops(livePath: string, oldBody: string, newBody: string): number {
   const kept = new Set(newBody.split("\n"));
   const dropped = new Map<string, string[]>();

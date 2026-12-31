@@ -87,7 +87,6 @@ function recipePath(account: string, id: string): string {
   return join(dir(account), `${id}.json`);
 }
 
-/** A written recipe, or null. A malformed id is "not a recipe" here; writing with one throws. */
 /**
  * A recipe as every reader gets it: each need carrying the id of the item in
  * the house it names (`named.ts`). Done here, where a recipe is read, because
@@ -106,6 +105,7 @@ function linked(r: BuiltRecipe, items: Readonly<Record<string, Item>>): BuiltRec
   }
 }
 
+/** A written recipe, or null. A malformed id is "not a recipe" here; writing with one throws. */
 export function getRecipe(account: string, id: string): BuiltRecipe | null {
   if (!safeId(id)) return null;
   const p = recipePath(account, id);

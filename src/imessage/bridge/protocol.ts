@@ -1,6 +1,15 @@
 import type { SendOptions, TapbackKind } from "imcore-bridge";
 
 /**
+ * An operation that answers with nothing.
+ *
+ * Named so the intent reads as "no result" rather than as a value that might be
+ * undefined, and so the lint exemption is stated once rather than at every use.
+ */
+// biome-ignore lint/suspicious/noConfusingVoidType: an operation answering with nothing is precisely the meaning here
+type Ack = void;
+
+/**
  * The vocabulary the harness speaks to Messages, and the envelope it travels in
  * when the caller is not the process holding the bridge.
  *
@@ -13,15 +22,6 @@ import type { SendOptions, TapbackKind } from "imcore-bridge";
  * operations over the control socket, so the two paths are the same vocabulary
  * with a different transport, not two implementations that can drift.
  */
-/**
- * An operation that answers with nothing.
- *
- * Named so the intent reads as "no result" rather than as a value that might be
- * undefined, and so the lint exemption is stated once rather than at every use.
- */
-// biome-ignore lint/suspicious/noConfusingVoidType: an operation answering with nothing is precisely the meaning here
-type Ack = void;
-
 interface OpMap {
   send: {
     args: SendOptions;

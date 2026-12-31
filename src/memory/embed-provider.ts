@@ -167,18 +167,6 @@ export function setEmbedHealthHook(hook: ((event: OutageEvent) => void) | null):
 }
 
 /**
- * Local embeddings via @huggingface/transformers (Transformers.js).
- *
- * The model lives in a process of its own (transformers-embed-child.ts, which
- * says why it is not a Worker thread). ONNX inference occupies the JavaScript
- * thread that called it; keeping that work in the daemon used to stall bridge
- * RPC and health timers for whole indexing batches. The process is started on
- * first use and keeps the model loaded between calls.
- *
- * Pooling + query prefix follow the model family (see familyFor); output is
- * L2-normalized either way.
- */
-/**
  * Most texts the local model sees in one inference. ONNX keeps the memory a
  * batch needed and never gives it back: measured on bge-small, about 45 MB
  * per long text, so the indexer's 128-text batches left the daemon holding
@@ -198,6 +186,18 @@ const LOCAL_EMBED_BATCH = 8;
  */
 export const INDEX_EMBED_BATCH = 2;
 
+/**
+ * Local embeddings via @huggingface/transformers (Transformers.js).
+ *
+ * The model lives in a process of its own (transformers-embed-child.ts, which
+ * says why it is not a Worker thread). ONNX inference occupies the JavaScript
+ * thread that called it; keeping that work in the daemon used to stall bridge
+ * RPC and health timers for whole indexing batches. The process is started on
+ * first use and keeps the model loaded between calls.
+ *
+ * Pooling + query prefix follow the model family (see familyFor); output is
+ * L2-normalized either way.
+ */
 export class TransformersEmbedProvider implements EmbedProvider {
   /** How long an idle process keeps the model loaded. The model and its
    *  arena hold 300-650 MB, and a fresh process has its first vector out in

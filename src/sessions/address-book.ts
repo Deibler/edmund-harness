@@ -3,6 +3,9 @@ import { homedir } from "node:os";
 import { Glob } from "bun";
 import { normalizeHandle } from "./key.ts";
 
+/** One address-book card: a person's name and the handles to reach them. */
+export type ContactCard = { name: string; handles: string[] };
+
 /**
  * Read-only index of the macOS Contacts.app AddressBook. Maps normalized
  * handles (phone / email / Apple ID) to the display name on the contact card.
@@ -13,9 +16,6 @@ import { normalizeHandle } from "./key.ts";
  *
  * Loaded once at startup. Graceful no-op if the DB isn't accessible.
  */
-/** One address-book card: a person's name and the handles to reach them. */
-export type ContactCard = { name: string; handles: string[] };
-
 export class AddressBook {
   private handleToName = new Map<string, string>();
   private cards: ContactCard[] = [];
@@ -40,14 +40,6 @@ export class AddressBook {
   }
 
   /**
-   * Every distinct name on a contact card.
-   *
-   * Needed by the privacy scanner, which has to know what a name LOOKS like
-   * to notice one leaving a conversation. Without this the scanner could only
-   * see contacts declared in config.toml — one, in this deployment — so its
-   * contact-name check was very nearly a no-op while reporting clean.
-   */
-  /**
    * Cards whose full name, or first name, is `name` (case-insensitive). Every
    * match is returned: two people called Chris are two answers, never one.
    */
@@ -60,6 +52,14 @@ export class AddressBook {
     });
   }
 
+  /**
+   * Every distinct name on a contact card.
+   *
+   * Needed by the privacy scanner, which has to know what a name LOOKS like
+   * to notice one leaving a conversation. Without this the scanner could only
+   * see contacts declared in config.toml — one, in this deployment — so its
+   * contact-name check was very nearly a no-op while reporting clean.
+   */
   allNames(): string[] {
     return [...new Set(this.handleToName.values())];
   }

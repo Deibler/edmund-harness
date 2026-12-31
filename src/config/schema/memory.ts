@@ -3,22 +3,6 @@ import { z } from "zod";
 /** What is recalled of earlier conversations. */
 export const memory = {
   /**
-   * Skill marketplace — self-extending skills installed from a curated
-   * registry. Shipped, marketplace and self-authored skills live in
-   * `./skills/<name>/SKILL.md`; curator output lives in the gitignored
-   * `./skills/curated/<name>/SKILL.md`. Both are picked up by the progressive
-   * `list_skills`/`read_skill` loader automatically;
-   * the marketplace adds a search/install path on top of that.
-   *
-   * Source allowlist is enforced: an install from anything outside
-   * `allowed_sources` is rejected. Each source is `owner/repo` on GitHub
-   * — the registry fetches `marketplace.json` from the default branch.
-   *
-   * First use of any installed skill that ships executable content
-   * (scripts/, shebangs) requires explicit operator approval via the
-   * `edmund skills approve <name>` CLI.
-   */
-  /**
    * Semantic recall — embedding index over iMessage history (+ optional
    * artifacts) for fuzzy/paraphrase recall. Backs the `semantic_search`
    * MCP tool. Independent of the substring-based `search_history`.

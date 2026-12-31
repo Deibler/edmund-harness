@@ -53,13 +53,6 @@ export const tools = {
       whisper_cli: "whisper-cli",
     }),
   /**
-   * Skill suggestions: a decision model reads each incoming message against
-   * the skills the conversation has, and a skill it gives a high enough
-   * probability is named in that turn's envelope (src/skills/suggest.ts).
-   * Off unless turned on, because it sends the text of every incoming
-   * message to the model's provider (OpenRouter, with [keys].openrouter).
-   */
-  /**
    * The search engines `web_search` offers besides Brave ([keys].brave), none
    * with a search fee. Two are run by a CLI on its own sign-in: the model
    * named only presses the button, the results are the engine's own, and an
@@ -89,8 +82,10 @@ export const tools = {
        * $0.08 vs capping to sub-$0.05 clips.
        */
       max_audio_price_usd: z.number().positive().default(0.1),
-      /** Fallback model when the model doesn't pick one. */
-      /** Used for text-to-image (no reference photos attached). */
+      /**
+       * Fallback model when the model doesn't pick one.
+       * Used for text-to-image (no reference photos attached).
+       */
       default_image_model: z.string().default("google/gemini-3.1-flash-image-preview"),
       /** Used automatically when the model passes reference_images — reference-fidelity models beat creative-gen models for "put a hat on her" edits. */
       default_edit_model: z.string().default("black-forest-labs/flux.2-pro"),

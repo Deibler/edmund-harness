@@ -479,8 +479,9 @@ type UnansweredRow = {
  * the *sweeper* (which decides whether to skip), not to this loader —
  * the CLI deliberately wants the unfiltered list so an operator can
  * force a re-invoke even on already-replayed rowIds.
+ *
+ * What a chat is owed an answer to. Nothing somebody wrote while they were blocked.
  */
-/** What a chat is owed an answer to. Nothing somebody wrote while they were blocked. */
 export function loadUnansweredInbound(
   chatDb: ChatDb,
   chatGuid: string,

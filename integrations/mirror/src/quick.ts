@@ -62,8 +62,10 @@ export type QuickDeps = {
   store: MirrorStore;
   host: QuickHost;
   model: QuickModel;
-  /** Give a task to the full assistant's session. */
-  /** `jobId` comes back with the turn that takes the task up. */
+  /**
+   * Give a task to the full assistant's session.
+   * `jobId` comes back with the turn that takes the task up.
+   */
   handOver(task: string, jobId: string): void;
   screens?: ReadyScreens | null;
   /** Send what a tool just changed to the glass now, not at the next drain. */

@@ -79,16 +79,6 @@ export type Deps = {
    *  to settle, then may build a page for a recurring interest. Present only
    *  when [ideation] is enabled. */
   ideationObserver?: IdeationObserver;
-  /** Auto-recall: optional closure that returns top-N similar past
-   *  messages for the given inbound text + chat. main.ts wires the
-   *  closure when memory_recall is enabled; absent = feature off.
-   *  Result is split into a recency-boosted "recent" block and an
-   *  older "deep memory" block; envelope renders them separately.
-   *
-   *  Uses the real AutoRecallResult rather than a structural copy. There
-   *  were three near-identical inline copies of this shape, and adding a
-   *  field to the source silently dropped it at every one — the compiler
-   *  cannot warn about a subset that is still assignable. */
   /** SMS channel (Twilio) — transcript + group roster provider. Wired by
    *  main.ts when [sms] is enabled; absent = feature off. Closures rather
    *  than the SmsStore itself, so channels/ takes no import of src/sms/ and
@@ -103,6 +93,18 @@ export type Deps = {
     /** How often a number writes on this line, for the announcement gate. */
     engagement?: import("../announce/eligibility.ts").SmsEngagement;
   };
+  /**
+   * Auto-recall: optional closure that returns top-N similar past
+   *  messages for the given inbound text + chat. main.ts wires the
+   *  closure when memory_recall is enabled; absent = feature off.
+   *  Result is split into a recency-boosted "recent" block and an
+   *  older "deep memory" block; envelope renders them separately.
+   *
+   *  Uses the real AutoRecallResult rather than a structural copy. There
+   *  were three near-identical inline copies of this shape, and adding a
+   *  field to the source silently dropped it at every one — the compiler
+   *  cannot warn about a subset that is still assignable.
+   */
   autoRecall?: (
     chatGuid: string,
     queryText: string,

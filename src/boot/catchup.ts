@@ -15,21 +15,6 @@ import type { StateStore } from "../sessions/store.ts";
 import { log } from "../util/log.ts";
 
 /**
- * Boot recovery catch-up.
- *
- * When the daemon was down, the chat.db backlog (everything since the cursor) would otherwise be
- * replayed message-by-message through the live pipeline — firing one Claude turn, and one reply,
- * per missed message. In a group chat that's a spam storm (and it overloads the worker pool).
- *
- * Instead, we read the whole backlog up front, group it per chat, and run EXACTLY ONE coalesced
- * turn per chat — flagged as a recovery catch-up so the model is told it was offline and behaves
- * like a person whose phone just powered back on: scan the flood, reply once to what still matters,
- * or stay silent. Concurrency is bounded so a large pile-up drains steadily instead of swamping.
- *
- * Returns as soon as the backlog is read and queued: the new cursor (max rowId consumed), so the
- * caller starts the LIVE watcher right away, and a promise for the turns themselves.
- */
-/**
  * Group accepted backlog messages per chat — dropping echoes / non-accepted exactly like the
  * live path. This is the heart of the no-spam guarantee: one bucket per chat → one turn per chat.
  */
@@ -122,6 +107,21 @@ export type CatchUp = {
   drained: Promise<void>;
 };
 
+/**
+ * Boot recovery catch-up.
+ *
+ * When the daemon was down, the chat.db backlog (everything since the cursor) would otherwise be
+ * replayed message-by-message through the live pipeline — firing one Claude turn, and one reply,
+ * per missed message. In a group chat that's a spam storm (and it overloads the worker pool).
+ *
+ * Instead, we read the whole backlog up front, group it per chat, and run EXACTLY ONE coalesced
+ * turn per chat — flagged as a recovery catch-up so the model is told it was offline and behaves
+ * like a person whose phone just powered back on: scan the flood, reply once to what still matters,
+ * or stay silent. Concurrency is bounded so a large pile-up drains steadily instead of swamping.
+ *
+ * Returns as soon as the backlog is read and queued: the new cursor (max rowId consumed), so the
+ * caller starts the LIVE watcher right away, and a promise for the turns themselves.
+ */
 export async function runCatchUp(params: {
   deps: Deps;
   locks: SessionLocks;

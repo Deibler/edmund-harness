@@ -125,11 +125,11 @@ function saidIn(post: Post): Said | null {
   }
 }
 
-/** All of it, in order. */
 /** When a trigger goes off. What a finding is to be about is Edmund's own word for it. */
 export const shownWhen = (jobs: JobStore, t: Trigger, full: boolean): string =>
   whenWords(jobs, full ? t : { ...t, topic: null });
 
+/** All of it, in order. */
 export function linesOf(job: Job, full: boolean): JobLine[] {
   const asked = new Set(openAsks(job.posts).map((p) => p.seq));
   const posted = job.posts.flatMap((post): JobLine[] => {

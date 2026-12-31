@@ -117,16 +117,6 @@ export const outreach = {
     })
     .prefault({}),
   /**
-   * The skill curator — a slow background pass that looks across ALL
-   * conversations for a job that keeps recurring in unrelated rooms, and
-   * writes a "curated" skill for it.
-   *
-   * Every number here exists to keep it quiet. Producing nothing is the
-   * normal outcome; a catalogue full of mediocre auto-written skills is
-   * worse than a small one, because the model reads it to decide what it
-   * can do.
-   */
-  /**
    * Announcements — telling people about a new capability, inside a
    * conversation they were already having.
    *

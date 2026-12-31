@@ -2,6 +2,16 @@ import { z } from "zod";
 
 /** Skills: which are kept, offered, published and installed. */
 export const skills = {
+  /**
+   * The skill curator — a slow background pass that looks across ALL
+   * conversations for a job that keeps recurring in unrelated rooms, and
+   * writes a "curated" skill for it.
+   *
+   * Every number here exists to keep it quiet. Producing nothing is the
+   * normal outcome; a catalogue full of mediocre auto-written skills is
+   * worse than a small one, because the model reads it to decide what it
+   * can do.
+   */
   skill_curator: z
     .object({
       enabled: z.boolean().default(true),
@@ -29,6 +39,13 @@ export const skills = {
       review_interval_days: z.number().int().positive().default(14),
     })
     .prefault({}),
+  /**
+   * Skill suggestions: a decision model reads each incoming message against
+   * the skills the conversation has, and a skill it gives a high enough
+   * probability is named in that turn's envelope (src/skills/suggest.ts).
+   * Off unless turned on, because it sends the text of every incoming
+   * message to the model's provider (OpenRouter, with [keys].openrouter).
+   */
   skill_suggest: z
     .object({
       enabled: z.boolean().default(false),
@@ -52,6 +69,22 @@ export const skills = {
       consent_db: z.string().default("skill-consent.json"),
     })
     .prefault({}),
+  /**
+   * Skill marketplace — self-extending skills installed from a curated
+   * registry. Shipped, marketplace and self-authored skills live in
+   * `./skills/<name>/SKILL.md`; curator output lives in the gitignored
+   * `./skills/curated/<name>/SKILL.md`. Both are picked up by the progressive
+   * `list_skills`/`read_skill` loader automatically;
+   * the marketplace adds a search/install path on top of that.
+   *
+   * Source allowlist is enforced: an install from anything outside
+   * `allowed_sources` is rejected. Each source is `owner/repo` on GitHub
+   * — the registry fetches `marketplace.json` from the default branch.
+   *
+   * First use of any installed skill that ships executable content
+   * (scripts/, shebangs) requires explicit operator approval via the
+   * `edmund skills approve <name>` CLI.
+   */
   skills_marketplace: z
     .object({
       enabled: z.boolean().default(true),

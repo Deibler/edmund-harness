@@ -33,6 +33,17 @@ const RECALL_KINDS: Array<"message" | "artifact" | "person-file" | "summary"> = 
 const SELF_RECALL_LIMIT = 2;
 
 /**
+ * The time-scoped block: hits per named window, and their cosine floor, lower
+ * than the general one because the window is most of the evidence. Chosen on
+ * the replay eval (scripts/recall-eval.ts) over 24 time-anchored questions
+ * from the operator's DM, 2026-10-29: without the block 10 reached the model;
+ * floor 0.55/0.6/0.65 at 5 hits gave 18/19/18; 0.6 at 3/5/8 hits gave
+ * 18/19/22. Only about 0.4% of messages name a time, so 8 lines is cheap.
+ */
+const TIME_SCOPED_LIMIT = 8;
+const TIME_SCOPED_MIN_SCORE = 0.6;
+
+/**
  * At most one skill is ever suggested, and only on a clear match.
  *
  * The measurement that motivated this: over four months, skills were read on
@@ -46,17 +57,6 @@ const SELF_RECALL_LIMIT = 2;
  * recall. A skill description is a dense statement of purpose, so a genuine
  * match scores high; anything marginal is noise and is dropped.
  */
-/**
- * The time-scoped block: hits per named window, and their cosine floor, lower
- * than the general one because the window is most of the evidence. Chosen on
- * the replay eval (scripts/recall-eval.ts) over 24 time-anchored questions
- * from the operator's DM, 2026-10-29: without the block 10 reached the model;
- * floor 0.55/0.6/0.65 at 5 hits gave 18/19/18; 0.6 at 3/5/8 hits gave
- * 18/19/22. Only about 0.4% of messages name a time, so 8 lines is cheap.
- */
-const TIME_SCOPED_LIMIT = 8;
-const TIME_SCOPED_MIN_SCORE = 0.6;
-
 const SKILL_SUGGEST_LIMIT = 1;
 const SKILL_MIN_SCORE = 0.55;
 
