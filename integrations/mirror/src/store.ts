@@ -309,9 +309,14 @@ export class MirrorStore {
    * A spoken goodbye never reaches the model, so the answers on the glass are
    * cleared here. Things in use (a timer, a recipe) and kept things stay.
    */
-  dismissAnswers(reason: string): string[] {
+  dismissAnswers(reason: string, options: { keepTimers?: boolean } = {}): string[] {
     const going = this.listContent().filter(
-      (c) => isAsked(c) && !staysWhenClosed(c, Date.now()) && !c.protected && !c.manual?.keep,
+      (c) =>
+        (!options.keepTimers || c.component !== "timer") &&
+        isAsked(c) &&
+        !staysWhenClosed(c, Date.now()) &&
+        !c.protected &&
+        !c.manual?.keep,
     );
     return this.dismiss(
       going.map((c) => c.id),

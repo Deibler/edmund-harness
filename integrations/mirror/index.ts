@@ -216,6 +216,7 @@ async function startQuick(
   // The server needs the layer's handlers, and the layer the model that calls it.
   let quick: InstanceType<typeof QuickLayer> | null = null;
   const tools = serveQuickTools({
+    respond: (input) => quick!.tools().respond(input),
     show_screen: (input) => quick!.tools().show_screen(input),
     take_down: (input) => quick!.tools().take_down(input),
     timer: (input) => quick!.tools().timer(input),

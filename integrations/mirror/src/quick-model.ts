@@ -1,6 +1,6 @@
 /**
  * The quick voice's model: one small Claude process kept waiting, with a short
- * prompt, its five tools (quick-tools.ts) and no thinking, so the first words
+ * prompt, its six tools (quick-tools.ts) and no thinking, so the first words
  * come as soon as it can write them. It runs on the same login as the rest of
  * the assistant.
  */
@@ -8,12 +8,15 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { SHORT_CACHE_ENV, directClaudeEnv } from "../../../src/model/direct-env.ts";
 
+/** A model can finish a text-only step before its session settles. */
+export type QuickText = (delta: string, complete?: boolean) => void;
+
 export interface QuickModel {
   /**
    * The reply to one message, reported as it is written. `onTool` says a tool
    * call is starting: what was written before it is complete. One at a time.
    */
-  ask(message: string, onText: (delta: string) => void, onTool?: () => void): Promise<string>;
+  ask(message: string, onText: QuickText, onTool?: () => void): Promise<string>;
   /** Drop the reply being written. The next ask starts clean. */
   stop(): void;
   /** Forget the conversation and get a fresh process ready. */
@@ -22,7 +25,7 @@ export interface QuickModel {
 }
 
 type Waiting = {
-  onText: (delta: string) => void;
+  onText: QuickText;
   onTool: () => void;
   resolve: (text: string) => void;
   reject: (error: Error) => void;
@@ -98,7 +101,7 @@ export class ClaudeQuickModel implements QuickModel {
     return child;
   }
 
-  ask(message: string, onText: (delta: string) => void, onTool = () => {}): Promise<string> {
+  ask(message: string, onText: QuickText, onTool = () => {}): Promise<string> {
     if (this.waiting) return Promise.reject(new Error("the quick model is busy"));
     const child = this.child ?? this.start();
     return new Promise((resolve, reject) => {
@@ -159,7 +162,7 @@ export class ClaudeQuickModel implements QuickModel {
       result?: string;
       event?: {
         type?: string;
-        delta?: { type?: string; text?: string };
+        delta?: { type?: string; text?: string; stop_reason?: string };
         content_block?: { type?: string };
       };
     };
@@ -176,6 +179,10 @@ export class ClaudeQuickModel implements QuickModel {
     if (delta?.type === "text_delta" && delta.text) {
       waiting.text += delta.text;
       waiting.onText(delta.text);
+      return;
+    }
+    if (event.event?.type === "message_delta" && delta?.stop_reason === "end_turn") {
+      waiting.onText("", true);
       return;
     }
     if (event.type !== "result") return;

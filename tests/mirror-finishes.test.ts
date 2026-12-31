@@ -88,6 +88,13 @@ describe("talking over a request", () => {
     });
   });
 
+  test("hesitations can precede a dismissal without swallowing a request", () => {
+    expect(conversationIntent("Uh, never mind.")).toBe("stop");
+    expect(conversationIntent("Eh, forget it.")).toBe("stop");
+    expect(conversationIntent("Um, never mind the forecast, open tides.")).toBe("message");
+    expect(conversationIntent("Call it never mind.")).toBe("message");
+  });
+
   test("only clear words call something off", () => {
     for (const words of ["never mind", "nevermind that", "no, forget it", "stop talking"]) {
       expect(conversationIntent(words)).toBe("stop");

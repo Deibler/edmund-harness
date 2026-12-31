@@ -447,7 +447,7 @@ export class MirrorBridge {
       page: snapshot.page,
       rotation: snapshot.rotation,
       contents: snapshot.contents,
-      ...(mirrorConfig(this.config).unsure_wakes ? { features: ["unsure"] } : {}),
+      features: mirrorConfig(this.config).unsure_wakes ? ["interrupt", "unsure"] : ["interrupt"],
     };
     this.snapshotId = frame.id;
     const delivery = await this.sendTransient(frame);

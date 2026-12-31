@@ -14,7 +14,7 @@ import type { Config } from "../src/config/config.ts";
 /** A reply is words, a tool call, or words, a call and what comes after it. */
 type Reply = string | { say?: string; tool: [QuickToolName, object]; after?: string };
 
-function rig(replies: Reply[], timing: { now?: () => number } = {}) {
+function rig(replies: Reply[], timing: { now?: () => number; offline?: boolean } = {}) {
   /** The cards on the glass at each flush. */
   const flushed: string[][] = [];
   const spoken: string[] = [];
@@ -26,7 +26,7 @@ function rig(replies: Reply[], timing: { now?: () => number } = {}) {
   const asked: string[] = [];
   const state = { idle: true };
   let release: (() => void) | null = null;
-  const hold = { on: false };
+  const hold = { on: false, receipt: false };
   const results: string[] = [];
   const layer = {} as { quick: QuickLayer };
   const model: QuickModel = {
@@ -43,6 +43,12 @@ function rig(replies: Reply[], timing: { now?: () => number } = {}) {
       };
       if (typeof reply === "string") {
         write(reply);
+        if (hold.receipt) {
+          onText("", true);
+          await new Promise<void>((resolve) => {
+            release = resolve;
+          });
+        }
         return reply;
       }
       write(reply.say ?? "");
@@ -65,7 +71,18 @@ function rig(replies: Reply[], timing: { now?: () => number } = {}) {
       dismissAnswers: () => [],
     } as unknown as MirrorStore,
     model,
+    screens: {
+      list: () => ["tides"],
+      show: (name) => {
+        if (name !== "tides") return { ok: false, onGlass: "" };
+        cards.set("ready:tides", { id: "ready:tides" });
+        return { ok: true, onGlass: "Tides" };
+      },
+    },
     host: {
+      answeredQuietly: (_, reason) => {
+        outcomes.push(reason);
+      },
       onTurnStarted: () => {},
       onModelTextDelta: (_, delta) => spoken.push(delta),
       onModelPhase: () => {},
@@ -77,6 +94,7 @@ function rig(replies: Reply[], timing: { now?: () => number } = {}) {
       sentAway: () => false,
     },
     handOver: (task, id) => {
+      if (timing.offline) throw new Error("Unavailable");
       handed.push(task);
       jobs.push(id);
     },
@@ -105,8 +123,342 @@ function rig(replies: Reply[], timing: { now?: () => number } = {}) {
 
 const settle = () => Bun.sleep(20);
 
+describe("the spoken answer", () => {
+  test("a short id reads beyond the preview without a topic search", async () => {
+    const r = rig([{ tool: ["look_up", { id: "c1" }], after: "Gate 12." }]);
+    r.cards.set("board", {
+      id: "board",
+      component: "text_block",
+      props: {
+        title: "Departures",
+        text: `${"Earlier departures. ".repeat(35)}Gate 12.`,
+      },
+    });
+    r.quick.ask("Read the last gate on the departures board.", "one");
+    await settle();
+    expect(r.asked[0]).toContain("c1");
+    expect(r.asked[0]).not.toContain("Gate 12");
+    expect(r.results[0]).toContain("Gate 12");
+    expect(r.spoken).toEqual(["Gate 12."]);
+  });
+
+  test("a stale id returns safe titles and cannot get reassigned after a reorder", async () => {
+    const r = rig(["Pier 2."]);
+    const card = (id: string, title: string, text: string) =>
+      r.cards.set(id, { id, component: "text_block", props: { title, text } });
+    card("out", "First", "Pier 1.");
+    card("stay", "Second", "Pier 2.");
+    card("private", "Restricted", "Medical records.");
+    r.hold.on = true;
+    r.quick.ask("Which pier does the second card show?", "one");
+    await settle();
+    r.cards.delete("out");
+    card("in", "Third", "Pier 3.");
+    const t = r.quick.tools();
+    const titles = t.look_up({ id: "c1" }).text;
+    expect(titles).toContain("c2 Second");
+    expect(titles).toContain("c3 Third");
+    expect(titles).not.toContain("Restricted");
+    expect(t.look_up({ id: "c2" }).text).toContain("Pier 2.");
+    expect(t.timer({ action: "start", minutes: 1 }).ok).toBe(false);
+    r.go();
+    await settle();
+    expect(r.spoken).toEqual(["Pier 2."]);
+  });
+
+  test("a paraphrase gets one read-only retry for the exact value", async () => {
+    const r = rig([
+      { tool: ["look_up", { id: "c1" }], after: "The opening time is nine." },
+      "9 am.",
+    ]);
+    r.cards.set("hours", {
+      id: "hours",
+      component: "text_block",
+      props: { text: "Opening 9 am." },
+    });
+    r.quick.ask("Read the opening time.", "one");
+    await settle();
+    expect(r.spoken).toEqual(["9 am."]);
+    expect(r.asked).toHaveLength(2);
+  });
+
+  test("an absent detail cannot be guessed from an unrelated card", async () => {
+    const r = rig([{ tool: ["look_up", { id: "c1" }], after: "Pier 9." }]);
+    r.cards.set("open", { id: "open", component: "text_block", props: { text: "Departures." } });
+    r.cards.set("other", { id: "other", component: "text_block", props: { text: "Pier 9." } });
+    r.quick.ask("What pier is on the departures card?", "one");
+    await settle();
+    expect(r.spoken).toEqual(["Let me check."]);
+    expect(r.handed).toHaveLength(1);
+    expect(r.handed[0]).toContain("What pier is on the departures card?");
+    expect(r.handed[0]).not.toContain("Pier 9.");
+    expect(r.quick.pending()).toBe(1);
+  });
+
+  test("a missing fee goes straight to the full session, without another guess", async () => {
+    const r = rig([{ tool: ["look_up", { id: "c1" }], after: "MISSING" }]);
+    r.cards.set("fares", { id: "fares", component: "text_block", props: { text: "Fares." } });
+    r.quick.ask("How much for a bike?", "one");
+    await settle();
+    expect(r.asked).toHaveLength(1);
+    expect(r.spoken).toEqual(["Let me check."]);
+    expect(r.handed).toHaveLength(1);
+    expect(r.handed[0]).toContain("How much for a bike?");
+  });
+
+  test("an unavailable session leaves no promise or pending task", async () => {
+    const r = rig([{ tool: ["look_up", { id: "missing" }] }], { offline: true });
+    r.quick.ask("What is the bike fare?", "one");
+    await settle();
+    expect(r.spoken).toEqual(["I don't have that."]);
+    expect(r.handed).toEqual([]);
+    expect(r.quick.pending()).toBe(0);
+  });
+
+  test("a preamble and a tangent never reach the speaker, even in small deltas", async () => {
+    const r = rig([
+      "I checked. The reading is 14.6 degrees. Would you like the history?",
+      "The reading is 14.6 degrees.",
+    ]);
+    r.quick.ask("How hot is the water?", "one");
+    await settle();
+    expect(r.spoken.join("")).toBe("The reading is 14.6 degrees.");
+    expect(r.outcomes).toEqual([r.spoken.join(""), "delivered"]);
+  });
+
+  test("a plain answer plays before the final receipt and is delivered only once", async () => {
+    const r = rig(["It reads 6.4 volts."]);
+    r.hold.receipt = true;
+    r.quick.ask("What does the meter read?", "one");
+    await settle();
+    expect(r.spoken).toEqual(["It reads 6.4 volts."]);
+    expect(r.outcomes).toEqual([]);
+    r.go();
+    await settle();
+    expect(r.outcomes).toEqual(["It reads 6.4 volts.", "delivered"]);
+    expect(r.spoken).toHaveLength(1);
+  });
+
+  test("a punchline can take a second sentence and room to land", async () => {
+    const joke =
+      "Why did the baker carry a ladder into the kitchen? The recipe said the dough needed to rise a little higher.";
+    const r = rig([joke]);
+    r.quick.ask("Tell me a baking joke.", "one");
+    await settle();
+    expect(r.asked).toHaveLength(1);
+    expect(r.spoken).toEqual([joke]);
+  });
+
+  test("extra room for chat does not make a correction or hand-off longer", async () => {
+    const text =
+      "I assumed you wanted the original schedule, which meant I gave you the wrong gate, but the board says gate 4.";
+    const r = rig([
+      { tool: ["respond", { kind: "correction", text, mistake: true }] },
+      "Gate 4.",
+      {
+        say: "I can certainly pass this along and have somebody take a look for you.",
+        tool: ["hand_to_edmund", { task: "check for delays" }],
+      },
+    ]);
+    r.cards.set("board", { id: "board", component: "text_block", props: { text: "Gate 4." } });
+    r.quick.ask("The gate is wrong.", "one");
+    await settle();
+    expect(r.spoken).toEqual(["Sorry, Gate 4."]);
+    r.quick.ask("Check for delays.", "two");
+    await settle();
+    expect(r.spoken.at(-1)).toBe("I'll pass that on.");
+  });
+
+  test("one long sentence gets a shorter version, preserving the number", async () => {
+    const r = rig([
+      "After checking the list of scheduled services I can confirm the last boat returns at 7:35 tonight from the dock just around the corner from the old station at the west end of the promenade.",
+      "The last boat is at 7:35.",
+    ]);
+    r.quick.ask("When is the last boat?", "one");
+    await settle();
+    expect(r.spoken.join("")).toBe("The last boat is at 7:35.");
+    expect(r.asked).toHaveLength(2);
+  });
+
+  test("a bad rewrite cannot change a number or run a tool", async () => {
+    const original =
+      "The gate opens at 6:15 for early arrivals and at 7:45 for everybody else with a ticket, including anyone who purchased a ticket from the box office or collected it from a kiosk by the entrance.";
+    const r = rig([
+      original,
+      { say: "It opens at 7:30.", tool: ["timer", { minutes: 20, name: "" }] },
+    ]);
+    r.quick.ask("When does the gate open?", "one");
+    await settle();
+    expect(r.spoken.join("")).toBe("The full answer's on screen.");
+    expect(JSON.stringify([...r.cards.values()])).toContain(original);
+    expect(r.cards.size).toBe(1);
+  });
+
+  test("a second requested time cannot disappear at a sentence break", async () => {
+    const r = rig(["Doors at 5. Music at 7."]);
+    r.quick.ask("When do doors and music start?", "one");
+    await settle();
+    expect(r.spoken).toEqual(["Doors at 5. Music at 7."]);
+  });
+
+  test("a draft aside does not reach speech or the display", async () => {
+    const r = rig([
+      "Still here.\n\n(The clock says 11:15. I should keep this short.)",
+      "Still here.",
+    ]);
+    r.quick.ask("You awake?", "one");
+    await settle();
+    expect(r.spoken).toEqual(["Still here."]);
+    expect(r.cards.size).toBe(0);
+  });
+
+  test("a one-word sentence keeps its pause without splitting a decimal", async () => {
+    const r = rig(["No. The sensor reads 2.4 volts."]);
+    r.quick.ask("Is it above three volts?", "one");
+    await settle();
+    expect(r.spoken).toEqual(["No. The sensor reads 2.4 volts."]);
+  });
+
+  test("a visible change answers silently and a refusal checks what remains", async () => {
+    const r = rig([
+      { say: "Here it comes.", tool: ["show_screen", { name: "tides" }], after: "All set." },
+      { tool: ["respond", { kind: "status", mistake: true }] },
+      { tool: ["respond", { kind: "status" }] },
+    ]);
+    r.quick.ask("Show tides", "one");
+    await settle();
+    expect(r.outcomes).toEqual(["glass", "delivered"]);
+    expect(r.spoken).toEqual([]);
+    r.quick.ask("Nope, that wasn't my request.", "two");
+    await settle();
+    expect(r.spoken.join("")).toBe("Sorry, the tides screen is up.");
+    r.cards.clear();
+    r.quick.ask("No.", "three");
+    await settle();
+    expect(r.outcomes.at(-2)).toBe("That screen isn't up.");
+    expect(r.asked[1]).toContain("The tides screen is up.");
+    expect(r.asked[2]).toContain("That screen isn't up.");
+  });
+
+  test("the model can dismiss a request without speaking or calling another tool", async () => {
+    const r = rig([{ say: "Sure.", tool: ["respond", { kind: "dismiss" }], after: "No worries." }]);
+    r.quick.ask("Let's leave this for another day.", "one");
+    await settle();
+    expect(r.outcomes).toEqual(["dismiss", "delivered"]);
+    expect(r.spoken).toEqual([]);
+  });
+
+  test("the last action is checked at reply time and locks out a conflicting write", async () => {
+    let now = 10000;
+    const r = rig([{ tool: ["timer", { name: "", minutes: 13 }] }, ""], { now: () => now });
+    r.quick.ask("Set a thirteen minute timer", "one");
+    await settle();
+    const before = JSON.stringify([...r.cards]);
+    now += 70000;
+    r.hold.on = true;
+    r.quick.ask("That isn't what I meant.", "two");
+    const tools = r.quick.tools();
+    expect(tools.respond({ kind: "status", mistake: true }).ok).toBe(true);
+    expect(tools.timer({ minutes: 9, name: "" }).ok).toBe(false);
+    r.go();
+    await settle();
+    expect(r.outcomes.at(-2)).toContain("11 minutes 50 seconds");
+    expect(JSON.stringify([...r.cards])).toBe(before);
+    r.quick.close();
+  });
+
+  test("a correction supplies a checked fact without a defense or unrelated action", async () => {
+    const r = rig([
+      {
+        say: "I assumed you wanted a change.",
+        tool: ["respond", { kind: "correction", text: "The board says gate 4." }],
+        after: "I was sure.",
+      },
+    ]);
+    r.cards.set("departures", {
+      id: "departures",
+      component: "text_block",
+      props: { text: "Gate 4" },
+    });
+    r.quick.ask("You got the gate wrong.", "one");
+    await settle();
+    expect(r.asked[0]).toContain("Gate 4");
+    expect([...r.cards.keys()]).toEqual(["departures"]);
+    expect(r.spoken.join("")).toBe("The board says gate 4.");
+  });
+
+  test("a timer id selects the right deadline without changing focus or restoring it", async () => {
+    let now = 10000;
+    const r = rig(
+      [
+        { tool: ["timer", { action: "start", minutes: 14 }] },
+        { tool: ["timer", { action: "start", minutes: 6 }] },
+        { tool: ["respond", { kind: "status", id: "t1" }] },
+        { tool: ["timer", { action: "clear", id: "t1" }] },
+        { tool: ["respond", { kind: "status", id: "t1" }] },
+        { tool: ["respond", { kind: "status", id: "t40" }] },
+      ],
+      { now: () => now },
+    );
+    const ask = async (words: string) => {
+      r.quick.ask(words, "trial");
+      await settle();
+      return r.outcomes.at(-2);
+    };
+    await ask("Start fourteen minutes.");
+    await ask("Another six minutes.");
+    now += 83000;
+    const before = JSON.stringify([...r.cards]);
+    expect(await ask("Time left on the first one?")).toBe("It has 12 minutes 37 seconds left.");
+    expect(JSON.stringify([...r.cards])).toBe(before);
+    await ask("Cancel the first one.");
+    const after = JSON.stringify([...r.cards]);
+    expect(await ask("Where did the long one go?")).toContain("12 minutes 37 seconds");
+    expect(await ask("Is the fourth one running?")).toBe("I can't find that timer.");
+    expect(JSON.stringify([...r.cards])).toBe(after);
+    r.quick.close();
+  });
+
+  test("an unsupported time on a correction cannot be spoken or overwrite the display", async () => {
+    const r = rig([
+      { tool: ["respond", { kind: "correction", text: "It closes at 9:15." }] },
+      "It closes at 9:15.",
+    ]);
+    r.cards.set("schedule", {
+      id: "schedule",
+      component: "text_block",
+      props: { text: "Closes at 8:30." },
+    });
+    r.quick.ask("Are you sure about that time?", "one");
+    await settle();
+    expect(r.spoken).toEqual(["Sorry, I can't verify that."]);
+    expect(r.cards.size).toBe(1);
+  });
+
+  test("a status check without a recent action can recover a disputed fact", async () => {
+    const r = rig([{ tool: ["respond", { kind: "status" }] }, "It's berth 4."]);
+    r.cards.set("pier", { id: "pier", component: "text_block", props: { text: "Berth 4" } });
+    r.quick.ask("That berth sounds wrong.", "one");
+    await settle();
+    expect(r.asked[1]).toContain("Berth 4");
+    expect(r.spoken).toEqual(["It's berth 4."]);
+    expect(r.cards.size).toBe(1);
+  });
+
+  test("the model chooses detail, independent of the wording of the question", async () => {
+    const reply = "Air cools as it rises. Water starts to condense.";
+    const brief = "Water condenses as rising air cools.";
+    const r = rig([brief, { tool: ["respond", { kind: "detail", text: reply }] }]);
+    r.quick.ask("Why do clouds form?", "one");
+    await settle();
+    r.quick.ask("I'm curious about the whole process.", "two");
+    await settle();
+    expect(r.outcomes).toEqual([brief, "delivered", reply, "delivered"]);
+  });
+});
+
 describe("the quick voice", () => {
-  test("says its sentence before the tool, and nothing after one that worked", async () => {
+  test("only announces the timer the tool actually started", async () => {
     const r = rig([
       {
         say: "Eight minutes, starting now.",
@@ -116,8 +468,8 @@ describe("the quick voice", () => {
     ]);
     r.quick.ask("time the pasta", "one");
     await settle();
-    expect(r.outcomes).toEqual(["Eight minutes, starting now.", "delivered"]);
-    expect(r.spoken.join("")).toBe("Eight minutes, starting now.");
+    expect(r.outcomes).toEqual(["8 minutes for pasta.", "delivered"]);
+    expect(r.spoken.join("")).toBe("8 minutes for pasta.");
     expect([...r.cards.keys()].some((id) => id.startsWith("quick-timer-"))).toBe(true);
   });
 
@@ -131,7 +483,8 @@ describe("the quick voice", () => {
     ]);
     r.quick.ask("show the news", "one");
     await settle();
-    expect(r.outcomes[0]).toBe("Here it is. That screen isn't ready.");
+    expect(r.outcomes[0]).toBe("That screen isn't ready.");
+    expect(r.spoken.join("")).toBe("That screen isn't ready.");
   });
 
   test("a name added by the model stays off the room's screen and out of the next prompt", async () => {
@@ -258,21 +611,23 @@ describe("the quick voice", () => {
     const r = rig([
       { say: "Set.", tool: ["timer", { name: "egg", minutes: 3 }] },
       { say: "Set.", tool: ["timer", { name: "pasta", minutes: 9 }] },
-      { say: "Stopping it.", tool: ["take_down", { what: "the roast timer" }] },
-      { say: "Done.", tool: ["take_down", { what: "the pasta timer" }] },
+      "The egg one or the pasta one?",
+      { say: "Done.", tool: ["timer", { action: "clear", id: "t2" }] },
     ]);
     const names = () =>
       [...r.cards.entries()]
         .filter(([id]) => id.startsWith("quick-timer-"))
         .map(([, card]) => (card as { props: { label: string } }).props.label);
-    for (const id of ["one", "two", "three"]) {
-      r.quick.ask("timers", id);
+    for (const words of [
+      "set a three minute egg timer",
+      "set a nine minute pasta timer",
+      "stop the roast timer",
+    ]) {
+      r.quick.ask(words, words);
       await settle();
     }
     expect(names()).toEqual(["egg", "pasta"]);
-    expect(r.outcomes.join(" ")).toContain(
-      "Which timer do you mean: the egg one or the pasta one?",
-    );
+    expect(r.outcomes.join(" ")).toContain("The egg one or the pasta one?");
     r.quick.ask("stop the pasta timer", "four");
     await settle();
     expect(names()).toEqual(["egg"]);
@@ -284,6 +639,17 @@ describe("two conversations back to back", () => {
     say: "Let me find out.",
     tool: ["hand_to_edmund", { task: "check the flight", topic: "my flight" }],
   };
+
+  test("the full result stays on the glass when only the answer is read", async () => {
+    const r = rig([flight]);
+    r.quick.ask("Is the flight late?", "one");
+    await settle();
+    r.quick.started("work", r.jobs);
+    r.quick.result("It's on time. Boarding starts soon. Tickets are still available.", "work");
+    await settle();
+    expect(r.announced).toEqual(["It's on time. Boarding starts soon."]);
+    expect(JSON.stringify([...r.cards.values()])).toContain("Tickets are still available.");
+  });
 
   /** One conversation hands work over and another starts before the answer. */
   async function overlapped(timing: { now?: () => number } = {}) {
@@ -374,17 +740,18 @@ describe("no claim before the fact", () => {
     expect(r.outcomes[0]).toBe("Sorry, that didn't work.");
   });
 
-  test("one that works says what the model said, once the tool has answered", async () => {
+  test("one that works confirms its stored duration once", async () => {
     const r = await run("set an egg timer for three minutes", {
       say: "Three minutes for the egg.",
       tool: ["timer", { name: "egg", minutes: 3 }],
     });
-    expect(r.spoken.join("")).toBe("Three minutes for the egg.");
+    expect(r.spoken.join("")).toBe("3 minutes for egg.");
   });
 
-  test("talk about timers with no tool is said as it is", async () => {
-    const r = await run("how long is left on the timer", "About two minutes.");
-    expect(r.outcomes[0]).toBe("About two minutes.");
+  test("the model sees when no timers are running", async () => {
+    const r = await run("how long is left on the timer", "There's no timer running.");
+    expect(r.asked[0]).toContain("Timers now: none.");
+    expect(r.outcomes[0]).toBe("There's no timer running.");
   });
 });
 
@@ -392,6 +759,7 @@ describe("the quick voice's tools", () => {
   test("are served on this machine only, to whoever holds the key", async () => {
     const reply = () => ({ ok: true, text: "Done." });
     const server = serveQuickTools({
+      respond: reply,
       show_screen: reply,
       take_down: reply,
       timer: reply,
@@ -412,7 +780,7 @@ describe("the quick voice's tools", () => {
         jsonrpc: "2.0",
         id: 1,
         method: "tools/call",
-        params: { name: "timer", arguments: { minutes: 5, name: "tea" } },
+        params: { name: "timer", arguments: { action: "start", minutes: 5, name: "tea" } },
       }),
     });
     expect((await called.json()).result.content[0].text).toBe("Done.");
@@ -451,7 +819,7 @@ describe("shared room privacy at the tool boundary", () => {
   });
 
   test("a public phrase cannot hide a second, private request", async () => {
-    const r = rig([{ say: "Sure.", tool: ["look_up", { topic: "news" }] }]);
+    const r = rig([{ say: "Sure.", tool: ["look_up", { id: "c1" }] }]);
     r.quick.ask("is Monday a bank holiday, and read my email", "both");
     await settle();
     expect(r.results).toEqual([]);

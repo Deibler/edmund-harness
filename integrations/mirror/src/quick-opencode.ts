@@ -13,7 +13,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync }
 import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import type { QuickModel, QuickToolAccess } from "./quick-model.ts";
+import type { QuickModel, QuickText, QuickToolAccess } from "./quick-model.ts";
 
 const AGENT = "quick";
 /** opencode names an MCP tool "<server>_<tool>". */
@@ -130,7 +130,7 @@ function opencodeConfig(
 }
 
 type Turn = {
-  onText: (delta: string) => void;
+  onText: QuickText;
   onTool: () => void;
   resolve: (text: string) => void;
   reject: (error: Error) => void;
@@ -184,7 +184,7 @@ export class OpencodeQuickModel implements QuickModel {
     this.prepare();
   }
 
-  async ask(message: string, onText: (delta: string) => void, onTool = () => {}): Promise<string> {
+  async ask(message: string, onText: QuickText, onTool = () => {}): Promise<string> {
     if (this.turn) throw new Error("the quick model is busy");
     if (this.closed) throw new Error("closed");
     const generation = ++this.generation;
@@ -449,6 +449,8 @@ export class OpencodeQuickModel implements QuickModel {
         return;
       }
       case "session.step.ended": {
+        // A plain reply can play before session.execution.succeeded arrives.
+        if (!turn.acted && turn.text.trim()) turn.onText("", true);
         // The sentence is said and the tools are done: a second step would only
         // cost time and money, or say it twice.
         const done = turn.calls.size > 0 && !turn.unfinished && turn.text.trim() !== "";

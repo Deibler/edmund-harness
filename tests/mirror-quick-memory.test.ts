@@ -161,6 +161,11 @@ describe("what the quick voice is told", () => {
     writeFileSync(identity, kept);
   });
 
+  test("the quick rules leave the original room for personality", () => {
+    const empty = quickInstructions(config, join(dir, "empty"));
+    expect(MOST_INSTRUCTION_CHARS - empty.length).toBeGreaterThanOrEqual(2350);
+  });
+
   test("stays small however long the persona grows, and carries no home facts", () => {
     const soul = join(house.persona, "SOUL.md");
     const kept = readFileSync(soul, "utf8");

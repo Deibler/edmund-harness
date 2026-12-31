@@ -4,7 +4,7 @@
  * Once a word has been said or a tool has started, the reply is the first
  * model's to finish, so nothing is said or done twice.
  */
-import type { QuickModel } from "./quick-model.ts";
+import type { QuickModel, QuickText } from "./quick-model.ts";
 
 /** A model that can say when a stopped reply has really ended. */
 type Model = QuickModel & { idle?(): Promise<void> };
@@ -25,7 +25,7 @@ export class FallbackQuickModel implements QuickModel {
     private readonly patienceMs = SILENT_FOR_MS,
   ) {}
 
-  async ask(message: string, onText: (delta: string) => void, onTool = () => {}): Promise<string> {
+  async ask(message: string, onText: QuickText, onTool = () => {}): Promise<string> {
     if (this.busy) throw new Error("the quick model is busy");
     this.busy = true;
     const stops = this.stops;
@@ -40,10 +40,10 @@ export class FallbackQuickModel implements QuickModel {
       try {
         const said = await this.first.ask(
           this.withEarlier(this.first, message),
-          (delta) => {
+          (delta, complete) => {
             if (gaveUp) return;
             started = true;
-            onText(delta);
+            onText(delta, complete);
           },
           () => {
             if (gaveUp) return;
