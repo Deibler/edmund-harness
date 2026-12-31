@@ -100,7 +100,7 @@ describe("slicer runs leave nothing behind", () => {
   test("every slicer call names where its result goes", () => {
     // The CLI writes result.json into its working directory when there is no
     // --outputdir: an export run from the daemon once left one in the repo root.
-    const tools = read("tools.ts");
+    const tools = read("tools/makerworld.ts");
     const exportCall = tools.slice(
       tools.indexOf('"--export-stls"'),
       tools.indexOf('"--export-stls"') + 400,
