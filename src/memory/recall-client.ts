@@ -71,8 +71,12 @@ export class RecallClient {
         env: { ...process.env },
         serialization: "advanced",
         ipc: (message) => this.hear(child, message as FromRecall),
+        // A tick later: for a process that is gone at once, Bun calls this
+        // before `Bun.spawn` has returned and there is a `child` to compare.
         onExit: (_proc, code, signal) => {
-          if (this.child === child) this.gone(`exited (${signal ?? `code ${code}`})`);
+          setImmediate(() => {
+            if (this.child === child) this.gone(`exited (${signal ?? `code ${code}`})`);
+          });
         },
       });
       this.child = child;

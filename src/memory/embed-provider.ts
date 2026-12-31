@@ -235,8 +235,13 @@ export class TransformersEmbedProvider implements EmbedProvider {
       env: { ...process.env },
       serialization: "advanced",
       ipc: (message) => this.onMessage(runner, message as EmbedResponse | EmbedReady),
-      onExit: (_proc, code, signal) =>
-        this.drop(runner, new Error(`embedding process exited (${signal ?? `code ${code}`})`)),
+      // A tick later: for a process that is gone at once, Bun calls this
+      // before `Bun.spawn` has returned, and a request made of a runner that
+      // was dropped before it was held would wait for good.
+      onExit: (_proc, code, signal) => {
+        const error = new Error(`embedding process exited (${signal ?? `code ${code}`})`);
+        setImmediate(() => this.drop(runner, error));
+      },
     });
     this.runner = runner;
     return runner;
