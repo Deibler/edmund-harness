@@ -376,7 +376,10 @@ describe("the inbound pipeline", () => {
     // write then left nothing to set aside.
     const enter = turn.indexOf("await enterModelThread(key, config, state)");
     expect(enter).toBeGreaterThan(0);
-    expect(turn.indexOf("state.upsertSession(")).toBeGreaterThan(enter);
+    // Everything that writes the row, here or in a part of the turn, comes after.
+    for (const writes of ["await flushQueuedReply(", "openDelivery(", "state.markTurnStart("])
+      expect([writes, turn.indexOf(writes) > enter]).toEqual([writes, true]);
+    expect(turn).not.toContain("state.upsertSession(");
     expect(turn).not.toContain("transitionModelSession");
   });
 

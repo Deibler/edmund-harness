@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionPipeline } from "../src/channels/pipeline.ts";
-import { queryTextAhead } from "../src/channels/turn.ts";
+import { queryTextAhead } from "../src/channels/turn/inbound-text.ts";
 import type { InboundMessage } from "../src/imessage/types.ts";
 import { type PreparedQuery, autoRecall, prepareQuery } from "../src/memory/auto-recall.ts";
 import { HashEmbedProvider } from "../src/memory/embed-provider.ts";

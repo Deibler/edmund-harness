@@ -10,7 +10,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { buildEnvelope } from "../src/channels/envelope.ts";
-import { settledNamedIn } from "../src/channels/turn.ts";
+import { settledNamedIn } from "../src/channels/turn/notes.ts";
 import { COMPACT_INSTRUCTIONS } from "../src/claude/auto-compact.ts";
 import type { ToolContext } from "../src/mcp/context.ts";
 import { personTools } from "../src/mcp/tools/person.ts";
@@ -649,9 +649,10 @@ describe("where it is wired", () => {
     };
     expect(settledNamedIn({ settledNamed: thrower }, key, "the crane")).toBeUndefined();
     // And the turn hands the answer to its envelope.
-    const turn = source("src/channels/turn.ts");
-    expect(turn).toMatch(/const settledNote = eligible\s*\?\s*settledNamedIn\(/);
-    expect(turn).toMatch(/\n\s+settledNote,\n/);
+    expect(source("src/channels/turn/lookups.ts")).toMatch(
+      /const settledNote = eligible\s*\?\s*settledNamedIn\(/,
+    );
+    expect(source("src/channels/turn/envelope.ts")).toMatch(/\n\s+settledNote,\n/);
   });
 
   test("the daemon gives the watch its note and the turn its check", () => {

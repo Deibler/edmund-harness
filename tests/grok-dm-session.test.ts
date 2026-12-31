@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { buildEnvelope } from "../src/channels/envelope.ts";
 import { historyBefore } from "../src/channels/history.ts";
 import { SessionPipeline } from "../src/channels/pipeline.ts";
-import { passesGroupRegate } from "../src/channels/turn.ts";
+import { passesGroupRegate } from "../src/channels/turn/admission.ts";
 import { ConfigSchema } from "../src/config/config.ts";
 import {
   GROK_REPORT_SERVICE,

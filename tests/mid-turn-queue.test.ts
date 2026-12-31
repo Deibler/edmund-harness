@@ -17,7 +17,8 @@ import {
   splitSeenMidTurn,
   writePending,
 } from "../src/channels/session-queue.ts";
-import { inboundQueryText, wantsAutoRecall } from "../src/channels/turn.ts";
+import { inboundQueryText } from "../src/channels/turn/inbound-text.ts";
+import { wantsAutoRecall } from "../src/channels/turn/lookups.ts";
 import { midTurnNote } from "../src/claude/mid-turn.ts";
 import { lookupReplyContext } from "../src/imessage/reply-lookup.ts";
 import type { InboundMessage } from "../src/imessage/types.ts";

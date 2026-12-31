@@ -1,7 +1,8 @@
 import type { Deps } from "../channels/deps.ts";
 import { entryToInbound, parsePendingLine, toPendingEntry } from "../channels/session-queue.ts";
-import { handleBatch, shouldAccept } from "../channels/turn.ts";
+import { handleBatch } from "../channels/turn.ts";
 import type { TurnOpts } from "../channels/turn.ts";
+import { shouldAccept } from "../channels/turn/admission.ts";
 import type { AddressChecker } from "../gating/address-check.ts";
 import { guestGateFor } from "../gating/allowlist.ts";
 import { getGroupParticipants } from "../imessage/participants.ts";

@@ -180,7 +180,7 @@ describe("no control word ever reaches a person", () => {
 
   test("every control word in the prompts is in the registry", () => {
     const files = [
-      "src/channels/turn.ts",
+      "src/channels/turn/notes.ts",
       "src/channels/envelope.ts",
       "src/model/system-prompt.ts",
     ];

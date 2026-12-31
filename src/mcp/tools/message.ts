@@ -345,7 +345,7 @@ export async function sendIntoSmsConversation(
 /**
  * Post-send bookkeeping for tool-driven sends into the CURRENT chat. The
  * daemon's session store only learned about outbounds at end-of-turn
- * (sendDeliver / the tool-only branch in channels/turn.ts), so a turn that
+ * (sendDeliver / settleWithoutText in channels/turn/delivery.ts), so a turn that
  * died after a send_message/send_attachment left the session looking
  * eternally unanswered — the recovery sweeper and stale-retry guard then
  * re-invoked the model on a burst the user had already seen answered.

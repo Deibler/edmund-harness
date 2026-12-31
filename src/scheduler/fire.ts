@@ -15,7 +15,7 @@ import {
 import { watchPlanAllowance } from "../alerts/plan-allowance.ts";
 import { compactionWanted, startIfWanted, turnBegan } from "../channels/compaction.ts";
 import { deliverReply } from "../channels/deliver.ts";
-import { newsOfTasks } from "../channels/turn.ts";
+import { newsOfTasks } from "../channels/turn/notes.ts";
 import { injectIntoRunningTurnAndConfirm } from "../claude/warm-pool.ts";
 import { readCodexMeter } from "../codex/meter.ts";
 import type { Config } from "../config/config.ts";

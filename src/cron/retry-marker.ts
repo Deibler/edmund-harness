@@ -5,7 +5,7 @@ import type { CronStore } from "./store.ts";
 
 /**
  * Inbound-retry crons are the one-shot rows `scheduleInboundRetry`
- * (channels/turn.ts) queues after a failed inbound turn. They share the
+ * (channels/turn/resend.ts) queues after a failed inbound turn. They share the
  * generic `[Retry n/m]` prefix with scheduled-event retries (daily briefs
  * etc.), so detection keys on the distinctive body line too — we must never
  * cancel a legitimate scheduled-event retry just because a chat turn

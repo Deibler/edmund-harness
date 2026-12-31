@@ -248,7 +248,7 @@ describe("the job's context in the store", () => {
 describe("every turn of the conversation's own session is told", () => {
   test("an inbound turn on its first pass, and a proactive fire", () => {
     const read = (p: string) => readFileSync(join(import.meta.dir, "..", p), "utf8");
-    expect(read("src/channels/turn.ts")).toContain(
+    expect(read("src/channels/turn/envelope.ts")).toContain(
       "const freshFires = iter === 0 ? freshFireBlock(deps.crons, key) : null;",
     );
     expect(read("src/ghost/fire.ts")).toContain(

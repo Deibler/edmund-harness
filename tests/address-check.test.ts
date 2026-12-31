@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { backlogGroups } from "../src/boot/catchup.ts";
 import { buildEnvelope } from "../src/channels/envelope.ts";
 import { entryToInbound, parsePendingLine, toPendingEntry } from "../src/channels/session-queue.ts";
-import { passesGroupRegate } from "../src/channels/turn.ts";
+import { passesGroupRegate } from "../src/channels/turn/admission.ts";
 import { ConfigSchema } from "../src/config/config.ts";
 import {
   ADDRESS_QUESTIONS_VERSION,

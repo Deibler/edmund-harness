@@ -2,7 +2,7 @@ import type { OperatorAlert } from "../alerts/operator-alert.ts";
 import { isBargeIn } from "../channels/barge-in.ts";
 import { type SessionPipeline, leftUnanswered } from "../channels/pipeline.ts";
 import { toPendingEntry, writePending } from "../channels/session-queue.ts";
-import { shouldAccept } from "../channels/turn.ts";
+import { shouldAccept } from "../channels/turn/admission.ts";
 import { showToRunningTurn } from "../claude/mid-turn.ts";
 import { injectIntoRunningTurn } from "../claude/warm-pool.ts";
 import type { Config } from "../config/config.ts";
