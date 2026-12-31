@@ -11,6 +11,7 @@ import {
   transcribeUtterance,
 } from "../integrations/mirror/src/voice.ts";
 import type { Config } from "../src/config/config.ts";
+import { until } from "./helpers/wait.ts";
 
 const cleanup: Array<() => void> = [];
 afterEach(() => {
@@ -159,9 +160,6 @@ describe("the bridge", () => {
       server.stop(true);
       rmSync(dir, { recursive: true, force: true });
     });
-    const until = async (done: () => boolean) => {
-      for (let i = 0; i < 100 && !done(); i += 1) await Bun.sleep(10);
-    };
     await until(() => frames.some((frame) => frame.type === "snapshot"));
     return { frames, received, until, screen: () => screen! };
   }

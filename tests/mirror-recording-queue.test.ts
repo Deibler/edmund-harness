@@ -9,6 +9,9 @@ import { MirrorStore } from "../integrations/mirror/src/store.ts";
 import { wakeVerdict } from "../integrations/mirror/src/utterance.ts";
 import type { SessionPipeline } from "../src/channels/pipeline.ts";
 import type { Config } from "../src/config/config.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 const cleanup: Array<() => void> = [];
 afterEach(() => {

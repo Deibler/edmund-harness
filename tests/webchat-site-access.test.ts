@@ -13,6 +13,9 @@ import { mayUseWebsite, siteOrigin, websiteRefusal } from "../src/webchat/admiss
 import { webChatDbPath } from "../src/webchat/store.ts";
 import { ChatSite, ORIGIN } from "./helpers/chat-site.ts";
 import { PEOPLE, dmOf, keyOf } from "./helpers/chat-world.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 const OPERATOR = PEOPLE.operator.handle;
 const noShell: Shell = () => ({ ok: true, out: "" });
@@ -354,7 +357,7 @@ describe("who is signed out, and who is only refused", () => {
     for (const { cookie } of [robin, sam, late]) expect(await status(cookie)).toBe(401);
     const again = deps.access.invite(keyOf(OPERATOR));
     expect((await site.ask("/api/open", { json: { ticket: again.ticket } })).status).toBe(200);
-  }, 15_000);
+  });
 
   test("a lockdown says nothing of a website there is not", async () => {
     const dataDir = join(site.world.dir, "elsewhere");

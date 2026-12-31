@@ -5,7 +5,8 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { ClaudeQuickModel } from "../integrations/mirror/src/quick-model.ts";
 import * as quickTools from "../integrations/mirror/src/quick-tools.ts";
-import { type Kitchen, openKitchen, until } from "./mirror-kitchen.ts";
+import { until } from "./helpers/wait.ts";
+import { type Kitchen, openKitchen } from "./mirror-kitchen.ts";
 
 type Ask = {
   words: string;
@@ -105,16 +106,16 @@ async function shortTimer(lose: "answer" | "ring") {
 describe("a lost playback report", () => {
   test("for an answer: a three second timer still rings within twelve", async () => {
     const q = await shortTimer("answer");
-    expect(await until(() => rings(q.k) >= 1, 12_000)).toBe(true);
-  }, 20_000);
+    expect(await until(() => rings(q.k) >= 1)).toBe(true);
+  });
 
   test("for the ring: it rings again soon, and the next question is answered", async () => {
     const q = await shortTimer("ring");
-    expect(await until(() => rings(q.k) >= 2, 16_000)).toBe(true);
+    expect(await until(() => rings(q.k) >= 2)).toBe(true);
     await q.k.call("Edmund, what is nine times six");
     const next = await q.asked(2);
     next.say("Fifty four.");
     next.done();
-    expect(await until(() => heard(q.k, "Fifty four"), 3000)).toBe(true);
-  }, 30_000);
+    expect(await until(() => heard(q.k, "Fifty four"))).toBe(true);
+  });
 });

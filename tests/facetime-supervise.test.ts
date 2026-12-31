@@ -22,6 +22,10 @@ import {
   MAX_RELAUNCH_WAIT_MS,
   relaunchWait,
 } from "../src/calls/providers/facetime/provider.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+import { until } from "./helpers/wait.ts";
+
+inItsOwnTime();
 
 let dir = "";
 let provider: FaceTimeProvider | null = null;
@@ -32,11 +36,6 @@ afterEach(async () => {
   provider = null;
   if (dir) rmSync(dir, { recursive: true, force: true });
 });
-
-async function until(check: () => boolean, ms = 3_000): Promise<void> {
-  const deadline = Date.now() + ms;
-  while (!check() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
-}
 
 function dial(path: string): Promise<Socket> {
   return new Promise((resolve, reject) => {
@@ -92,7 +91,7 @@ describe("a socket file that disappears", () => {
 describe("a helper that never connects", () => {
   test("is relaunched with doubling gaps, and the operator is told once", async () => {
     const { launches, alerts } = await setUp(20);
-    await until(() => launches.control.length >= ALERT_AFTER_LAUNCHES + 1, 5_000);
+    await until(() => launches.control.length >= ALERT_AFTER_LAUNCHES + 1);
     const at = launches.control;
     expect(at.length).toBeGreaterThanOrEqual(ALERT_AFTER_LAUNCHES + 1);
     // 20, 40, 80, 160 … ms apart: each gap is at least the one the backoff names.
@@ -148,7 +147,7 @@ describe("a helper that never connects", () => {
 describe("a helper that comes back", () => {
   test("after the operator was told calls were down, they are told it is back", async () => {
     const { launches, alerts, paths } = await setUp(5);
-    await until(() => launches.control.length >= ALERT_AFTER_LAUNCHES, 5_000);
+    await until(() => launches.control.length >= ALERT_AFTER_LAUNCHES);
     await dial(paths.control);
     await until(() => alerts.some((a) => a.includes("back")));
     expect(alerts.filter((a) => a.includes("control"))).toEqual([

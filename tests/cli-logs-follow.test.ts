@@ -6,9 +6,10 @@
  */
 import { afterAll, describe, expect, test } from "bun:test";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { until } from "./helpers/wait.ts";
 
 const root = join(import.meta.dir, "..");
 const logs = mkdtempSync(join(tmpdir(), "edmund-logs-follow-"));
@@ -34,15 +35,6 @@ const alive = (pid: number) => {
     return false;
   }
 };
-
-async function until(check: () => boolean, ms = 3000): Promise<boolean> {
-  const end = Date.now() + ms;
-  while (!check()) {
-    if (Date.now() > end) return false;
-    await Bun.sleep(50);
-  }
-  return true;
-}
 
 /** Start a follow and return it with the pid of the tail it runs. */
 async function follow(stdout: "ignore" | "pipe"): Promise<{ cli: ChildProcess; tail: number }> {
@@ -70,6 +62,19 @@ describe("edmund logs -f stops its tail", () => {
       expect(await until(() => !alive(tail))).toBe(true);
     });
   }
+
+  test("when the signal comes the moment the tail has started", async () => {
+    const at = join(logs, "tail.pid");
+    const fixture = join(import.meta.dir, "fixtures", "killed-as-it-spawns.ts");
+    spawnSync(process.execPath, ["--preload", fixture, "cli/main.ts", "logs", "-f", "--all"], {
+      cwd: root,
+      env: { ...process.env, EDMUND_LOGS_DIR: logs, CHILD_PID_AT: at },
+      stdio: "ignore",
+    });
+    const tail = Number(readFileSync(at, "utf8"));
+    tails.push(tail);
+    expect(await until(() => !alive(tail))).toBe(true);
+  });
 
   test("when its reader goes away, at the next line", async () => {
     const { cli, tail } = await follow("pipe");

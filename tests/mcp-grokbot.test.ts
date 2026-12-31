@@ -9,6 +9,9 @@ import { assembleCoreTools } from "../src/mcp/server.ts";
 import { grokBotTools } from "../src/mcp/tools/grokbot.ts";
 import type { SessionTier } from "../src/security/policy.ts";
 import { dmKeyFor } from "../src/sessions/key.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 const OWNER = "+15550100001";
 const OTHER = "+15550100002";

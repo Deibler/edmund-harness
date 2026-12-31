@@ -15,6 +15,9 @@
   sample.height = 32;
   const ctx = sample.getContext("2d"),
     backgrounds = new Set();
+  // A font may have arrived since the page measured itself, and the page hears
+  // of it only once this script is done.
+  measure();
   for (const [i, section] of chapters.entries()) {
     dots[i].click();
     window.scrollTo({ top: starts[i], behavior: "instant" });

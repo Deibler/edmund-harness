@@ -22,6 +22,7 @@ import {
   stripInvocation,
 } from "../integrations/mirror/src/utterance.ts";
 import { SpeechSidecar, defaultPython } from "../src/voice/speech-sidecar.ts";
+import { until } from "./helpers/wait.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "sidecar-recognition-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -151,7 +152,7 @@ describe.skipIf(!existsSync(python))("speech-sidecar.py recognition", () => {
     } finally {
       await e.stop();
     }
-  }, 30_000);
+  });
 
   test("a missing fallback graph does not disable local hearing", async () => {
     const e = await engine("base.en", { KOKORO_LAZY: "1", KOKORO_MODEL: "" });
@@ -164,19 +165,19 @@ describe.skipIf(!existsSync(python))("speech-sidecar.py recognition", () => {
     } finally {
       await e.stop();
     }
-  }, 30_000);
+  });
 
   test("a recording is answered while a sentence is still being spoken", async () => {
     const e = await engine("base.en");
     e.send({ id: "say", text: "A long sentence.", voice: "af_heart" });
     const speaking = join(dir, "kokoro_onnx/__init__.py.speaking");
-    while (!existsSync(speaking)) await Bun.sleep(10);
+    await until(() => existsSync(speaking));
     e.send({ id: "hear", stt: true, wav });
     expect(await e.next()).toMatchObject({ id: "hear", ok: true });
     expect(await e.next()).toMatchObject({ id: "say", ok: true });
     await e.stop();
     expect(e.proc.exitCode).toBe(0);
-  }, 30_000);
+  });
 
   test("Whisper's retries and length are bounded", async () => {
     const e = await engine("base.en");
@@ -193,7 +194,7 @@ describe.skipIf(!existsSync(python))("speech-sidecar.py recognition", () => {
     expect(asked).not.toHaveProperty("no_repeat_ngram_size");
     expect(reply.audio_ms).toBe(1000);
     await e.stop();
-  }, 30_000);
+  });
 
   test("Parakeet is used when its weights are on this machine", async () => {
     const e = await engine("parakeet", { FAKE_WEIGHTS: weights });
@@ -201,13 +202,13 @@ describe.skipIf(!existsSync(python))("speech-sidecar.py recognition", () => {
     e.send({ id: "hear", stt: true, wav });
     expect((await e.next()).text).toBe("heard by parakeet");
     await e.stop();
-  }, 30_000);
+  });
 
   test("Parakeet that is not downloaded falls back to Whisper, without fetching it", async () => {
     const e = await engine("parakeet", { FAKE_WEIGHTS: "" });
     expect(e.boot.stt).toBe("whisper-base.en");
     await e.stop();
-  }, 30_000);
+  });
 
   test("no recognizer is loaded when recognition is off", async () => {
     const marker = join(dir, "eager-imported");
@@ -217,7 +218,7 @@ describe.skipIf(!existsSync(python))("speech-sidecar.py recognition", () => {
     e.send({ id: "hear", stt: true, wav });
     expect((await e.next()).ok).toBe(false);
     await e.stop();
-  }, 30_000);
+  });
 });
 
 describe("local recognition log", () => {

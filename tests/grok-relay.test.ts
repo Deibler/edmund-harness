@@ -15,6 +15,9 @@ import {
 } from "../src/grok/session.ts";
 import type { InboundMessage } from "../src/imessage/types.ts";
 import { dmKeyFor, sessionKeyFor } from "../src/sessions/key.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 const HANDLE = "+15550100001";
 const DM_KEY = dmKeyFor(HANDLE);

@@ -19,6 +19,7 @@ import { subjectFilePath } from "../src/persona/settled.ts";
 import { disallowedBuiltinTools } from "../src/security/policy.ts";
 import { ContactBook } from "../src/sessions/contacts.ts";
 import { emptyChatDb } from "./helpers/chat-db.ts";
+import { until } from "./helpers/wait.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "helper-background-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -96,9 +97,9 @@ describe("what a conversation's process was started with", () => {
   const start = async (cwd: string, argv: string[], more: Record<string, string> = {}) => {
     mkdirSync(cwd, { recursive: true });
     const env = { PATH: `${bin}:${process.env.PATH}`, ...more };
-    new Worker({ argv, env, cwd, perTurnIdleMs: 1_000, sessionKey: "dm:+15550100031" });
+    new Worker({ argv, env, cwd, perTurnIdleMs: 60_000, sessionKey: "dm:+15550100031" });
     const told = join(cwd, "told");
-    for (let i = 0; i < 200 && !(await Bun.file(told).exists()); i++) await Bun.sleep(10);
+    await until(() => Bun.file(told).exists());
     const mine = readFileSync(told, "utf8");
     rmSync(told);
     return mine;

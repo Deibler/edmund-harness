@@ -8,6 +8,9 @@ import type { ImcoreBridge } from "imcore-bridge";
 import { callBridgeControl } from "../src/imessage/bridge/control-client.ts";
 import { serveBridgeControl } from "../src/imessage/bridge/control-server.ts";
 import { ControlUnreachableError } from "../src/imessage/bridge/errors.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 // The daemon owns the only bridge, so a `claude -p` subprocess reaches Messages
 // over the control socket. These cover that hop: the operation arrives with its

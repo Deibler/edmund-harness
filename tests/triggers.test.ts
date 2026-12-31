@@ -27,6 +27,9 @@ import {
  */
 import type { guardedFetch } from "../src/web/fetch.ts";
 import { SsrfBlockedError } from "../src/web/ssrf.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 const KEY = "imessage:dm:+15550100001";
 const URL_SOURCE: TriggerSource = { kind: "url", url: "https://example.test/data" };
@@ -75,7 +78,7 @@ describe("evaluateTrigger", () => {
     await expect(
       evaluateTrigger(URL_SOURCE, "while (true) {}", {}, probe, { timeoutMs: 1_500 }),
     ).rejects.toThrow(/timed out/);
-  }, 15_000);
+  });
 });
 
 /** The tests below exercise retry logic against a loopback server, which the
@@ -110,6 +113,7 @@ describe("probeUrl", () => {
     // the trigger toward backoff and the 3:46am persistent-failure alert.
     let hits = 0;
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch: () => {
         hits += 1;
@@ -126,11 +130,12 @@ describe("probeUrl", () => {
     } finally {
       server.stop(true);
     }
-  }, 10_000);
+  });
 
   test("a 4xx is the request's fault and is not retried", async () => {
     let hits = 0;
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch: () => {
         hits += 1;
@@ -153,6 +158,7 @@ describe("probeUrl and a rate limit", () => {
     // 2026-11-25: a shop answered 429 and the probe asked again 3 s later.
     let hits = 0;
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch: () => {
         hits += 1;

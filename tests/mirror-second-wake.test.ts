@@ -4,6 +4,9 @@ import { MirrorOrchestrator } from "../integrations/mirror/src/orchestrator.ts";
 import type { MirrorStore } from "../integrations/mirror/src/store.ts";
 import type { SessionPipeline } from "../src/channels/pipeline.ts";
 import type { Config } from "../src/config/config.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 /**
  * A second wake that arrives while the first recording is still being heard.

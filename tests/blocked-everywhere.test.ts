@@ -50,6 +50,7 @@ import { DataTriggerStore } from "../src/triggers/store.ts";
 import { withAccessLog } from "../src/util/access-log.ts";
 import { lookAgainForTest } from "../src/util/live-file.ts";
 import { emptyChatDb } from "./helpers/chat-db.ts";
+import { onItsOwnClock } from "./helpers/clock.ts";
 
 const REPO = join(import.meta.dir, "..");
 const SAM = "+15550100009";
@@ -177,26 +178,29 @@ describe("while blocked, and after", () => {
     expect(gateInbound(message(inGroup), config()).allow).toBe(true);
   });
 
-  test("a channel with no gate of its own reaches no turn", async () => {
-    const ran: string[] = [];
-    const pipeline = new SessionPipeline({
-      debounceMs: 1,
-      maxMs: 2,
-      locks: new SessionLocks(),
-      handler: async (key) => void ran.push(key),
-    });
-    block();
-    pipeline.enqueue(`sms:dm:${SAM}`, message());
-    pipeline.enqueue("sms:group:CH1", message());
-    pipeline.enqueue(dm(ROBIN), message({ fromHandle: ROBIN }));
-    await Bun.sleep(30);
-    expect(ran).toEqual([dm(ROBIN)]);
-    expect(leftUnanswered(dm(SAM), message({ fromHandle: ROBIN }))).toBe(true);
-    unblock();
-    pipeline.enqueue(`sms:dm:${SAM}`, message());
-    await Bun.sleep(30);
-    expect(ran).toEqual([dm(ROBIN), `sms:dm:${SAM}`]);
-  });
+  test(
+    "a channel with no gate of its own reaches no turn",
+    onItsOwnClock(async () => {
+      const ran: string[] = [];
+      const pipeline = new SessionPipeline({
+        debounceMs: 1,
+        maxMs: 2,
+        locks: new SessionLocks(),
+        handler: async (key) => void ran.push(key),
+      });
+      block();
+      pipeline.enqueue(`sms:dm:${SAM}`, message());
+      pipeline.enqueue("sms:group:CH1", message());
+      pipeline.enqueue(dm(ROBIN), message({ fromHandle: ROBIN }));
+      await Bun.sleep(30);
+      expect(ran).toEqual([dm(ROBIN)]);
+      expect(leftUnanswered(dm(SAM), message({ fromHandle: ROBIN }))).toBe(true);
+      unblock();
+      pipeline.enqueue(`sms:dm:${SAM}`, message());
+      await Bun.sleep(30);
+      expect(ran).toEqual([dm(ROBIN), `sms:dm:${SAM}`]);
+    }),
+  );
 
   test("no turn starts, whatever asks for one", async () => {
     block();
@@ -557,7 +561,7 @@ describe("their pages", () => {
       share.kill();
       household.kill();
     }
-  }, 20_000);
+  });
 });
 
 describe("once unblocked, he leaves it alone", () => {

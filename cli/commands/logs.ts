@@ -31,7 +31,7 @@
  * every turn still running. `--all` shows every line in the raw columns.
  */
 
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { loadConfig } from "../../src/config/config.ts";
 import { ChatDb } from "../../src/imessage/db.ts";
@@ -112,7 +112,19 @@ export async function logsCommand(p: Parsed): Promise<void> {
   }
 
   const tailArgs = follow ? ["-n", lineCount, "-F", path] : ["-n", lineCount, path];
+  // An orphaned `tail -F` never exits: it writes to a socket nobody reads and
+  // keeps going. So it is stopped on every way out, not only Ctrl-C: a kill,
+  // a closed terminal or ssh session, and a reader that went away (`| head`),
+  // noticed at the next line written. A SIGKILL still orphans it. All of this is
+  // in place before it starts: a kill that came in between left it running.
+  let started: ChildProcess | null = null;
+  process.on("exit", () => started?.kill());
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+    process.on(signal, () => process.exit(0));
+  }
+  process.stdout.on("error", () => process.exit(0));
   const child = spawn("tail", tailArgs, { stdio: ["inherit", "pipe", "inherit"] });
+  started = child;
 
   const state: RenderState = { lastPassed: false, story };
   if (follow && story) {
@@ -133,15 +145,6 @@ export async function logsCommand(p: Parsed): Promise<void> {
     if (carry) writeLine(carry, filters, state);
     process.exit(code ?? 0);
   });
-  // An orphaned `tail -F` never exits: it writes to a socket nobody reads and
-  // keeps going. So it is stopped on every way out, not only Ctrl-C: a kill,
-  // a closed terminal or ssh session, and a reader that went away (`| head`),
-  // noticed at the next line written. A SIGKILL still orphans it.
-  process.on("exit", () => child.kill());
-  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
-    process.on(signal, () => process.exit(0));
-  }
-  process.stdout.on("error", () => process.exit(0));
 }
 
 type Filters = {

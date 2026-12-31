@@ -8,6 +8,9 @@ import { mirrorVoice, stopLocalTts, warmLocalSpeech } from "../integrations/mirr
 import type { Config } from "../src/config/config.ts";
 import { type SidecarFactory, phononPool } from "../src/voice/shared-phonon.ts";
 import { SpeechSidecar } from "../src/voice/speech-sidecar.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 const dir = mkdtempSync(join(tmpdir(), "mirror-voice-"));
 mkdirSync(join(dir, "calls"));

@@ -9,6 +9,9 @@
  */
 import { describe, expect, test } from "bun:test";
 import { SessionLocks, sessionLockTimeoutMs } from "../src/sessions/locks.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -103,7 +106,7 @@ describe("SessionLocks liveness (touch)", () => {
     } finally {
       clearInterval(heartbeat);
     }
-  }, 10_000);
+  });
 
   test("a holder that stops heartbeating is released one ceiling after its last touch", async () => {
     let timeouts = 0;
@@ -132,7 +135,7 @@ describe("SessionLocks liveness (touch)", () => {
       clearInterval(heartbeat);
       await sleep(0);
     }
-  }, 12_000);
+  });
 
   test("touching an idle key is a harmless no-op", () => {
     const locks = new SessionLocks();
@@ -150,5 +153,5 @@ describe("SessionLocks liveness (touch)", () => {
     const result = await locks.withLock("k", async () => "b-ok", { timeoutMs: 150 });
     expect(result).toBe("b-ok");
     await sleep(400); // let A's fn finish quietly (covered by its own handler)
-  }, 10_000);
+  });
 });

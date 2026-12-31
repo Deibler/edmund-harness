@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { Markdown } from "../dashboard/user-web/src/components/Markdown.tsx";
 import { hostBehind, linkTo, readMarkdown } from "../dashboard/user-web/src/lib/markdown.ts";
+import { workMs } from "./helpers/speed.ts";
 
 const site = createRequire(join(import.meta.dir, "../dashboard/user-web/package.json"));
 const { renderToStaticMarkup } = site("react-dom/server") as {
@@ -42,10 +43,11 @@ describe("a text made to break the page", () => {
   });
 
   test("a long run of spaces is read at once", () => {
-    const from = performance.now();
-    readMarkdown(`a${" ".repeat(400_000)}b`);
-    readMarkdown(`${`a${" ".repeat(399)}`.repeat(200)}b`);
-    expect(performance.now() - from).toBeLessThan(1_000);
+    const reading = workMs(() => {
+      readMarkdown(`a${" ".repeat(400_000)}b`);
+      readMarkdown(`${`a${" ".repeat(399)}`.repeat(200)}b`);
+    });
+    expect(reading).toBeLessThan(1_000);
   });
 });
 

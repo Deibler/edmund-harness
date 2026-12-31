@@ -6,6 +6,9 @@ import { PlainKeeper } from "../src/webchat/plain/keeper.ts";
 import { readNotebook } from "../src/webchat/plain/notebook.ts";
 import { PlainStore } from "../src/webchat/plain/store.ts";
 import { type PlainItem, readPlain } from "../src/webchat/plain/words.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 const KEY = "imessage:dm:+15550100001";
 

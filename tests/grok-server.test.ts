@@ -10,6 +10,9 @@ import {
   TELL_TOOL_DESCRIPTION,
 } from "../src/grok/mcp.ts";
 import { startGrokServer } from "../src/grok/server.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 const TOKEN = "k".repeat(48);
 

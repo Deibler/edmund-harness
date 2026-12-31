@@ -21,6 +21,10 @@ import { join } from "node:path";
 import { ChatDb } from "../src/imessage/db.ts";
 import type { InboundMessage } from "../src/imessage/types.ts";
 import { startWatcher } from "../src/imessage/watcher.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+import { until } from "./helpers/wait.ts";
+
+inItsOwnTime();
 
 /** Apple epoch nanoseconds, which is what chat.db stores in message.date. */
 function appleNs(msSinceUnixEpoch: number): number {
@@ -82,12 +86,6 @@ function attachFile(db: Database, dir: string, rowid: number, name: string): str
 }
 
 /** Polls until `check` passes or the deadline hits. The watcher's own poll is 200ms. */
-async function waitFor(check: () => boolean, ms = 3_000): Promise<void> {
-  const deadline = Date.now() + ms;
-  while (!check() && Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 50));
-  }
-}
 
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -136,7 +134,7 @@ describe("watcher and half-written messages", () => {
     expect(got).toHaveLength(0);
 
     const filePath = attachFile(db, dir, 10, "IMG_1.JPG");
-    await waitFor(() => got.length === 2);
+    await until(() => got.length === 2);
 
     expect(got.map((m) => m.rowId)).toEqual([10, 11]);
     expect(got[0]!.attachments).toEqual([filePath]);
@@ -146,7 +144,7 @@ describe("watcher and half-written messages", () => {
   test("a text message flows straight through", async () => {
     const { db, got } = startFixtureWatcher();
     insertText(db, 20, "hello");
-    await waitFor(() => got.length === 1);
+    await until(() => got.length === 1);
     expect(got[0]!.text).toBe("hello");
   });
 
@@ -159,7 +157,7 @@ describe("watcher and half-written messages", () => {
     ).run(appleNs(Date.now()));
     insertText(db, 31, "after the orphan");
 
-    await waitFor(() => got.length === 1);
+    await until(() => got.length === 1);
     expect(got[0]!.rowId).toBe(31);
   });
 
@@ -171,7 +169,7 @@ describe("watcher and half-written messages", () => {
 
     // The broken image decodes to nothing and is dropped — loudly, in the log —
     // but the line moves again.
-    await waitFor(() => got.length === 1);
+    await until(() => got.length === 1);
     expect(got[0]!.rowId).toBe(41);
   });
 
@@ -199,7 +197,7 @@ describe("watcher and half-written messages", () => {
       "INSERT INTO message_attachment_join (message_id, attachment_id) VALUES (60, 6001)",
     ).run();
 
-    await waitFor(() => got.length === 1);
+    await until(() => got.length === 1);
     expect(got[0]!.attachments).toEqual([first, second]);
   });
 
@@ -221,7 +219,7 @@ describe("watcher and half-written messages", () => {
     expect(got).toHaveLength(0);
 
     writeFileSync(filePath, "jpegbytes"); // download completes
-    await waitFor(() => got.length === 1);
+    await until(() => got.length === 1);
     expect(got[0]!.attachments).toEqual([filePath]);
   });
 
@@ -247,7 +245,7 @@ describe("watcher and half-written messages", () => {
     insertText(db, 71, "did you see this");
 
     // Well inside the 120 s attachment deadline the line would otherwise wait out.
-    await waitFor(() => got.length === 2, 1_500);
+    await until(() => got.length === 2);
     expect(got.map((m) => m.text)).toEqual(["https://example.com/a-story", "did you see this"]);
     expect(got[0]!.attachments).toEqual([]);
   });

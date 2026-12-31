@@ -6,6 +6,9 @@ import type { MirrorStore } from "../integrations/mirror/src/store.ts";
 import type { SessionPipeline } from "../src/channels/pipeline.ts";
 import type { Config } from "../src/config/config.ts";
 import { pipeline } from "../src/security/watch/bus.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 const S1 = "The forecast is clear through Sunday.";
 const S2 = "Highs reach the upper seventies and the nights stay mild.";

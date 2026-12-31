@@ -21,6 +21,7 @@ import { resumeInterruptedAgents } from "../src/agents/resume.ts";
 import type { LaunchEnvFor } from "../src/agents/spawn.ts";
 import { AgentStore } from "../src/agents/store.ts";
 import type { Agent } from "../src/agents/types.ts";
+import { until } from "./helpers/wait.ts";
 
 const root = join(import.meta.dir, "..");
 const dirs: string[] = [];
@@ -51,11 +52,6 @@ writeFileSync(
   `#!/bin/sh\nexec "${process.execPath}" "${join(import.meta.dir, "fixtures/fake-codex-agent.ts")}" "$@"\n`,
 );
 chmodSync(join(fakeBin, "codex"), 0o755);
-
-const waitFor = async (cond: () => boolean, tries = 500) => {
-  for (let i = 0; i < tries && !cond(); i++) await Bun.sleep(20);
-  return cond();
-};
 
 function fixture() {
   const dataDir = tmp("agents-codex-");
@@ -124,24 +120,26 @@ describe("a sub-agent on a Codex model", () => {
     // A thread that is thrown away cannot be carried on.
     expect(call!.argv).not.toContain("--ephemeral");
     expect(call!.told).toBe("find three sources");
-  }, 30_000);
+  });
 
   test("a working note written after the answer is not the report", async () => {
     const f = fixture();
     expect(await run(f, f.agent, { FAKE_CODEX_MODE: "note-last" })).toBe(0);
     expect(readFileSync(f.agent.resultPath, "utf8")).toBe("the three sources: a, b, c");
-  }, 30_000);
+  });
 
   test("a message its parent sends while it works is heard, in the same thread", async () => {
     const f = fixture();
-    const exited = run(f, f.agent, { FAKE_CODEX_MODE: "slow-finish", FAKE_CODEX_WAIT_MS: "1500" });
-    expect(await waitFor(() => f.store.get(f.agent.id)?.cliSessionId != null)).toBe(true);
+    const go = join(f.dataDir, "go");
+    const exited = run(f, f.agent, { FAKE_CODEX_MODE: "slow-finish", FAKE_CODEX_GO: go });
+    expect(await until(() => f.store.get(f.agent.id)?.cliSessionId != null)).toBe(true);
     f.jobs.post({
       jobId: f.agent.teamId!,
       author: "edmund",
       kind: "message",
       body: { text: "also check the fourth source" },
     });
+    writeFileSync(go, "");
     expect(await exited).toBe(0);
 
     const calls = f.calls();
@@ -151,7 +149,7 @@ describe("a sub-agent on a Codex model", () => {
     expect(calls[1]!.told).toContain("also check the fourth source");
     expect(readFileSync(f.agent.resultPath, "utf8")).toBe("carried on: heard the message");
     expect(readFileSync(f.agent.logPath, "utf8")).not.toContain("left unheard");
-  }, 30_000);
+  });
 
   test("a run a restart cuts off is carried on in its thread, not begun again", async () => {
     const f = fixture();
@@ -169,7 +167,7 @@ describe("a sub-agent on a Codex model", () => {
       alive: () => false,
     });
     expect(out.resumed.map((r) => r.id)).toEqual([f.agent.id]);
-    expect(await waitFor(() => f.store.get(f.agent.id)?.status === "done")).toBe(true);
+    expect(await until(() => f.store.get(f.agent.id)?.status === "done")).toBe(true);
     const pid = f.store.get(f.agent.id)!.pid;
     if (pid) groups.push(pid);
 
@@ -179,7 +177,7 @@ describe("a sub-agent on a Codex model", () => {
     expect(calls[0]!.argv.at(-2)).toBe(THREAD);
     expect(calls[0]!.told).toContain("you have now been started again");
     expect(readFileSync(f.agent.resultPath, "utf8")).toBe("carried on: told I was cut off");
-  }, 30_000);
+  });
 
   test("an answer in words hands nothing in; it is asked once, and then it has failed", async () => {
     const f = fixture();
@@ -187,7 +185,7 @@ describe("a sub-agent on a Codex model", () => {
     expect(f.calls()).toHaveLength(2);
     expect(f.calls()[1]!.told).toContain("without calling finish_work");
     expect(f.store.get(f.agent.id)).toMatchObject({ status: "failed", reportSeq: null });
-  }, 30_000);
+  });
 
   test("a model this account cannot use is reported as that, in the CLI's words", async () => {
     const f = fixture();
@@ -197,5 +195,5 @@ describe("a sub-agent on a Codex model", () => {
     const result = row.stopReason!;
     expect(result).toContain("the configured agent model (gpt-test-9) is unavailable");
     expect(result).toContain("not supported when using Codex with a ChatGPT account");
-  }, 30_000);
+  });
 });

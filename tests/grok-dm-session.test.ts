@@ -22,6 +22,9 @@ import { modelProfileForSession } from "../src/model/profile.ts";
 import { chatIdFromKey, isGrokSession } from "../src/sessions/key.ts";
 import { SessionLocks } from "../src/sessions/locks.ts";
 import { StateStore } from "../src/sessions/store.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 const HANDLE = "+15550100001";
 const KEY = `imessage:dm:${HANDLE}`;

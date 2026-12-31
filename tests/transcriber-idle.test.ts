@@ -7,6 +7,9 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Transcriber } from "../src/voice/transcriber.ts";
+import { inItsOwnTime, inNoTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const pcm = new Uint8Array(320);
@@ -41,18 +44,18 @@ afterEach(() => {
 describe("transcriber idle unload", () => {
   test("is let go once it has been quiet, and loads again for the next request", async () => {
     transcriber = new Transcriber({ python, idleUnloadMs: 80 });
-    expect(await transcriber.start()).toBe(true);
+    expect(await inNoTime(transcriber.start())).toBe(true);
     expect(transcriber.ready()).toBe(true);
     await wait(250);
     expect(transcriber.ready()).toBe(false);
-    expect((await transcriber.transcribe(pcm))?.text).toBe("hello");
+    expect((await inNoTime(transcriber.transcribe(pcm)))?.text).toBe("hello");
     expect(transcriber.ready()).toBe(true);
   });
 
   test("is never let go while a call is live, however quiet the caller", async () => {
     let onCall = true;
     transcriber = new Transcriber({ python, idleUnloadMs: 60, inUse: () => onCall });
-    expect(await transcriber.start()).toBe(true);
+    expect(await inNoTime(transcriber.start())).toBe(true);
     await wait(300);
     expect(transcriber.ready()).toBe(true);
     onCall = false;
@@ -62,17 +65,17 @@ describe("transcriber idle unload", () => {
 
   test("a request starts the quiet time over", async () => {
     transcriber = new Transcriber({ python, idleUnloadMs: 200 });
-    expect(await transcriber.start()).toBe(true);
+    expect(await inNoTime(transcriber.start())).toBe(true);
     for (let i = 0; i < 4; i++) {
       await wait(120);
-      expect((await transcriber.transcribe(pcm))?.text).toBe("hello");
+      expect((await inNoTime(transcriber.transcribe(pcm)))?.text).toBe("hello");
     }
     expect(transcriber.ready()).toBe(true);
   });
 
   test("stays loaded for good when no idle time is given", async () => {
     transcriber = new Transcriber({ python });
-    expect(await transcriber.start()).toBe(true);
+    expect(await inNoTime(transcriber.start())).toBe(true);
     await wait(200);
     expect(transcriber.ready()).toBe(true);
   });

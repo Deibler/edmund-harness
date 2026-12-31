@@ -2,6 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { SessionPipeline } from "../src/channels/pipeline.ts";
 import type { InboundMessage } from "../src/imessage/types.ts";
 import { SessionLocks } from "../src/sessions/locks.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 let rowId = 1;
 function msg(text: string, attachments: string[] = []): InboundMessage {

@@ -10,6 +10,9 @@ import { EchoCache } from "../src/sessions/echo-cache.ts";
 import type { SessionKey } from "../src/sessions/key.ts";
 import { SessionLocks } from "../src/sessions/locks.ts";
 import type { StateStore } from "../src/sessions/store.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 function cfg(): Config {
   return {

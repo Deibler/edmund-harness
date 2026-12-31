@@ -8,6 +8,7 @@ import {
   setEmbedHealthHook,
 } from "../src/memory/embed-provider.ts";
 import { goneAtOnce } from "./_gone-at-once.ts";
+import { until } from "./helpers/wait.ts";
 
 // The outage this guards against (2026-10-30 to 2026-11-16): the embedder
 // could not load its model, stayed that way until the daemon restarted, and
@@ -39,14 +40,6 @@ const gone = (pid: number) => {
     return true;
   }
 };
-async function until(done: () => boolean, ms: number): Promise<boolean> {
-  const end = Date.now() + ms;
-  while (Date.now() < end) {
-    if (done()) return true;
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-  return done();
-}
 
 afterEach(() => {
   provider?.trimIdleWorker();
@@ -114,7 +107,7 @@ describe("when the local embedder breaks", () => {
     await expect(provider.embed(["crash"])).rejects.toThrow("embedding process exited");
     const second = await pidOf(provider);
     expect(second).not.toBe(first);
-    expect(await until(() => gone(first), 2000)).toBe(true);
+    expect(await until(() => gone(first))).toBe(true);
   });
 
   test("one bad request does not cost the loaded model", async () => {
@@ -141,7 +134,7 @@ describe("the embedding process and its owner", () => {
     make();
     const pid = await pidOf(provider);
     expect(provider.trimIdleWorker()).toBe(true);
-    expect(await until(() => gone(pid), 2000)).toBe(true);
+    expect(await until(() => gone(pid))).toBe(true);
   });
 
   test("the real embedding process does not outlive an owner that was killed", async () => {
@@ -156,8 +149,8 @@ describe("the embedding process and its owner", () => {
     expect(gone(childPid)).toBe(false);
     owner.kill("SIGKILL");
     await owner.exited;
-    expect(await until(() => gone(childPid), 9000)).toBe(true);
-  }, 15_000);
+    expect(await until(() => gone(childPid))).toBe(true);
+  });
 
   test("an idle embedder does not hold a one-shot program open", async () => {
     const once = Bun.spawn(
@@ -166,12 +159,12 @@ describe("the embedding process and its owner", () => {
     );
     const exited = await Promise.race([
       once.exited,
-      new Promise<"stuck">((resolve) => setTimeout(() => resolve("stuck"), 5000)),
+      new Promise<"stuck">((resolve) => setTimeout(() => resolve("stuck"), 30_000)),
     ]);
     if (exited === "stuck") once.kill("SIGKILL");
     expect(exited).toBe(0);
     expect((await new Response(once.stdout).text()).trim()).toBe("5");
-  }, 10_000);
+  });
 });
 
 test("a process that is gone before it was handed over fails the call, and the next one works", async () => {

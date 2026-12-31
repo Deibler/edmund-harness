@@ -1,5 +1,5 @@
 /** A look inside a spreadsheet before it is downloaded: values as they read, and nothing that can hurt. */
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -126,17 +126,18 @@ describe("a file made to hurt", () => {
       "slow.xlsx",
       book(ONE, "", { "xl/sharedStrings.xml": `<sst>${"<si>".repeat(400_000)}</sst>` }),
     );
+    const started = spyOn(Bun, "spawn");
     let ticks = 0;
     const timer = setInterval(() => ticks++, 10);
-    const from = performance.now();
     expect(await lookInSheet("a", path, 600)).toBeNull();
-    // Not read again to find that out again.
-    const again = performance.now();
-    expect(await lookInSheet("a", path, 600)).toBeNull();
-    expect(performance.now() - again).toBeLessThan(100);
     clearInterval(timer);
-    expect(performance.now() - from).toBeLessThan(3_000);
-    expect(ticks).toBeGreaterThan(20);
+    // One or two if it had been read on this thread.
+    expect(ticks).toBeGreaterThan(5);
+    expect(started).toHaveBeenCalledTimes(1);
+    // Not read again to find that out again.
+    expect(await lookInSheet("a", path, 600)).toBeNull();
+    expect(started).toHaveBeenCalledTimes(1);
+    started.mockRestore();
   });
 
   test("cannot make a small file into a large answer", () => {

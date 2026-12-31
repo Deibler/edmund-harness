@@ -6,6 +6,9 @@
  */
 import { describe, expect, test } from "bun:test";
 import { settleIndexing, trackIndexing } from "../src/background/registry.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 const after = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 

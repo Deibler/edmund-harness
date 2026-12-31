@@ -8,6 +8,10 @@ import { startTopics } from "../src/topics/start.ts";
 import type { Topic } from "../src/topics/types.ts";
 import { ChatSite } from "./helpers/chat-site.ts";
 import { PEOPLE, dmOf, keyOf } from "./helpers/chat-world.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+import { until } from "./helpers/wait.ts";
+
+inItsOwnTime();
 
 const ROBIN = PEOPLE.operator.handle;
 const KEY = keyOf(ROBIN);
@@ -195,7 +199,7 @@ describe("what leaves this machine to be sorted", () => {
       for (const [i, text] of texts.entries())
         site.world.text(dmOf(ROBIN), { from: ROBIN, text, atMs: Date.now() - 9_000 + i });
       topics.opened(KEY);
-      for (let i = 0; i < 40 && sent.length === 0; i++) await Bun.sleep(25);
+      await until(() => sent.length > 0);
       expect(sent).toHaveLength(1);
       expect(sent[0]).toContain("the shed needs a roof");
       expect(sent[0]).toContain("the plywood goes on first");

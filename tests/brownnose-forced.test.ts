@@ -42,6 +42,9 @@ import { ContactBook } from "../src/sessions/contacts.ts";
 import type { SessionKey } from "../src/sessions/key.ts";
 import { StateStore } from "../src/sessions/store.ts";
 import { emptyChatDb } from "./helpers/chat-db.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 const KEY = "imessage:dm:+15550100001" as SessionKey;
 const SMS_KEY = "sms:dm:+15550100001" as SessionKey;
@@ -245,7 +248,7 @@ describe("a forced tick always ends in act:true", () => {
     const b = await runGhostTick({ sessionKey: KEY, forced: { nudge: "x" } }, deps(failing));
     expect(b.act).toBe(true);
     if (b.act) expect(b.ghostLeftNoBrief).toContain("ghost spawn failed");
-  }, 30_000);
+  });
 
   test("the same no stays a no on a tick nobody forced", async () => {
     enroll(KEY);

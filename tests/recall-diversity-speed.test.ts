@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HashEmbedProvider } from "../src/memory/embed-provider.ts";
 import { type IndexRow, VectorStore, normalize } from "../src/memory/vector-store.ts";
+import { workMs } from "./helpers/speed.ts";
 
 function tempStore() {
   const dir = mkdtempSync(join(tmpdir(), "div-"));
@@ -245,21 +246,21 @@ describe("search performance budget", () => {
       const q = normalize((await provider.embed(["alpha beta query"])).vectors[0]!);
       // Warm cache + JIT.
       store.search(q, { scope: { kind: "global" }, limit: 10 });
-      const start = Date.now();
-      for (let i = 0; i < 10; i++) {
-        store.search(q, {
-          scope: { kind: "global" },
-          limit: 10,
-          mmrLambda: 0.7,
-          dedupThreshold: 0.95,
-          recencyHalfLifeMs: 14 * 86400000,
-          recencyBoost: 1.0,
-        });
-      }
-      const elapsedAvg = (Date.now() - start) / 10;
-      // Generous: warm searches over a 10k-row in-memory cache + MMR
+      const searching = workMs(() => {
+        for (let i = 0; i < 10; i++) {
+          store.search(q, {
+            scope: { kind: "global" },
+            limit: 10,
+            mmrLambda: 0.7,
+            dedupThreshold: 0.95,
+            recencyHalfLifeMs: 14 * 86400000,
+            recencyBoost: 1.0,
+          });
+        }
+      });
+      // Generous: a warm search over a 10k-row in-memory cache + MMR
       // should land well under 50ms on any reasonable machine.
-      expect(elapsedAvg).toBeLessThan(50);
+      expect(searching / 10).toBeLessThan(50);
     } finally {
       cleanup();
     }

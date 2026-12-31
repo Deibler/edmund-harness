@@ -7,8 +7,11 @@
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import { type Server, createServer } from "node:net";
+import { inItsOwnTime } from "../../../tests/helpers/clock.ts";
 import { PrinterLink } from "../src/link.ts";
 import { openMqtt } from "../src/mqtt.ts";
+
+inItsOwnTime();
 
 let server: Server | null = null;
 afterEach(() => {

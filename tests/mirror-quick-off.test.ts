@@ -5,7 +5,8 @@
  * Invented sentences only.
  */
 import { expect, test } from "bun:test";
-import { openKitchen, until } from "./mirror-kitchen.ts";
+import { until } from "./helpers/wait.ts";
+import { openKitchen } from "./mirror-kitchen.ts";
 
 test("quick voice off: a question during a long job is kept and the job is not thrown away", async () => {
   const k = await openKitchen();

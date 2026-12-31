@@ -8,6 +8,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCommand } from "../src/util/run-command.ts";
+import { until } from "./helpers/wait.ts";
 import { zip } from "./helpers/workbook.ts";
 
 const ROOT = join(import.meta.dir, "..");
@@ -23,23 +24,15 @@ const readers = async (path: string) => {
   const { stdout } = await runCommand(["pgrep", "-f", path]);
   return stdout.split("\n").filter(Boolean).map(Number);
 };
-const until = async (done: () => Promise<boolean>, ms: number) => {
-  const end = Date.now() + ms;
-  while (Date.now() < end) {
-    if (await done()) return true;
-    await Bun.sleep(50);
-  }
-  return done();
-};
 
 /** Start a read in a process of its own, and end that process while it reads. */
 async function cutOff(path: string, script: string): Promise<{ began: boolean; ended: boolean }> {
   const starter = save(`${Bun.hash(path)}.ts`, script);
   const child = Bun.spawn([process.execPath, starter], { stdout: "ignore", stderr: "ignore" });
-  const began = await until(async () => (await readers(path)).length > 0, 5_000);
+  const began = await until(async () => (await readers(path)).length > 0);
   child.kill("SIGKILL");
   await child.exited;
-  const ended = await until(async () => (await readers(path)).length === 0, 4_000);
+  const ended = await until(async () => (await readers(path)).length === 0);
   for (const pid of await readers(path)) process.kill(pid, "SIGKILL");
   return { began, ended };
 }

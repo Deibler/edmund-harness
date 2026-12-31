@@ -17,6 +17,9 @@ import {
   validVoiceSettings,
   voiceNames,
 } from "../src/calls/voice-settings.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 const OPERATOR = "+15550100001";
 const tick = (ms = 10) => new Promise((r) => setTimeout(r, ms));

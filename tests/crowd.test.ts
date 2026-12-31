@@ -150,7 +150,7 @@ test("the website itself stands behind it, with room for a whole office", async 
     expect(await many(100, () => ask("192.0.2.1"))).toEqual({ 429: 100 });
     expect(await ask("192.0.2.2")).toBe(401);
   });
-}, 20_000);
+});
 
 test("and a signed-in browser is let in there while strangers fill it", async () => {
   await onTheWebsite(async (ask, cookie) => {
@@ -161,7 +161,7 @@ test("and a signed-in browser is let in there while strangers fill it", async ()
     expect(await ask("192.0.2.1", "__Host-chat=made-up")).toBe(429);
     expect(await ask("192.0.2.1", cookie)).toBe(200);
   });
-}, 30_000);
+});
 
 test("so does the portal, which never turns a payment away for strangers", async () => {
   const main = await Bun.file(join(import.meta.dir, "../dashboard/server/main.ts")).text();

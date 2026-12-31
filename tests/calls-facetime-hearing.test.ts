@@ -10,6 +10,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FaceTimeProvider } from "../src/calls/providers/facetime/provider.ts";
 import type { ProviderEvent } from "../src/calls/types.ts";
+import { heldFor, inItsOwnTime } from "./helpers/clock.ts";
+import { until } from "./helpers/wait.ts";
 
 /** The helper's end of the audio socket: answers requests, sends events. */
 class FakeHelper {
@@ -65,14 +67,6 @@ const talk = (ms: number) => {
   return out;
 };
 const quiet = (ms: number) => new Int16Array(ms * 16);
-
-async function until(check: () => boolean, ms = 2_000): Promise<void> {
-  const deadline = Date.now() + ms;
-  while (!check()) {
-    if (Date.now() > deadline) throw new Error("timed out");
-    await new Promise((r) => setTimeout(r, 10));
-  }
-}
 
 let dir = "";
 let provider: FaceTimeProvider | null = null;
@@ -210,6 +204,7 @@ describe("FaceTime hearing", () => {
   });
 
   describe("audio that stops arriving", () => {
+    inItsOwnTime();
     /** The tap's cadence: a 20 ms buffer every 20 ms until stopped. */
     const stream = (helper: FakeHelper) => {
       const timer = setInterval(() => helper.audio(quiet(20)), 20);
@@ -241,9 +236,8 @@ describe("FaceTime hearing", () => {
       await provider!.listen();
       const stop = stream(helper);
       await new Promise((r) => setTimeout(r, 100));
-      // Blocks the event loop past the threshold; the stream resumes after.
-      const until = Date.now() + 600;
-      while (Date.now() < until) {}
+      // Three times the limit. The check, every 50 ms, comes before the audio is read.
+      heldFor(600, 50);
       await new Promise((r) => setTimeout(r, 400));
       stop();
       expect(failures(events)).toEqual([]);

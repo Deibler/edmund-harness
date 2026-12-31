@@ -27,6 +27,7 @@ import {
 import { getSpendLedger } from "../src/spend/ledger.ts";
 import { searchDuckDuckGo } from "../src/web/duckduckgo.ts";
 import { type SearchStanding, readSearchStanding, writeSearchStanding } from "../src/web/search.ts";
+import { until } from "./helpers/wait.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "search-engines-"));
 const bin = mkdtempSync(join(tmpdir(), "fake-claude-search-"));
@@ -251,14 +252,15 @@ describe("a search run by a CLI", () => {
     expect(answer.hits).toHaveLength(1);
     // No shell and next to nothing readable: what comes back was written by strangers.
     expect(codexOneShotPlan(args)).toMatchObject({ guest: true, sandboxed: false, effort: "low" });
-    await Bun.sleep(10);
-    const booked = getSpendLedger(dir)
-      [
-        // biome-ignore lint/complexity/useLiteralKeys: the handle is private, and this only reads
-        "db"
-      ].query("SELECT session_key, model, in_tokens FROM turns WHERE subsystem = 'web-search'")
-      .all();
-    expect(booked).toContainEqual({ session_key: CHAT, model: "gpt-6-luna", in_tokens: 900 });
+    const booked = () =>
+      getSpendLedger(dir)
+        [
+          // biome-ignore lint/complexity/useLiteralKeys: the handle is private, and this only reads
+          "db"
+        ].query("SELECT session_key, model, in_tokens FROM turns WHERE subsystem = 'web-search'")
+        .all();
+    await until(() => booked().length > 0);
+    expect(booked()).toContainEqual({ session_key: CHAT, model: "gpt-6-luna", in_tokens: 900 });
   });
 
   test("one that never searched is a failure, not an empty list", async () => {

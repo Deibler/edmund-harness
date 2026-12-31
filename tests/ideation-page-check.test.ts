@@ -108,7 +108,7 @@ describe.skipIf(!PageChecker.available())("PageChecker, in headless Chrome", () 
   // cold CI runner (it did on the first run in CI).
   beforeAll(async () => {
     checker = await PageChecker.launch();
-  }, 60_000);
+  });
   afterAll(async () => {
     await checker?.close();
   });
@@ -119,7 +119,7 @@ describe.skipIf(!PageChecker.available())("PageChecker, in headless Chrome", () 
     expect(r.problems).toEqual([]);
     expect(r.ok).toBe(true);
     expect(r.screenshot?.subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8])); // a JPEG
-  }, 20_000);
+  });
 
   test("allScreens pictures the whole page, one phone screen at a time", async () => {
     // Three bands of colour, each taller than a screen, so the pictures differ.
@@ -139,23 +139,23 @@ describe.skipIf(!PageChecker.available())("PageChecker, in headless Chrome", () 
 
     const plain = await check(tall);
     expect(plain.screens).toEqual([]);
-  }, 20_000);
+  });
 
   test("an uncaught error fails it", async () => {
     const r = await check(page({ script: "throw new Error('spot list missing');" }));
     expect(r.ok).toBe(false);
     expect(r.problems.join("\n")).toContain("spot list missing");
-  }, 20_000);
+  });
 
   test("a blank render fails it", async () => {
     const r = await check(page({ script: "document.body.innerHTML = '<p>Loading</p>';" }));
     expect(r.problems.join("\n")).toContain("characters of text");
-  }, 20_000);
+  });
 
   test("sideways scrolling on a phone fails it", async () => {
     const r = await check(page({ body: '<div style="width:800px">A wide table</div>' }));
     expect(r.problems.join("\n")).toContain("scrolls sideways");
-  }, 20_000);
+  });
 
   test("the good page is measured as quiet", async () => {
     const r = await check(page());
@@ -164,7 +164,7 @@ describe.skipIf(!PageChecker.available())("PageChecker, in headless Chrome", () 
     expect(r.density?.hedges).toBe(0);
     expect(r.density?.headings).toBe(1);
     expect(r.density?.smallTextShare).toBe(0);
-  }, 20_000);
+  });
 
   test("a crowded page fails for what crowds it", async () => {
     const buttons = Array.from({ length: 25 }, (_, i) => `<button>Spot ${i}</button>`).join("");
@@ -181,14 +181,14 @@ describe.skipIf(!PageChecker.available())("PageChecker, in headless Chrome", () 
 
     const tiny = await check(page({ style: "main{font-size:12px}" }));
     expect(tiny.problems.join("\n")).toContain("under 14px");
-  }, 20_000);
+  });
 
   test("a left accent border fails it", async () => {
     const r = await check(
       page({ body: '<div style="border-left:4px solid #c2410c;padding-left:12px">Tip</div>' }),
     );
     expect(r.problems.join("\n")).toContain("left accent border");
-  }, 20_000);
+  });
 
   test("gradient text fails it", async () => {
     const r = await check(
@@ -199,17 +199,17 @@ describe.skipIf(!PageChecker.available())("PageChecker, in headless Chrome", () 
       }),
     );
     expect(r.problems.join("\n")).toContain("gradient text");
-  }, 20_000);
+  });
 
   test("an emoji fails it", async () => {
     const r = await check(page({ body: "<p>Tight lines 🎣</p>" }));
     expect(r.problems.join("\n")).toContain("emoji");
-  }, 20_000);
+  });
 
   test("reaching the network after load fails it", async () => {
     const r = await check(
       page({ script: "fetch('https://example.com/data.json').then(r => r.json());" }),
     );
     expect(r.ok).toBe(false);
-  }, 20_000);
+  });
 });

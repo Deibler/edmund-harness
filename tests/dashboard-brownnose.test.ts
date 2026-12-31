@@ -45,6 +45,9 @@ import { ContactBook } from "../src/sessions/contacts.ts";
 import type { SessionKey } from "../src/sessions/key.ts";
 import { StateStore } from "../src/sessions/store.ts";
 import { emptyChatDb } from "./helpers/chat-db.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 // Numbers no other test file writes a decision log for.
 const JORDAN = "imessage:dm:+15550100201" as SessionKey;

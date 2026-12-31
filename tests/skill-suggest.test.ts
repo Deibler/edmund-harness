@@ -13,6 +13,7 @@ import {
 } from "../src/skills/suggest.ts";
 import { recordSkillRead } from "../src/skills/usage.ts";
 import { skillVersion } from "../src/skills/version.ts";
+import { onItsOwnClock } from "./helpers/clock.ts";
 
 /**
  * Naming a skill beside the message it is a job for.
@@ -244,43 +245,46 @@ describe("what a turn is given", () => {
     ]);
   });
 
-  test("a turn is never kept waiting: it takes what has come and goes on without what has not", async () => {
-    writeSkill("hike", "someone asks for a hike");
-    const answering = (afterMs: number) =>
-      makeSkillSuggester({
+  test(
+    "a turn is never kept waiting: it takes what has come and goes on without what has not",
+    onItsOwnClock(async () => {
+      writeSkill("hike", "someone asks for a hike");
+      const answering = (afterMs: number) =>
+        makeSkillSuggester({
+          config: config(),
+          dataDir: data,
+          skillsRoot: skills,
+          ask: async (state, questions) => {
+            await new Promise((r) => setTimeout(r, afterMs));
+            return asker({ hike: 0.97 })(state, questions);
+          },
+        });
+
+      // Already answered when the turn is ready: taken, nothing left over.
+      const quick = answering(1)(KAY, "a hike please");
+      await new Promise((r) => setTimeout(r, 30));
+      expect(await takeSuggestion(quick)).toEqual({ names: ["hike"], late: null });
+
+      // Still out when the turn is ready: the turn goes on at once, and the
+      // answer is there for the running turn when it comes.
+      const t0 = Date.now();
+      const out = await takeSuggestion(answering(150)(KAY, "a hike please"));
+      expect(Date.now() - t0).toBeLessThan(50);
+      expect(out.names).toEqual([]);
+      expect(await out.late).toEqual(["hike"]);
+
+      // Never answered at all: the same, and nothing waits on it.
+      const never = makeSkillSuggester({
         config: config(),
         dataDir: data,
         skillsRoot: skills,
-        ask: async (state, questions) => {
-          await new Promise((r) => setTimeout(r, afterMs));
-          return asker({ hike: 0.97 })(state, questions);
-        },
+        ask: () => new Promise<JevResult>(() => {}),
       });
-
-    // Already answered when the turn is ready: taken, nothing left over.
-    const quick = answering(1)(KAY, "a hike please");
-    await new Promise((r) => setTimeout(r, 30));
-    expect(await takeSuggestion(quick)).toEqual({ names: ["hike"], late: null });
-
-    // Still out when the turn is ready: the turn goes on at once, and the
-    // answer is there for the running turn when it comes.
-    const t0 = Date.now();
-    const out = await takeSuggestion(answering(150)(KAY, "a hike please"));
-    expect(Date.now() - t0).toBeLessThan(50);
-    expect(out.names).toEqual([]);
-    expect(await out.late).toEqual(["hike"]);
-
-    // Never answered at all: the same, and nothing waits on it.
-    const never = makeSkillSuggester({
-      config: config(),
-      dataDir: data,
-      skillsRoot: skills,
-      ask: () => new Promise<JevResult>(() => {}),
-    });
-    const t1 = Date.now();
-    expect((await takeSuggestion(never(KAY, "a hike please"))).names).toEqual([]);
-    expect(Date.now() - t1).toBeLessThan(50);
-  });
+      const t1 = Date.now();
+      expect((await takeSuggestion(never(KAY, "a hike please"))).names).toEqual([]);
+      expect(Date.now() - t1).toBeLessThan(50);
+    }),
+  );
 
   test("the first real message: the thread was busy for longer than the answer took, and the answer had come", async () => {
     writeSkill("hike", "someone asks for a hike");
@@ -302,44 +306,47 @@ describe("what a turn is given", () => {
     expect((await takeSuggestion(pending)).names).toEqual(["hike"]);
   });
 
-  test("a failed ask, one that fails late and a broken data folder all give an empty list", async () => {
-    writeSkill("hike", "someone asks for a hike");
-    // An answer the turn went on without, which then fails, harms nothing.
-    const lateFailure = makeSkillSuggester({
-      config: config(),
-      dataDir: data,
-      skillsRoot: skills,
-      ask: () =>
-        new Promise<JevResult>((_, reject) => setTimeout(() => reject(new Error("529")), 60)),
-    });
-    const out = await takeSuggestion(lateFailure(KAY, "a hike please"));
-    expect(out.names).toEqual([]);
-    expect(await out.late).toEqual([]);
-    // A promise that rejects outright is an empty list too, never a throw.
-    expect(await takeSuggestion(Promise.reject(new Error("boom")))).toEqual({
-      names: [],
-      late: null,
-    });
+  test(
+    "a failed ask, one that fails late and a broken data folder all give an empty list",
+    onItsOwnClock(async () => {
+      writeSkill("hike", "someone asks for a hike");
+      // An answer the turn went on without, which then fails, harms nothing.
+      const lateFailure = makeSkillSuggester({
+        config: config(),
+        dataDir: data,
+        skillsRoot: skills,
+        ask: () =>
+          new Promise<JevResult>((_, reject) => setTimeout(() => reject(new Error("529")), 60)),
+      });
+      const out = await takeSuggestion(lateFailure(KAY, "a hike please"));
+      expect(out.names).toEqual([]);
+      expect(await out.late).toEqual([]);
+      // A promise that rejects outright is an empty list too, never a throw.
+      expect(await takeSuggestion(Promise.reject(new Error("boom")))).toEqual({
+        names: [],
+        late: null,
+      });
 
-    const failing = makeSkillSuggester({
-      config: config(),
-      dataDir: data,
-      skillsRoot: skills,
-      ask: async () => {
-        throw new Error("Jev answered HTTP 529");
-      },
-    });
-    expect(await failing(KAY, "a hike please")).toEqual([]);
+      const failing = makeSkillSuggester({
+        config: config(),
+        dataDir: data,
+        skillsRoot: skills,
+        ask: async () => {
+          throw new Error("Jev answered HTTP 529");
+        },
+      });
+      expect(await failing(KAY, "a hike please")).toEqual([]);
 
-    writeFileSync(join(root, "a-file"), "x");
-    const broken = makeSkillSuggester({
-      config: config(),
-      dataDir: join(root, "a-file"),
-      skillsRoot: join(root, "no-such-folder"),
-      ask: asker({ hike: 0.99 }),
-    });
-    expect(await broken(KAY, "a hike please")).toEqual([]);
-  });
+      writeFileSync(join(root, "a-file"), "x");
+      const broken = makeSkillSuggester({
+        config: config(),
+        dataDir: join(root, "a-file"),
+        skillsRoot: join(root, "no-such-folder"),
+        ask: asker({ hike: 0.99 }),
+      });
+      expect(await broken(KAY, "a hike please")).toEqual([]);
+    }),
+  );
 
   test("a new skill is scored from its first message, with no list to add it to", async () => {
     const s = suggester({ "spoon-carving": 0.97 });

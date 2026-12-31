@@ -5,7 +5,8 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { ClaudeQuickModel } from "../integrations/mirror/src/quick-model.ts";
 import * as quickTools from "../integrations/mirror/src/quick-tools.ts";
-import { type Kitchen, openKitchen, until } from "./mirror-kitchen.ts";
+import { until } from "./helpers/wait.ts";
+import { type Kitchen, openKitchen } from "./mirror-kitchen.ts";
 
 type Ask = {
   words: string;
@@ -75,15 +76,20 @@ async function open() {
 const heard = (k: Kitchen, part: string) => k.said().some((line) => line.includes(part));
 
 /** Ask for something slow and let the quick voice hand it over. */
-async function handOver(q: Awaited<ReturnType<typeof open>>, words = "Edmund, plan the week") {
+async function handOver(q: Awaited<ReturnType<typeof open>>, words?: string) {
   const before = q.k.turns.length;
+  await handOn(q, words);
+  return await q.k.asked(before + 1);
+}
+
+/** The same, when Edmund is busy and will come to it later. */
+async function handOn(q: Awaited<ReturnType<typeof open>>, words = "Edmund, plan the week") {
   await q.k.call(words);
   const ask = await q.asked(q.asks.length + 1);
   ask.say("I'll work that out.");
   ask.tool();
   await q.tools().hand_to_edmund({ task: "plan the week" });
   ask.done();
-  return await q.k.asked(before + 1);
 }
 
 describe("quick voice", () => {
@@ -96,9 +102,9 @@ describe("quick voice", () => {
     const next = await q.asked(2);
     next.say("Fifty four.");
     next.done();
-    expect(await until(() => heard(q.k, "Fifty four"), 1500)).toBe(true);
+    expect(await until(() => heard(q.k, "Fifty four"))).toBe(true);
     await q.k.model.answers(job, "The week is planned.");
-    expect(await until(() => heard(q.k, "week is planned"), 3000)).toBe(true);
+    expect(await until(() => heard(q.k, "week is planned"))).toBe(true);
   });
 
   test("a result that lands mid-answer waits and is still said", async () => {
@@ -113,7 +119,7 @@ describe("quick voice", () => {
     await Bun.sleep(300);
     next.say("It goes well with bread.");
     next.done();
-    expect(await until(() => heard(q.k, "week is planned"), 3000)).toBe(true);
+    expect(await until(() => heard(q.k, "week is planned"))).toBe(true);
     const all = q.k.said().join(" | ");
     expect(all.indexOf("bread")).toBeLessThan(all.indexOf("week is planned"));
   });
@@ -125,7 +131,7 @@ describe("quick voice", () => {
     await q.k.call("Edmund, and lentils too");
     first.say("Rice is on.");
     first.done();
-    await until(() => q.asks.length === 2, 800);
+    await until(() => q.asks.length === 2);
     expect(q.asks.map((a) => a.words).join(" | ")).toContain("lentils");
   });
 
@@ -145,7 +151,7 @@ describe("quick voice", () => {
     const next = await q.asked(2);
     next.say("It is noon.");
     next.done();
-    expect(await until(() => heard(q.k, "noon"), 2000)).toBe(true);
+    expect(await until(() => heard(q.k, "noon"))).toBe(true);
   });
 
   test("stop silences it and drops the handed-over job's answer", async () => {
@@ -166,14 +172,14 @@ describe("quick voice", () => {
     q.k.model.start(job);
     await until(() => heard(q.k, "work that out"));
     await q.k.model.answers(job, "[SILENT]");
-    expect(await until(() => heard(q.k, "couldn't finish"), 3000)).toBe(true);
+    expect(await until(() => heard(q.k, "couldn't finish"))).toBe(true);
   });
 
   test("the quick model dying is said, not silent", async () => {
     const q = await open();
     await q.k.call("Edmund, what is nine times six");
     (await q.asked()).fail();
-    expect(await until(() => heard(q.k, "didn't work"), 2000)).toBe(true);
+    expect(await until(() => heard(q.k, "didn't work"))).toBe(true);
   });
 
   test("a result that lands just after goodbye is not spoken into the room", async () => {
@@ -195,13 +201,14 @@ describe("quick voice", () => {
     const one = await handOver(q, "Edmund, plan the week");
     q.k.model.start(one);
     await until(() => heard(q.k, "work that out"));
-    await handOver(q, "Edmund, find a soup recipe").catch(() => null);
+    await handOn(q, "Edmund, find a soup recipe");
+    await until(() => q.k.said().filter((line) => line.includes("work that out")).length === 2);
     await q.k.model.answers(one, "The week is planned.");
     const two = await q.k.asked(2);
     q.k.model.start(two);
     await q.k.model.answers(two, "Try the lentil soup.");
-    expect(await until(() => heard(q.k, "week is planned"), 3000)).toBe(true);
-    expect(await until(() => heard(q.k, "lentil soup"), 3000)).toBe(true);
+    expect(await until(() => heard(q.k, "week is planned"))).toBe(true);
+    expect(await until(() => heard(q.k, "lentil soup"))).toBe(true);
   });
 
   test("a correct short answer is not handed over as a promise", async () => {
@@ -288,7 +295,7 @@ describe("quick voice", () => {
     q.k.model.start(job);
     await until(() => heard(q.k, "work that out"));
     await q.k.model.answers(job, "The week is planned.");
-    await until(() => heard(q.k, "week is planned"), 3000);
+    await until(() => heard(q.k, "week is planned"));
     await q.k.call("Edmund, goodbye");
     await Bun.sleep(150);
     const from = q.k.said().length;
@@ -349,7 +356,7 @@ describe("quick voice", () => {
         q.asks[1]?.say("Fifty four.");
         q.asks[1]?.done();
       }
-      expect(await until(() => heard(q.k, "timer is done"), 1200)).toBe(true);
+      expect(await until(() => heard(q.k, "timer is done"))).toBe(true);
     });
   }
 
@@ -364,7 +371,7 @@ describe("quick voice", () => {
       ask.done();
       await until(() => heard(q.k, "Set."));
       await q.k.call(`Edmund, ${word}`);
-      expect(await until(() => heard(q.k, "timer is done"), 1_500)).toBe(true);
+      expect(await until(() => heard(q.k, "timer is done"))).toBe(true);
     });
   }
 
@@ -380,7 +387,7 @@ describe("quick voice", () => {
     await q.k.call("Edmund, tell me about soup");
     await q.asked(2);
     await q.k.call("Edmund, stop");
-    expect(await until(() => heard(q.k, "timer is done"), 2_000)).toBe(true);
+    expect(await until(() => heard(q.k, "timer is done"))).toBe(true);
   });
 
   test("cancelling one timer leaves the other", async () => {
@@ -393,7 +400,7 @@ describe("quick voice", () => {
     await q.tools().timer({ action: "clear", id: "t1" });
     ask.say("Done.");
     ask.done();
-    expect(await until(() => heard(q.k, "oven timer is done"), 2_000)).toBe(true);
+    expect(await until(() => heard(q.k, "oven timer is done"))).toBe(true);
   });
 
   test("a timer given in seconds is armed", async () => {
@@ -407,6 +414,6 @@ describe("quick voice", () => {
     } catch {}
     ask.say("Set.");
     ask.done();
-    expect(await until(() => heard(q.k, "timer is done"), 2_000)).toBe(true);
+    expect(await until(() => heard(q.k, "timer is done"))).toBe(true);
   });
 });

@@ -9,6 +9,9 @@ import type { MirrorStore } from "../integrations/mirror/src/store.ts";
 import { callsItOff, conversationIntent } from "../integrations/mirror/src/utterance.ts";
 import type { SessionPipeline } from "../src/channels/pipeline.ts";
 import type { Config } from "../src/config/config.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 function rig(words: string[], options: { joins?: boolean; cards?: () => unknown[] } = {}) {
   const queued: string[] = [];

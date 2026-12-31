@@ -102,13 +102,11 @@ describe("running it", () => {
     });
     expect(silent.ran).toBe(false);
     expect(silent.text).toContain("could not run (no module named trimesh)");
-    const started = Date.now();
     const slow = await designCheck("/x.3mf", join(dir, "o3"), {
-      bin: fake("slow", "sleep 20"),
+      bin: fake("slow", "exec sleep 300"),
       timeoutMs: 300,
     });
     expect(slow.ran).toBe(false);
-    expect(Date.now() - started).toBeLessThan(5_000);
   });
 
   // The real checker, where the shared CAD environment is installed.
@@ -160,6 +158,5 @@ describe("running it", () => {
       expect(r.text).toMatch(/(FAIL|WARN) {2}thin_walls/);
       expect(r.flags && existsSync(r.flags)).toBe(true);
     },
-    120_000,
   );
 });

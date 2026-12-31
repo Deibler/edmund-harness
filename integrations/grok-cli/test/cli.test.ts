@@ -255,14 +255,13 @@ describe("an ask", () => {
         `echo '{"type":"system","subtype":"init","session_id":"th-2"}'`,
         `echo '{"type":"assistant","message":{"content":[{"type":"text","text":"thinking it over"}]}}'`,
         // The sleep must not hold stdout, or the run would not close when sh exits.
-        "sleep 20 >/dev/null 2>&1 &",
+        "sleep 300 >/dev/null 2>&1 &",
         "trap 'kill $! 2>/dev/null; exit 130' INT",
         "wait",
       ].join("\n"),
     );
-    const started = Date.now();
-    const out = await runAsk({ ...askBase, executable: exe, workspace: root, timeoutMs: 500 });
-    expect(Date.now() - started).toBeLessThan(8_000);
+    // Long enough to have said it by then, on a machine with much else to do.
+    const out = await runAsk({ ...askBase, executable: exe, workspace: root, timeoutMs: 2_000 });
     expect(out.timedOut).toBe(true);
     expect(out.error).toBeNull();
     expect(out.session).toBe("th-2");

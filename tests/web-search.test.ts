@@ -24,6 +24,9 @@ import {
   searchBrave,
   writeSearchStanding,
 } from "../src/web/search.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 const dir = mkdtempSync(join(tmpdir(), "web-search-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));

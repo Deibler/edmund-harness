@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import {
   existsSync,
@@ -12,12 +12,12 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TurnWorkerEntry, reapTurnWorkers } from "../src/model/turn-workers.ts";
+import { until } from "./helpers/wait.ts";
 
 const root = join(import.meta.dir, "..");
 
 // These tests start and kill real processes. Alone they take about two
 // seconds; beside three hundred other test files they need the room.
-setDefaultTimeout(30_000);
 const dirs: string[] = [];
 const groups: number[] = [];
 const children: ChildProcess[] = [];
@@ -84,14 +84,6 @@ function writeDown(dir: string, entry: Partial<TurnWorkerEntry> & { pid: number 
     ...entry,
   };
   writeFileSync(join(dir, `${whole.pid}.json`), JSON.stringify(whole));
-}
-
-async function until(predicate: () => boolean, timeoutMs = 15_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (!predicate()) {
-    if (Date.now() >= deadline) throw new Error("timed out waiting for the process state");
-    await Bun.sleep(25);
-  }
 }
 
 /**

@@ -6,6 +6,9 @@
 import { describe, expect, test } from "bun:test";
 import { Ear, INAUDIBLE, VoiceActivity } from "../src/calls/ear.ts";
 import type { ProviderEvent } from "../src/calls/types.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 const RATE = 16_000;
 

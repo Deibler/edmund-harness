@@ -20,6 +20,9 @@ import type { ToolContext } from "../src/mcp/context.ts";
 import { helperTools } from "../src/mcp/tools/helper.ts";
 import { ChatSite } from "./helpers/chat-site.ts";
 import { PEOPLE, keyOf } from "./helpers/chat-world.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 const ROBIN = PEOPLE.operator.handle;
 const SAM = PEOPLE.friend.handle;

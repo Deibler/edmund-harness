@@ -10,6 +10,9 @@ import { signInNotice } from "../src/webchat/note.ts";
 import { SignInNotices, signInNoticesFor } from "../src/webchat/sign-in-notices.ts";
 import { ChatSite } from "./helpers/chat-site.ts";
 import { PEOPLE, keyOf } from "./helpers/chat-world.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 const ROBIN = keyOf(PEOPLE.operator.handle);
 const SAM = keyOf(PEOPLE.friend.handle);

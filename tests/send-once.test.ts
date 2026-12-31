@@ -27,6 +27,9 @@ import { EchoCache } from "../src/sessions/echo-cache.ts";
 import type { SessionKey } from "../src/sessions/key.ts";
 import { SessionLocks } from "../src/sessions/locks.ts";
 import { StateStore } from "../src/sessions/store.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 const root = mkdtempSync(join(tmpdir(), "send-once-"));
 const sandboxWas = process.env.EDMUND_SANDBOX_ROOT;

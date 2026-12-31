@@ -9,6 +9,9 @@ import { CreditStore } from "../src/credits/store.ts";
 import { computeStripeSignature } from "../src/credits/stripe.ts";
 import { CronStore } from "../src/cron/store.ts";
 import { b64urlEncode } from "../src/portal/token.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 const WHSEC = "whsec_test";
 const DM = "imessage:dm:+15551230001";

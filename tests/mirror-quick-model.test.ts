@@ -8,6 +8,8 @@ import { FallbackQuickModel } from "../integrations/mirror/src/quick-fallback.ts
 import type { QuickModel } from "../integrations/mirror/src/quick-model.ts";
 import { OpencodeQuickModel, findOpencode } from "../integrations/mirror/src/quick-opencode.ts";
 import { serveQuickTools } from "../integrations/mirror/src/quick-tools.ts";
+import { onItsOwnClock } from "./helpers/clock.ts";
+import { until } from "./helpers/wait.ts";
 
 type Script = (onText: (t: string) => void, onTool: () => void) => Promise<string>;
 
@@ -62,11 +64,14 @@ describe("the backup", () => {
     expect(r.b.asked).toHaveLength(1);
   });
 
-  test("answers once when the first says nothing in time", async () => {
-    const r = await run(never);
-    expect(r.heard).toBe("From the backup.");
-    expect(r.both.fallbacks).toBe(1);
-  });
+  test(
+    "answers once when the first says nothing in time",
+    onItsOwnClock(async () => {
+      const r = await run(never);
+      expect(r.heard).toBe("From the backup.");
+      expect(r.both.fallbacks).toBe(1);
+    }),
+  );
 
   test("stays out once a word has been said, even if the first then fails", async () => {
     const r = await run(async (onText) => {
@@ -78,14 +83,17 @@ describe("the backup", () => {
     expect(r.b.asked).toHaveLength(0);
   });
 
-  test("stays out once a tool has started, so nothing is done twice", async () => {
-    const r = await run(async (_, onTool) => {
-      onTool();
-      await Bun.sleep(60);
-      return "";
-    });
-    expect(r.b.asked).toHaveLength(0);
-  });
+  test(
+    "stays out once a tool has started, so nothing is done twice",
+    onItsOwnClock(async () => {
+      const r = await run(async (_, onTool) => {
+        onTool();
+        await Bun.sleep(60);
+        return "";
+      });
+      expect(r.b.asked).toHaveLength(0);
+    }),
+  );
 
   test("is not asked when the person says stop", async () => {
     const a = fake(never);
@@ -114,28 +122,50 @@ describe("the backup", () => {
   });
 });
 
+const GREETING = "Are you there?";
+
 /** An OpenRouter stand-in: a sentence and a timer call, and it keeps each request. */
 function router(reply: (n: number) => object[]) {
   const requests: any[] = [];
+  const greeted: any[] = [];
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     async fetch(req) {
       const body = await req.json().catch(() => null);
       if (!body) return new Response("{}", { status: 404 });
-      requests.push(body);
-      const chunks = reply(requests.length).map(
+      const greeting = JSON.stringify(body.messages.at(-1)).includes(GREETING);
+      (greeting ? greeted : requests).push(body);
+      const deltas = greeting ? [{ content: "Yes." }] : reply(requests.length);
+      const chunks = deltas.map(
         (delta) =>
           `data: ${JSON.stringify({ id: "x", object: "chat.completion.chunk", created: 1, model: "m", choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`,
       );
-      const finish = reply(requests.length).some((d: any) => d.tool_calls) ? "tool_calls" : "stop";
+      const finish = deltas.some((d: any) => d.tool_calls) ? "tool_calls" : "stop";
       const end = `data: ${JSON.stringify({ id: "x", object: "chat.completion.chunk", created: 1, model: "m", choices: [{ index: 0, delta: {}, finish_reason: finish }] })}\n\ndata: [DONE]\n\n`;
       return new Response(chunks.join("") + end, {
         headers: { "content-type": "text/event-stream" },
       });
     },
   });
-  return { requests, url: `http://127.0.0.1:${server.port}/v1`, close: () => server.stop(true) };
+  return {
+    requests,
+    greeted,
+    url: `http://127.0.0.1:${server.port}/v1`,
+    close: () => server.stop(true),
+  };
+}
+
+/**
+ * opencode connects to the tools at the first question and gives that two
+ * seconds. On a busy machine the model is then asked with no tools, and a call
+ * goes nowhere. So it is greeted until it has them.
+ */
+async function withTools(model: QuickModel, stand: ReturnType<typeof router>) {
+  await until(async () => {
+    await model.ask(GREETING, () => {});
+    return stand.greeted.at(-1)?.tools?.length > 0;
+  });
 }
 
 const call = (name: string, args: object) => ({
@@ -169,6 +199,7 @@ describe.skipIf(!findOpencode())("the model through opencode", () => {
     });
     try {
       let heard = "";
+      await withTools(model, stand);
       await model.ask("when do the bins go out", (t) => {
         heard += t;
       });
@@ -179,7 +210,7 @@ describe.skipIf(!findOpencode())("the model through opencode", () => {
       tools.close();
       stand.close();
     }
-  }, 30_000);
+  });
 
   test("offers only the six tools, asks only private hosts, and says it once", async () => {
     const timers: unknown[] = [];
@@ -213,6 +244,7 @@ describe.skipIf(!findOpencode())("the model through opencode", () => {
     try {
       let heard = "";
       let started = 0;
+      await withTools(model, stand);
       const said = await model.ask(
         "ten minutes for the eggs",
         (t) => {
@@ -220,7 +252,7 @@ describe.skipIf(!findOpencode())("the model through opencode", () => {
         },
         () => started++,
       );
-      await Bun.sleep(300);
+      await until(() => timers.length > 0);
       expect(said).toBe("Ten minutes.");
       expect(heard).toBe("Ten minutes.");
       expect(started).toBe(1);
@@ -246,7 +278,7 @@ describe.skipIf(!findOpencode())("the model through opencode", () => {
       tools.close();
       stand.close();
     }
-  }, 30_000);
+  });
 
   test("fails when the model says nothing, so the backup can answer", async () => {
     const ok = () => ({ ok: true, text: "Done." });
@@ -273,5 +305,5 @@ describe.skipIf(!findOpencode())("the model through opencode", () => {
       tools.close();
       stand.close();
     }
-  }, 30_000);
+  });
 });

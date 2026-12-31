@@ -3,13 +3,17 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ToolContext } from "../../../src/mcp/context.ts";
 import type { ToolResult } from "../../../src/mcp/tools/types.ts";
+import { inItsOwnTime } from "../../../tests/helpers/clock.ts";
 import { pixelbarTools } from "../tools.ts";
+
+inItsOwnTime();
 
 // A stand-in for the bar: records what it was asked, answers as the firmware does.
 type Seen = { path: string; auth: string | null; type: string | null; body: unknown };
 const seen: Seen[] = [];
 let answer: { status: number; body: string } = { status: 200, body: '{"ok":true,"result":"ok"}' };
 const bar = Bun.serve({
+  hostname: "127.0.0.1",
   port: 0,
   async fetch(req) {
     seen.push({

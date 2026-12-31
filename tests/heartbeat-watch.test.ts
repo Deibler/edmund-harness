@@ -9,6 +9,9 @@
 import { describe, expect, test } from "bun:test";
 import watchWorker, { RETRY_MS, Watch, type WatchEnv } from "../scripts/heartbeat-watch/worker.ts";
 import { startHeartbeat } from "../src/alerts/heartbeat.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 const MIN = 60_000;
 const SECRET = "test-secret-0123456789";

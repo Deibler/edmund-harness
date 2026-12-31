@@ -43,14 +43,11 @@ returns empty on rich-text bodies makes a delivered message look unsent; check
 
 ## Running the tests: in parallel, with `./` paths
 `bun run test` runs every test file in six worker processes (`--parallel`):
-about 23 s on the Mac mini against 155 s one file at a time (measured
-2026-12-05, 371 files; ten workers were slower, with the daemon running).
-The files' times add up to about 135 s, so the wall time is bounded by that
-over six and by the slowest file, `calls-manager` at 22 s. What makes a file
-slow here is waiting on a real clock: a retry's fixed pause, a supervisor's
-sync interval, a child process that lingers. Give the code a seam for the
-wait rather than shrinking a test's margins (`retryWaitMs` in `probeUrl`,
-`touchThrottleMs` in `SessionLocks`).
+about 30 s on the Mac mini (2026-12-31, 534 files, 6,850 tests; 58 s that
+morning, when 35 files waited for debounces and silences in real time). The
+wall time is bounded by the sum of the files' times over six, and by the
+slowest file. Tests that start Chrome are the slow ones: give them a file of
+their own (Wrapped's three share `_world.ts`).
 
 `bun run test:changed` runs only the files whose imports reach a file
 changed since `origin/main`; it cannot see a test that reads a source file
@@ -63,8 +60,10 @@ only there: in CI and in a worktree its whole-prompt half is skipped, and on
 2026-12-29 it had been failing here since a merge that passed everywhere else.
 
 CI runs the tests as two shards on Macs, each with a worker per core,
-balanced by the last run's file times, and the static checks, the front ends
-and the audit on Linux, all at once (`.github/workflows/ci.yml`). Every
+balanced by both shards' last file times, and the static checks, the front
+ends and the audit on Linux, all at once (`.github/workflows/ci.yml`). Each
+shard works out the split for itself, so the last job checks that every file
+ran in one of them. Every
 install starts from a cache of the downloads: a cold `bun install` took 12 s
 or 367 s depending on the registry that minute.
 
@@ -76,17 +75,48 @@ ffprobe round-trip then fails). Measured 2026-09-23: 30 descriptors by path
 against 14,290 by filter. `tests/test-invocation.test.ts` holds the package
 scripts and CI to it, and reads a CI command only on its first line.
 
-Files run side by side now, so a test must not depend on what another file
-is doing. Two that did were fixed on 2026-12-05. The agent-runner tests read
-the log as soon as the heartbeat was set, and the heartbeat is set by the
-CLI's first line, not by the message they looked for (about one run in six,
-`main` included). The turn detector rendered its speech with `say` at each
-run, and a render made while another `say` runs is different audio: one of
-eight scored 0.44 against the usual 0.73 (its clips are fixtures now).
-`SpeechSidecar`, `evaluateTrigger`, `DataTriggerWatcher`,
-`runRefreshScriptSource`, `RefreshWatcher` and `protectStdout` were known to
-flap under load; none failed in four parallel runs that day, which is too
-few to call them fixed. **Compare the failing set, never the count.**
+## A test may not count on the machine being quick
+In December 2026, 15 of 74 runs in CI failed, and hardly a test failed twice:
+each stopped a change that had not touched it. A CI machine stops a process
+for a second and lets it go on, and everything it was waiting for comes due at
+once. By then "150 ms into the sentence" is after its end, a stand-in that
+"takes 300 ms" has finished, and a test that took 0.1 s here takes 5.3 s.
+
+- **A debounce, a silence, a timer, a retry: a clock of the test's own**
+  (`inItsOwnTime` for a file, `onItsOwnClock` for one test,
+  `tests/helpers/clock.ts`). It moves on only when there is nothing left to
+  do, so a frozen machine freezes it too. It also took `calls-manager` from
+  22 s to 0.3 s. Another process keeps real time: hold the clock still for it
+  with `inNoTime`.
+- **Something that has to happen: `until`** (`tests/helpers/wait.ts`). It has
+  one limit, 30 s, and none to give: a short one saves nothing when the test
+  passes. Twenty files had a copy with a limit of 1 to 4 s; one of them gave
+  up without a word on something that never happened at all.
+- **A stand-in that is busy waits to be let go**, by a file the test writes
+  (`heldAt` in `worker-mid-turn`), not for a number of milliseconds.
+- **Something that must not happen needs a last event to wait for.** On a fast
+  clock "nothing was shown" is true before anything has arrived
+  (`turnIsOver` in `webchat-channel`).
+- **A server a test starts is on `127.0.0.1`.** Without a hostname
+  `Bun.serve({ port: 0 })` is on every address, and macOS then gives another
+  test's server the same port on `127.0.0.1`, which answers in its place: a
+  shelf that has no such answer said 401, once in 16 runs.
+- **How much work something is, is processor time** (`workMs`,
+  `tests/helpers/speed.ts`). On its own clock a file's `performance.now()` says
+  nothing about speed, and the wall clock says what else was running.
+
+`bun run test:stalls [files]` stops the test processes and what they start at
+random moments, seeded, so a failure can be asked for again. CI does it three
+times to every test file a pull request adds or changes, and
+`tests/steady-tests.test.ts` refuses the forms that can be seen by reading: a
+private `until`, a limit under the 180 s every test has (`tests/_setup.ts`), a
+limit on elapsed real time, a server on every address. **When a test fails that
+you did not touch, do not run it again: run it with `test:stalls`.** Three
+failures in two days that looked like this were a fault in the page itself
+(Wrapped's chapters were measured before a late font moved them).
+
+Files run side by side, so a test must not depend on what another file is
+doing either. **Compare the failing set, never the count.**
 
 ## A check that reads source goes blind when the code moves
 Many tests read a source file as text, and some of them say that something is

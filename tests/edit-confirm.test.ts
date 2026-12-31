@@ -3,6 +3,9 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { ChatDb } from "../src/imessage/db.ts";
 import { confirmEdited, confirmUnsent, messageState } from "../src/imessage/edit-confirm.ts";
 import { emptyChatDb } from "./helpers/chat-db.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 /**
  * chat.db is the outcome; the bridge's return value is a claim. These pin the

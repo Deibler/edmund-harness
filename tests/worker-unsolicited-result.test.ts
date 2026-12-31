@@ -28,7 +28,7 @@ function worker(argv: string[]) {
     argv: ["-p", "--input-format", "stream-json", "--output-format", "stream-json", ...argv],
     env: { ...(process.env as Record<string, string>), PATH: `${bin}:${process.env.PATH}` },
     cwd: bin,
-    perTurnIdleMs: 3_000,
+    perTurnIdleMs: 60_000,
     sessionKey: "test:unsolicited",
   });
 }

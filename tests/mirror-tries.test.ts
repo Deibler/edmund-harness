@@ -3,7 +3,8 @@
  * What the numbers for "good" are: tests/mirror-good.md
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { type Kitchen, openKitchen, until } from "./mirror-kitchen.ts";
+import { until } from "./helpers/wait.ts";
+import { type Kitchen, openKitchen } from "./mirror-kitchen.ts";
 
 let kitchen: Kitchen | null = null;
 const open = async (timing?: Parameters<typeof openKitchen>[0]) => {
@@ -27,7 +28,7 @@ describe("it finishes what it was asked", () => {
     k.model.speakTool("Right, the glass is yours.");
     await Bun.sleep(15);
     k.model.closeTool();
-    await until(() => heard(k, "the glass is yours"), 2_000);
+    await until(() => heard(k, "the glass is yours"));
     expect(k.said()).toContain("Right, the glass is yours.");
   });
 
@@ -55,7 +56,7 @@ describe("it finishes what it was asked", () => {
     await Bun.sleep(150);
     expect(k.interrupted).toEqual([]);
     await k.model.answers(work, "The bread recipe is up.");
-    await until(() => heard(k, "bread recipe is up"), 1_500);
+    await until(() => heard(k, "bread recipe is up"));
     expect(heard(k, "bread recipe is up")).toBe(true);
   });
 
@@ -78,14 +79,14 @@ describe("it finishes what it was asked", () => {
     await k.model.answers(turn, "Seven minutes for a firm yolk.");
     const reached = () =>
       heard(k, "Seven minutes") || JSON.stringify(k.frames.slice(from)).includes("Seven minutes");
-    await until(reached, 1_500);
+    await until(reached);
     expect(reached()).toBe(true);
   });
 });
 
 describe("no wake or drop without a sign on the glass", () => {
   const sign = async (k: Kitchen, from: number) => {
-    await until(() => k.signs(from).length > 0, 700);
+    await until(() => k.signs(from).length > 0);
     return k.signs(from).join(" | ");
   };
 
@@ -175,7 +176,7 @@ describe("it answers soon", () => {
     for (let i = 0; i < 8; i += 1) {
       k.model.writes(turn, "Their face feathers funnel quiet sounds toward each ear opening. ");
     }
-    await until(() => heard(k, "by ear"), 1_000);
+    await until(() => heard(k, "by ear"));
     expect(heard(k, "by ear")).toBe(true);
   });
 
@@ -185,7 +186,7 @@ describe("it answers soon", () => {
     const turn = await k.asked();
     k.model.start(turn);
     k.model.tool(turn, "web_search");
-    await until(() => k.said().length > 0, 2_000);
+    await until(() => k.said().length > 0);
     expect(k.said()).not.toHaveLength(0);
   });
 });

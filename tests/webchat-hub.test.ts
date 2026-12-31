@@ -1,6 +1,9 @@
 /** What of an unfinished reply is shown while it is written, and what is looked at first. */
 import { expect, test } from "bun:test";
 import { LiveHub } from "../src/webchat/hub.ts";
+import { inItsOwnTime, ranFor } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 const KEY = "imessage:dm:+15550100001";
 const SECRET = "canary-value-0123456789";
@@ -66,9 +69,10 @@ test("a long run without a space does not hold everyone up", async () => {
   await settled();
   expect(shown()).toBe("so ");
   hub.text(KEY, " o");
-  const asked = performance.now();
+  const before = ranFor();
   await settled();
-  expect(performance.now() - asked).toBeLessThan(500);
+  // Processor time: the clock here moves only when there is nothing to do.
+  expect((ranFor() - before) / 1_000).toBeLessThan(500);
   expect(shown()).toBe(`so ${run} `);
   // The last word is shown once something else begins.
   hub.activity(KEY, "responding");

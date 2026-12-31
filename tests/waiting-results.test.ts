@@ -13,6 +13,9 @@ import { CronStore, fireIdOf } from "../src/cron/store.ts";
 import type { CronJob } from "../src/cron/types.ts";
 import { classifyEvent, withWaitingResults } from "../src/scheduler/fire.ts";
 import { type FireContext, Scheduler } from "../src/scheduler/scheduler.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 const root = mkdtempSync(join(tmpdir(), "waiting-results-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));

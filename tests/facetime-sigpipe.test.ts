@@ -68,5 +68,5 @@ describe("a helper whose daemon hangs up", () => {
     ]);
     expect(built.code).toBe(0);
     expect(await survives(binary, "wire")).toEqual({ out: "EPIPE", signal: null });
-  }, 120_000);
+  });
 });

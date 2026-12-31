@@ -21,7 +21,7 @@ writeFileSync(
 chmodSync(join(dir, "claude"), 0o755);
 
 test("a turn that starts a new thread is not given the process that holds the old one", async () => {
-  const pool = new WorkerPool({ maxWorkers: 2, idleEvictMs: 3_600_000, perTurnIdleMs: 10_000 });
+  const pool = new WorkerPool({ maxWorkers: 2, idleEvictMs: 3_600_000, perTurnIdleMs: 60_000 });
   const env = { ...(process.env as Record<string, string>), PATH: `${dir}:${process.env.PATH}` };
   const stream = ["-p", "--input-format", "stream-json", "--output-format", "stream-json"];
   const content = [{ type: "text", text: "hi" }];
@@ -31,7 +31,7 @@ test("a turn that starts a new thread is not given the process that holds the ol
     const r = await pool.run({
       sessionKey: KEY,
       rebindKey: "k",
-      spawn: { argv, env, cwd: dir, perTurnIdleMs: 10_000, sessionKey: KEY },
+      spawn: { argv, env, cwd: dir, perTurnIdleMs: 60_000, sessionKey: KEY },
       payload: { stdinPayload },
     });
     expect(r.ok).toBe(true);
@@ -48,7 +48,7 @@ test("a turn that starts a new thread is not given the process that holds the ol
   } finally {
     await pool.stop();
   }
-}, 20_000);
+});
 
 test("a reset forgets the thread of the other CLI too", () => {
   const state = new StateStore(dir);

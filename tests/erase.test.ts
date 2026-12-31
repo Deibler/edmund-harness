@@ -52,6 +52,7 @@ import { PlainStore } from "../src/webchat/plain/store.ts";
 import { SentFiles } from "../src/webchat/sent-files.ts";
 import { TaskStore } from "../src/webchat/tasks.ts";
 import { ChatWorld, dmOf, keyOf } from "./helpers/chat-world.ts";
+import { until } from "./helpers/wait.ts";
 
 type Someone = { key: string; handle: string; chat: string; mark: string };
 const ALFA: Someone = {
@@ -520,9 +521,6 @@ const isAlive = (pid: number) => {
   } catch {
     return false;
   }
-};
-const until = async (is: () => boolean) => {
-  for (let i = 0; i < 200 && !is(); i++) await Bun.sleep(10);
 };
 const WAIT = "while :; do sleep 0.02; done";
 

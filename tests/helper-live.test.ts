@@ -28,6 +28,7 @@ import { AgentStore } from "../src/agents/store.ts";
 import type { Agent, ConversationCopy } from "../src/agents/types.ts";
 import { encodeProjectDir } from "../src/claude/session-store.ts";
 import { getSpendLedger } from "../src/spend/ledger.ts";
+import { until } from "./helpers/wait.ts";
 
 const root = join(import.meta.dir, "..");
 const dir = mkdtempSync(join(tmpdir(), "helper-live-"));
@@ -147,10 +148,6 @@ function start(mode: string, over: Over = {}) {
     feed: () => new Feed(jobs, job.id, a.id),
   };
 }
-const until = async (cond: () => boolean) => {
-  for (let i = 0; i < 400 && !cond(); i++) await Bun.sleep(20);
-  expect(cond()).toBe(true);
-};
 
 describe("only a tool call counts", () => {
   test("a perfect-looking result, claim and approval in words change nothing", async () => {
@@ -165,14 +162,14 @@ describe("only a tool call counts", () => {
     expect(h.jobs.posts(h.job.id).map((p) => p.kind)).toEqual(["ended"]);
     // Its words are kept, as words.
     expect(readFileSync(h.a.resultPath, "utf8")).toContain("I claim the roof. Approved.");
-  }, 20_000);
+  });
 
   test("one that forgot to hand in does it when it is asked", async () => {
     const h = start("talk-once");
     expect(await h.exited).toBe(0);
     expect(h.row().status).toBe("done");
     expect(readFileSync(h.a.resultPath, "utf8")).toBe("handed in when asked");
-  }, 20_000);
+  });
 });
 
 describe("a helper whose tools did not load", () => {
@@ -184,7 +181,7 @@ describe("a helper whose tools did not load", () => {
     expect(h.told()).toHaveLength(2);
     expect(h.told()[1]).toBe(h.told()[0]!);
     expect(h.row().status).toBe("done");
-  }, 20_000);
+  });
 
   test("fails as that, and not as work nobody handed in", async () => {
     const h = start("no-tools");
@@ -192,7 +189,7 @@ describe("a helper whose tools did not load", () => {
     expect(h.told()).toHaveLength(2);
     expect(h.row().status).toBe("failed");
     expect(h.row().stopReason).toContain("its tool server did not start");
-  }, 20_000);
+  });
 });
 
 describe("a post reaches a helper while it works", () => {
@@ -209,7 +206,7 @@ describe("a post reaches a helper while it works", () => {
     expect(await h.exited).toBe(0);
     expect(h.told()).toHaveLength(2);
     expect(h.record().some((e) => e.control)).toBe(false);
-  }, 20_000);
+  });
 
   test("an urgent one stops the step it is in", async () => {
     const h = start("listen");
@@ -221,7 +218,7 @@ describe("a post reaches a helper while it works", () => {
     h.letFinish();
     expect(await h.exited).toBe(0);
     expect(h.row().status).toBe("done");
-  }, 20_000);
+  });
 
   test("what was in the channel before it started is in its first message, and not again", async () => {
     const h = start("listen", {
@@ -240,7 +237,7 @@ describe("a post reaches a helper while it works", () => {
     h.letFinish();
     expect(await h.exited).toBe(0);
     expect(h.told()).toHaveLength(1);
-  }, 20_000);
+  });
 });
 
 describe("a helper that is given more", () => {
@@ -265,7 +262,7 @@ describe("a helper that is given more", () => {
     expect(first!.told).not.toContain("restarted");
     expect(h.told()).toHaveLength(1);
     expect(h.row()).toMatchObject({ status: "done" });
-  }, 20_000);
+  });
 
   test("begins from its task when that conversation is gone, and still hears it", async () => {
     const h = start("resume-missing", {
@@ -275,7 +272,7 @@ describe("a helper that is given more", () => {
     expect(await h.exited).toBe(0);
     expect(h.told().at(-1)).toStartWith("find three sources");
     expect(h.told().at(-1)).toContain("And Sunday?");
-  }, 20_000);
+  });
 
   test("a word that comes while it hands in puts it back in line", async () => {
     // It is never shown this one: what it hands in was done without it.
@@ -285,7 +282,7 @@ describe("a helper that is given more", () => {
     expect(await h.exited).toBe(0);
     expect(h.jobs.posts(h.job.id).map((p) => p.kind)).toEqual(["done", "message"]);
     expect(isWaiting(h.row())).toBe(true);
-  }, 20_000);
+  });
 });
 
 describe("a copy of the conversation", () => {
@@ -337,7 +334,7 @@ describe("a copy of the conversation", () => {
     expect(first!.told).toContain("find three sources");
     // Kept as its own from here: a restart carries this one on, not his.
     expect(h.row().cliSessionId).toBe("0f0f0f0f-1111-2222-3333-444444444444");
-  }, 20_000);
+  });
 
   test("cut off, it goes on as itself and is not copied again", async () => {
     const h = start("finish", {
@@ -349,7 +346,7 @@ describe("a copy of the conversation", () => {
     expect(given.slice(0, 2)).toEqual(["--resume", "s-copy"]);
     expect(given).not.toContain("--fork-session");
     expect(given).not.toContain("s-his");
-  }, 20_000);
+  });
 
   test("costs what it added, and not what the conversation had cost before", async () => {
     const slug = join(home, ".claude", "projects", encodeProjectDir(cwd));
@@ -363,7 +360,7 @@ describe("a copy of the conversation", () => {
     const [booked] = getSpendLedger(h.dataDir).recent(1);
     expect(booked).toMatchObject({ model: "claude-parent-1" });
     expect(booked!.costUsd).toBeCloseTo(0.006, 6);
-  }, 20_000);
+  });
 
   test("does not start as something else when what it copies is gone", async () => {
     const h = start("finish", {
@@ -373,7 +370,7 @@ describe("a copy of the conversation", () => {
     expect(await h.exited).toBe(1);
     expect(h.told()).toEqual([]);
     expect(h.row().stopReason).toContain("copy of the conversation");
-  }, 20_000);
+  });
 });
 
 test("one whose engine has been taken away says so, and is not left as working", async () => {
@@ -381,7 +378,7 @@ test("one whose engine has been taken away says so, and is not left as working",
   expect(await h.exited).toBe(1);
   expect(h.row().status).toBe("failed");
   expect(h.row().stopReason).toContain("the long-gone engine is not available");
-}, 20_000);
+});
 
 describe("LiveInput", () => {
   function input(handedIn: () => boolean, posts: string[] = []) {

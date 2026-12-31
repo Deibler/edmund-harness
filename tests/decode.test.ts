@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { decodeMessageText } from "../src/imessage/decode.ts";
+import { workMs } from "./helpers/speed.ts";
 
 /**
  * Build a typedstream-shaped attributedBody:
@@ -210,8 +211,10 @@ describe("decodeMessageText", () => {
     // reading before 2026-12-23, and an open page read fifty at every change.
     const slow = `NSString${"\u00c1>>".repeat(4)}`.repeat(1_100);
     const body = realAttributedBody(slow);
-    const started = performance.now();
-    for (let i = 0; i < 20; i++) expect(decodeMessageText(null, body)).toBe(slow);
-    expect(performance.now() - started).toBeLessThan(100);
+    expect(decodeMessageText(null, body)).toBe(slow);
+    const reading = workMs(() => {
+      for (let i = 0; i < 20; i++) decodeMessageText(null, body);
+    });
+    expect(reading).toBeLessThan(200);
   });
 });
