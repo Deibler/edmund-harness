@@ -71,18 +71,17 @@ async function firesWhenLate(gracePeriodMs: number | null, lateMs: number): Prom
     paths: { data_dir: dataDir },
   });
   const unused = {} as never;
-  await fireJob(
-    job,
+  await fireJob(job, {
     config,
     state,
-    new EchoCache(),
-    { notify: async () => {} } as never,
-    new SessionLocks(),
+    echoes: new EchoCache(),
+    alert: { notify: async () => {} } as never,
+    locks: new SessionLocks(),
     crons,
-    unused,
-    () => ({ participants: [], lines: [] }),
-    { run },
-  );
+    ghostPrefs: unused,
+    recentThread: () => ({ participants: [], lines: [] }),
+    run,
+  });
   return ran;
 }
 

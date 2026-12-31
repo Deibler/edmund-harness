@@ -227,18 +227,17 @@ describe("while blocked, and after", () => {
     // One already handed on when the block came goes back where it was.
     crons.claimFire(sams, Date.now());
     const never = {} as never;
-    await fireJob(
-      sams,
-      config(),
-      never,
-      never,
-      never,
-      never,
+    await fireJob(sams, {
+      config: config(),
+      state: never,
+      echoes: never,
+      alert: never,
+      locks: never,
       crons,
-      never,
-      () => ({ participants: [], lines: [] }),
-      { run: () => Promise.reject(new Error("a turn ran")) },
-    );
+      ghostPrefs: never,
+      recentThread: () => ({ participants: [], lines: [] }),
+      run: () => Promise.reject(new Error("a turn ran")),
+    });
     expect(crons.nextDue()?.id).toBe(robins.id);
     unblock();
     expect(crons.nextDue()?.id).toBe(sams.id);

@@ -351,23 +351,16 @@ async function main() {
     onFire: (job, context) =>
       fireJob(
         job,
-        config,
-        state,
-        echoes,
-        alert,
-        locks,
-        crons,
-        outreach.prefs,
-        (key, guid, sinceMs) => wakeThread(key, guid, deps, sinceMs),
         {
-          chatDb,
+          ...core,
+          ghostPrefs: outreach.prefs,
+          recentThread: (key, guid, sinceMs) => wakeThread(key, guid, deps, sinceMs),
           smsHistory: deps.sms?.history,
-          cutOff: context.cutOff,
-          takeWaiting: context.takeWaiting,
           stopping: () => shuttingDown,
           queuedCount: (key) => pipeline.queuedCount(key),
           website,
         },
+        context,
       ),
     onError: (err) =>
       log.error("sched", "a scheduled job failed outside its own handling", {

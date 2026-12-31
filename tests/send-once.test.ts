@@ -248,24 +248,21 @@ describe("a queued retry", () => {
     });
     await Promise.all([
       turn,
-      fireJob(
-        job,
-        config(),
+      fireJob(job, {
+        config: config(),
         state,
-        { recordSent: () => {} } as never,
-        { notify: async () => {} } as never,
+        echoes: { recordSent: () => {} } as never,
+        alert: { notify: async () => {} } as never,
         locks,
         crons,
-        unused,
-        () => ({ participants: [], lines: [] }),
-        {
-          run: async () => {
-            asked++;
-            return ended("KEEP_QUIET");
-          },
-          smsHistory: () => [],
-        } as never,
-      ),
+        ghostPrefs: unused,
+        recentThread: () => ({ participants: [], lines: [] }),
+        run: async () => {
+          asked++;
+          return ended("KEEP_QUIET");
+        },
+        smsHistory: () => [],
+      } as never),
     ]);
     return asked;
   }

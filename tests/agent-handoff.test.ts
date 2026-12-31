@@ -251,26 +251,23 @@ describe("a fired job with an agent", () => {
       turns.push(JSON.stringify(args));
       return { ok: true, reply: "", claudeSessionId: "s" };
     }) as unknown as typeof runModel;
-    await fireJob(
-      job,
-      configFor(dataDir),
+    await fireJob(job, {
+      config: configFor(dataDir),
       state,
-      new EchoCache(),
-      { notify: async () => {} } as never,
-      new SessionLocks(),
+      echoes: new EchoCache(),
+      alert: { notify: async () => {} } as never,
+      locks: new SessionLocks(),
       crons,
-      {} as never,
-      () => ({ participants: [], lines: [] }),
-      {
-        run,
-        dispatchAgent: async (args) => {
-          dispatched.push(args.task);
-          expect(args.handoff).toEqual(GROK);
-          const r = dispatch(args.task);
-          return r.ok ? { ok: true, agent: {} as never } : r;
-        },
+      ghostPrefs: {} as never,
+      recentThread: () => ({ participants: [], lines: [] }),
+      run,
+      dispatchAgent: async (args) => {
+        dispatched.push(args.task);
+        expect(args.handoff).toEqual(GROK);
+        const r = dispatch(args.task);
+        return r.ok ? { ok: true, agent: {} as never } : r;
       },
-    );
+    });
     return { turns, dispatched };
   }
 

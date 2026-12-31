@@ -106,18 +106,21 @@ async function fire(
   const unused = {} as never;
   await fireJob(
     job,
-    config,
-    state,
-    unused,
-    { notify: async () => {} } as never,
-    new SessionLocks(),
-    crons,
-    unused,
-    () => ({ participants: [], lines: ["Sam · Fri 9:01 AM: are we still on for today?"] }),
     {
+      config,
+      state,
+      echoes: unused,
+      alert: { notify: async () => {} } as never,
+      locks: new SessionLocks(),
+      crons,
+      ghostPrefs: unused,
+      recentThread: () => ({
+        participants: [],
+        lines: ["Sam · Fri 9:01 AM: are we still on for today?"],
+      }),
       run,
       chatDb: chatDbWith(opts.sms ? [] : sent),
-      cutOff: opts.cutOff,
+
       smsHistory: (id) => {
         if (id !== key.split(":").pop()) return [];
         return [
@@ -127,6 +130,7 @@ async function fire(
         ] as import("../src/imessage/history.ts").HistoryLine[];
       },
     },
+    { cutOff: opts.cutOff },
   );
   return { job, input: seen[0]! };
 }

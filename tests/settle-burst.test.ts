@@ -174,18 +174,17 @@ async function fire(systemEvent: string, run: Run) {
   });
   crons.claimFire(job, Date.now());
   const unused = {} as never;
-  await fireJob(
-    job,
-    config(),
+  await fireJob(job, {
+    config: config(),
     state,
-    new EchoCache(),
-    { notify: async () => {} } as never,
-    new SessionLocks(),
+    echoes: new EchoCache(),
+    alert: { notify: async () => {} } as never,
+    locks: new SessionLocks(),
     crons,
-    unused,
-    () => ({ participants: [], lines: [] }),
-    { run },
-  );
+    ghostPrefs: unused,
+    recentThread: () => ({ participants: [], lines: [] }),
+    run,
+  });
 }
 
 describe("an inbound-retry fire", () => {

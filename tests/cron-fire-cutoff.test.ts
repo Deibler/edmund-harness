@@ -76,15 +76,19 @@ async function fire(run: Run, opts: { cutOff?: boolean; stopping?: boolean } = {
   const unused = {} as never;
   await fireJob(
     job,
-    config,
-    state,
-    unused,
-    { notify: async (alert: unknown) => void alerts.push(alert) } as never,
-    new SessionLocks(),
-    crons,
-    unused,
-    () => ({ participants: [], lines: [] }),
-    { run, cutOff: opts.cutOff, stopping: () => opts.stopping === true },
+    {
+      config,
+      state,
+      echoes: unused,
+      alert: { notify: async (alert: unknown) => void alerts.push(alert) } as never,
+      locks: new SessionLocks(),
+      crons,
+      ghostPrefs: unused,
+      recentThread: () => ({ participants: [], lines: [] }),
+      run,
+      stopping: () => opts.stopping === true,
+    },
+    { cutOff: opts.cutOff },
   );
   return { job, record: () => crons.firesInFlight().find((f) => f.fireId === fireIdOf(job)) };
 }
@@ -181,6 +185,8 @@ describe("how the daemon is wired for it", () => {
       expect(body.indexOf(teardown)).toBeGreaterThan(told);
     }
     expect(main).toContain("stopping: () => shuttingDown");
-    expect(main).toContain("cutOff: context.cutOff");
+    // What the scheduler knows of this fire, cut off or not, goes with it.
+    const fired = main.slice(main.indexOf("onFire: (job, context) =>"));
+    expect(fired.slice(0, fired.indexOf("onError:"))).toMatch(/\n\s+context,\n\s+\),\n/);
   });
 });

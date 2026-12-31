@@ -261,7 +261,15 @@ describe("the scheduled message is only a fallback", () => {
       }) as unknown as CronJob;
     const unused = {} as never;
     const run = (p: Ideation) =>
-      fireJob(job(p), w.config(), state as never, unused, unused, unused, unused, unused, unused, {
+      fireJob(job(p), {
+        config: w.config(),
+        state: state as never,
+        echoes: unused,
+        alert: unused,
+        locks: unused,
+        crons: unused,
+        ghostPrefs: unused,
+        recentThread: unused,
         chatDb: w.chatDb,
       });
     await run(given);
