@@ -280,7 +280,7 @@ function buildSearchSql(f: SearchFilters, limit: number, beforeRowId?: number) {
     params.push(f.senderHandle);
   }
   if (beforeRowId !== undefined) {
-    clauses.push("m.ROWID < ?");
+    clauses.push("cmj.message_id < ?");
     params.push(beforeRowId);
   }
   params.push(limit);
@@ -294,7 +294,7 @@ function buildSearchSql(f: SearchFilters, limit: number, beforeRowId?: number) {
     JOIN chat c                ON c.ROWID = cmj.chat_id
     LEFT JOIN handle h         ON h.ROWID = m.handle_id
     WHERE ${clauses.join(" AND ")}
-    ORDER BY m.ROWID DESC
+    ORDER BY cmj.message_id DESC
     LIMIT ?
   `;
   return { sql, params };

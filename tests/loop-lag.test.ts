@@ -104,6 +104,21 @@ describe("how busy the thread was over a window", () => {
     expect(line.text).toContain("sync_spawns=osascript:");
   });
 
+  test("the longest hold says when it was", () => {
+    const m = windowed();
+    const before = Date.now();
+    m.fireAfter(900);
+    const after = Date.now();
+    m.fireAfter(300);
+    for (let t = 0; t < 600_000; t += 100) m.fireAfter(100);
+    const [w] = m.windows;
+    expect(w!.maxMs).toBe(800);
+    expect(w!.maxAtMs).toBeGreaterThanOrEqual(before);
+    expect(w!.maxAtMs).toBeLessThanOrEqual(after);
+    const at = new Date(w!.maxAtMs).toISOString().slice(11, 23);
+    expect(describeWindow(w!).text).toContain(`max_ms=800 max_at=${at}Z window_s=`);
+  });
+
   test("a quiet thread with ordinary timer jitter reads as idle", () => {
     const m = windowed();
     for (let t = 0; t <= 600_000; t += 103) m.fireAfter(103);

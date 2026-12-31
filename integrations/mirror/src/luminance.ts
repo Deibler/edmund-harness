@@ -1,8 +1,8 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inflateSync } from "node:zlib";
+import { runCommand } from "../../../src/util/run-command.ts";
 
 /**
  * How bright an image will be on the glass, decided before it gets there.
@@ -61,7 +61,7 @@ export type LuminanceProfile = {
 };
 
 /** Sample an image down to a grid and describe how bright it is. */
-export function luminanceProfile(filePath: string): LuminanceProfile | null {
+export async function luminanceProfile(filePath: string): Promise<LuminanceProfile | null> {
   let dir: string | null = null;
   try {
     dir = mkdtempSync(join(tmpdir(), "mirror-luma-"));
@@ -73,9 +73,9 @@ export function luminanceProfile(filePath: string): LuminanceProfile | null {
     // format and merely honours the .png filename, so every JPEG came back as
     // a JPEG called sample.png — which the decoder below correctly refused,
     // making every photograph "unmeasurable" and every measurement a no-op.
-    execFileSync(
-      "sips",
+    await runCommand(
       [
+        "sips",
         "-s",
         "format",
         "png",
@@ -86,7 +86,7 @@ export function luminanceProfile(filePath: string): LuminanceProfile | null {
         sample,
         filePath,
       ],
-      { stdio: "ignore", timeout: 10_000 },
+      { timeoutMs: 10_000 },
     );
     const pixels = decodeSmallPng(readFileSync(sample));
     if (!pixels || pixels.length === 0) return null;
@@ -112,8 +112,8 @@ export function luminanceProfile(filePath: string): LuminanceProfile | null {
  * believe one or the other should not have that overwritten by a guess
  * wearing the same type.
  */
-export function measuredTreatment(filePath: string): ImageTreatment | null {
-  const profile = luminanceProfile(filePath);
+export async function measuredTreatment(filePath: string): Promise<ImageTreatment | null> {
+  const profile = await luminanceProfile(filePath);
   if (profile === null) return null;
   return profile.white >= PAPER_FRACTION || profile.mean >= PAPER_MEAN ? "chart" : "photo";
 }

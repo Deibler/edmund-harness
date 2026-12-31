@@ -384,7 +384,7 @@ export async function prepareReel(deps: Deps): Promise<Prepared> {
         if (bytes.length < 20_000 || bytes.length > 12_000_000) continue;
         writeFileSync(raw, bytes);
         const crop = fit(await look(raw), stories.length);
-        if (!crop || measuredTreatment(raw) === "chart") continue;
+        if (!crop || (await measuredTreatment(raw)) === "chart") continue;
         await run(
           "ffmpeg",
           [

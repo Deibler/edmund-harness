@@ -166,7 +166,7 @@ export async function prepareResting(deps: RestingDeps): Promise<"shown" | "none
         if (bytes.length < 20_000 || bytes.length > 12_000_000) continue;
         writeFileSync(raw, bytes);
         const crop = restingCrop(await look(raw));
-        if (!crop || measuredTreatment(raw) === "chart") continue;
+        if (!crop || (await measuredTreatment(raw)) === "chart") continue;
         await run(
           "ffmpeg",
           [

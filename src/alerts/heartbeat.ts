@@ -1,4 +1,3 @@
-import { every } from "../util/every.ts";
 /**
  * Beats to the watch outside the Mac (`scripts/heartbeat-watch/worker.ts`).
  *
@@ -11,6 +10,7 @@ import { every } from "../util/every.ts";
  * A failed beat is said once, and its end once; the watch, not this file,
  * decides what a run of them means.
  */
+import { every } from "../util/every.ts";
 import { log } from "../util/log.ts";
 
 type Fetcher = (input: string, init?: RequestInit) => Promise<Response>;

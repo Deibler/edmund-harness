@@ -60,7 +60,7 @@ export async function publishMirrorAsset(
   // and not re-derived per render. A map is a white field with a little ink on
   // it and a photograph is not, and that difference is worth nearly three
   // stops of brightness on a mirror in a dark room.
-  const treatment = mime.startsWith("image/") ? measuredTreatment(filePath) : null;
+  const treatment = mime.startsWith("image/") ? await measuredTreatment(filePath) : null;
   const hash = createHash("sha256").update(bytes).digest("hex").slice(0, 24);
   const safeExt = /^[.][a-z0-9]{1,8}$/.test(ext) ? ext : "";
   const name = `${hash}${safeExt}`;

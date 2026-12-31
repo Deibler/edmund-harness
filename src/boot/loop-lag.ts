@@ -1,4 +1,3 @@
-import { every } from "../util/every.ts";
 /**
  * Says so when the daemon's main thread stops for a while.
  *
@@ -21,6 +20,7 @@ import { every } from "../util/every.ts";
  * (2026-12-02 and 12-03), every stop under the threshold above, and nothing
  * said so.
  */
+import { every } from "../util/every.ts";
 
 export type LoopLagOptions = {
   intervalMs?: number;
@@ -47,6 +47,8 @@ export type LoopWindow = {
   share: number;
   /** The longest single hold. */
   maxMs: number;
+  /** When it ended, in Unix ms, to look up what else the logs have for that moment. */
+  maxAtMs: number;
   /** Synchronous child processes in the window, by command, longest first. */
   spawns: { command: string; count: number; ms: number }[];
 };
@@ -62,7 +64,7 @@ export function describeWindow(w: LoopWindow): { text: string; warn: boolean } {
     .slice(0, 3)
     .map((s) => `${s.command}:${s.count}x/${Math.round(s.ms)}ms`)
     .join(",");
-  const text = `[loop] busy share=${(w.share * 100).toFixed(1)}% busy_ms=${Math.round(w.busyMs)} max_ms=${Math.round(w.maxMs)} window_s=${Math.round(w.ms / 1000)}${top ? ` sync_spawns=${top}` : ""}`;
+  const text = `[loop] busy share=${(w.share * 100).toFixed(1)}% busy_ms=${Math.round(w.busyMs)} max_ms=${Math.round(w.maxMs)}${w.maxMs > 0 ? ` max_at=${new Date(w.maxAtMs).toISOString().slice(11, 23)}Z` : ""} window_s=${Math.round(w.ms / 1000)}${top ? ` sync_spawns=${top}` : ""}`;
   return { text, warn: w.share >= BUSY_WARN_SHARE };
 }
 
@@ -77,6 +79,7 @@ export class LoopLagMonitor {
   private windowStart = 0;
   private busyMs = 0;
   private maxMs = 0;
+  private maxAtMs = 0;
   private spawns = new Map<string, { count: number; ms: number }>();
 
   constructor(private readonly options: LoopLagOptions) {
@@ -111,7 +114,10 @@ export class LoopLagMonitor {
     }
     if (late > JITTER_MS) {
       this.busyMs += late - JITTER_MS;
-      this.maxMs = Math.max(this.maxMs, late);
+      if (late > this.maxMs) {
+        this.maxMs = late;
+        this.maxAtMs = Date.now();
+      }
     }
     const elapsed = now - this.windowStart;
     if (elapsed >= this.windowMs) {
@@ -120,6 +126,7 @@ export class LoopLagMonitor {
         busyMs: this.busyMs,
         share: this.busyMs / elapsed,
         maxMs: this.maxMs,
+        maxAtMs: this.maxAtMs,
         spawns: [...this.spawns]
           .map(([command, v]) => ({ command, ...v }))
           .sort((a, b) => b.ms - a.ms),

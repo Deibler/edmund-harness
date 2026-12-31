@@ -201,9 +201,9 @@ function openAssistantQuestion(
          FROM message m
          JOIN chat_message_join cmj ON cmj.message_id = m.ROWID
          JOIN chat c ON c.ROWID = cmj.chat_id
-        WHERE c.guid = ? AND m.is_from_me = 1 AND m.ROWID < ?
+        WHERE c.guid = ? AND m.is_from_me = 1 AND cmj.message_id < ?
           AND (m.associated_message_type IS NULL OR m.associated_message_type = 0)
-        ORDER BY m.ROWID DESC LIMIT 1`,
+        ORDER BY cmj.message_id DESC LIMIT 1`,
     )
     .get(chatGuid, beforeRowId);
   if (!last) return null;
@@ -263,9 +263,9 @@ const ENGAGED_SQL = `
     JOIN chat_message_join cmj ON cmj.message_id = m.ROWID
     JOIN chat c ON c.ROWID = cmj.chat_id
     LEFT JOIN message p ON p.guid = m.thread_originator_guid
-   WHERE c.guid = ? AND m.ROWID < ? AND m.is_from_me = 0
+   WHERE c.guid = ? AND cmj.message_id < ? AND m.is_from_me = 0
      AND (m.associated_message_type IS NULL OR m.associated_message_type = 0)
-   ORDER BY m.ROWID DESC
+   ORDER BY cmj.message_id DESC
    LIMIT 200`;
 
 /**
