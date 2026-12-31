@@ -4,21 +4,18 @@
  * message from it; and the thread set aside on the other CLI stayed.
  */
 import { afterAll, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resetConversation } from "../dashboard/server/services/portalData.ts";
 import { WorkerPool } from "../src/claude/pool.ts";
 import { StateStore } from "../src/sessions/store.ts";
+import { standIn } from "./helpers/stand-in.ts";
 
 const KEY = "imessage:dm:+15550100001";
 const dir = mkdtempSync(join(tmpdir(), "forgotten-thread-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
-writeFileSync(
-  join(dir, "claude"),
-  `#!/bin/sh\nexec "${process.execPath}" "${join(import.meta.dir, "fixtures", "fake-claude-resume.ts")}" "$@"\n`,
-);
-chmodSync(join(dir, "claude"), 0o755);
+standIn(join(dir, "claude"), "fake-claude-resume.ts");
 
 test("a turn that starts a new thread is not given the process that holds the old one", async () => {
   const pool = new WorkerPool({ maxWorkers: 2, idleEvictMs: 3_600_000, perTurnIdleMs: 60_000 });

@@ -25,6 +25,7 @@
     "tests/**/*.ts"
   ],
   "ignoreBinaries": [
+    "clang",
     "tail",
     "vite",
     "ffmpeg",

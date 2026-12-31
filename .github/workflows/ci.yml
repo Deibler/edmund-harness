@@ -12,13 +12,14 @@ concurrency:
 # The jobs run side by side; "typecheck, lint, tests" at the end is the one
 # the branch rules require, and it passes only when every one of them did.
 #
-# Measured on 2026-12-05, before this layout: one job, 3.5 to 18.7 minutes.
-# The tests were 157 to 172 s of it, run one file after another on a
-# three-core runner. The rest was downloads: `bun install` took 12 s or
-# 367 s and a dashboard install up to 425 s, depending on the registry that
-# minute. So the tests run as two shards, each with a worker per core
-# (--parallel), balanced and ordered by the last runs' file times
-# (--timings), and every install starts from a cache of the downloads.
+# A pull request runs the test files that would read something else than when
+# they last passed, in it or on main, and main runs all of them after every
+# merge. "plan" decides, "checks" keeps what the machines found. How it can
+# know, and what it does when it cannot, is in docs/development.md.
+#
+# Every install starts from a cache of the downloads: `bun install` took 12 s
+# or 367 s, and a dashboard install up to 425 s, depending on the registry that
+# minute (2026-12-05).
 #
 # Only the tests need a Mac (say, sips, afconvert, swiftc, the bridge's
 # dylib). The static checks, the front ends and the audit run on Linux and
@@ -34,14 +35,59 @@ env:
   BUN_VERSION: "1.4.5"
 
 jobs:
+  plan:
+    name: which tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      machines: ${{ steps.choose.outputs.machines }}
+      steady: ${{ steps.choose.outputs.steady }}
+    defaults:
+      run:
+        working-directory: edmund-harness
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: edmund-harness
+          # A pull request is checked out as its merge: with main's side of it,
+          # to tell which test files it changes.
+          fetch-depth: 2
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - name: What passed on main
+        uses: actions/cache/restore@v6
+        with:
+          path: known/main.json
+          key: test-cache-main-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: test-cache-main-
+      - name: What passed in this pull request
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v6
+        with:
+          path: known/pr.json
+          key: test-cache-pr-${{ github.event.number }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: test-cache-pr-${{ github.event.number }}-
+      - name: Choose
+        id: choose
+        run: bun scripts/test-cache/plan.ts choose --known=../known --out=../plan ${{ github.event_name == 'push' && '--all' || '' }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: plan
+          path: plan
+          overwrite: true
+          retention-days: 7
+
   tests:
-    name: tests (${{ matrix.shard }}/2)
+    name: tests (${{ matrix.machine }})
+    needs: plan
+    if: needs.plan.outputs.machines != '[]'
     runs-on: macos-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        machine: ${{ fromJSON(needs.plan.outputs.machines) }}
     defaults:
       run:
         working-directory: edmund-harness
@@ -72,51 +118,35 @@ jobs:
       # placeholder keys, every optional subsystem off.
       - name: Configure
         run: cp config.example.toml config.toml
-      # Bun splits the files by how long each took. A shard measures only its
-      # own, so it saves those by themselves and reads the other's too. Until
-      # 2026-12-31 both read whichever was saved last, half the times were
-      # unknown, and one shard took twice as long as the other.
-      - name: Times of the first shard's files
-        uses: actions/cache/restore@v6
+      - uses: actions/download-artifact@v8
         with:
-          path: test-times/1.json
-          key: test-times-1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: test-times-1-
-      - name: Times of the second shard's files
-        uses: actions/cache/restore@v6
-        with:
-          path: test-times/2.json
-          key: test-times-2-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: test-times-2-
-      # On one line: tests/test-invocation.test.ts reads it, to hold every
-      # path to the ./ form.
+          name: plan
+          path: plan
       - name: Tests
         env:
-          SHARD: ${{ matrix.shard }}
-          OTHER: ${{ matrix.shard == 1 && 2 || 1 }}
+          MACHINE: ${{ matrix.machine }}
         run: |
-          mkdir -p ../test-times
-          bun test --parallel --shard=$SHARD/2 --timings=../test-times/$SHARD.json --timings=../test-times/$OTHER.json --update-timings ./tests/ ./integrations/
-      - name: Keep this shard's times
-        uses: actions/cache/save@v6
-        with:
-          path: test-times/${{ matrix.shard }}.json
-          key: test-times-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
-      - name: Say which files ran
+          mkdir -p ../ran
+          bun scripts/test-cache/run.ts --plan=../plan/plan.json --machine=$MACHINE --out=../ran/$MACHINE.json
+      # Of a run that failed too: what passed in it need not run again.
+      - name: What passed, and what it read
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
-          name: ran-${{ matrix.shard }}
-          path: test-times/${{ matrix.shard }}.json
+          name: ran-${{ matrix.machine }}
+          path: ran
           overwrite: true
-          retention-days: 1
+          retention-days: 7
 
   # A test that counts on the machine being quick passes when it is written and
   # fails weeks later in a change that never touched it. So the test files a
   # pull request adds or changes are run a few times with their processes
   # stopped at random, and such a test fails in the pull request that wrote it.
+  # One that got through it is not run so again until something it reads changes.
   steady:
     name: changed tests on a machine that stops
-    if: github.event_name == 'pull_request'
+    needs: plan
+    if: needs.plan.outputs.steady != '0'
     runs-on: macos-latest
     timeout-minutes: 20
     defaults:
@@ -126,50 +156,29 @@ jobs:
       - uses: actions/checkout@v7
         with:
           path: edmund-harness
-          fetch-depth: 0
-      - name: Changed test files
-        id: changed
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          git diff --name-only --diff-filter=AMR "$BASE...HEAD" -- 'tests/*.test.ts' 'integrations/*.test.ts' | sed 's|^|./|' > ../changed-tests.txt
-          cat ../changed-tests.txt
-          echo "count=$(wc -l < ../changed-tests.txt | tr -d ' ')" >> "$GITHUB_OUTPUT"
       - uses: oven-sh/setup-bun@v2
-        if: steps.changed.outputs.count != '0'
         with:
           bun-version: ${{ env.BUN_VERSION }}
       - name: Download cache
-        if: steps.changed.outputs.count != '0'
         uses: actions/cache@v6
         with:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ hashFiles('edmund-harness/bun.lock') }}
           restore-keys: bun-${{ runner.os }}-
       - name: Install
-        if: steps.changed.outputs.count != '0'
         run: |
           bun install --frozen-lockfile
           (cd dashboard/user-web && bun install --frozen-lockfile --ignore-scripts)
           cp config.example.toml config.toml
-      - name: Times of the first shard's files
-        if: steps.changed.outputs.count != '0'
-        uses: actions/cache/restore@v6
+      - uses: actions/download-artifact@v8
         with:
-          path: test-times/1.json
-          key: test-times-1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: test-times-1-
-      - name: Times of the second shard's files
-        if: steps.changed.outputs.count != '0'
-        uses: actions/cache/restore@v6
-        with:
-          path: test-times/2.json
-          key: test-times-2-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: test-times-2-
+          name: plan
+          path: plan
       - name: Run them, stopping and starting
-        if: steps.changed.outputs.count != '0'
         # Five workers on three cores: a third of them are held at any moment.
-        run: xargs bun scripts/test-stalls.ts --rounds=3 --workers=5 --timings=../test-times/1.json --timings=../test-times/2.json < ../changed-tests.txt
+        run: |
+          jq '{version: 1, files: .ms}' ../plan/plan.json > ../times.json
+          jq -r '.steady[] | "./" + .' ../plan/plan.json | xargs bun scripts/test-stalls.ts --rounds=3 --workers=5 --timings=../times.json
 
   static:
     name: typecheck, lint, unused code
@@ -247,34 +256,54 @@ jobs:
   checks:
     name: typecheck, lint, tests
     if: ${{ !cancelled() }}
-    needs: [tests, steady, static, frontends]
+    needs: [plan, tests, steady, static, frontends]
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    env:
+      KEPT: ${{ github.event_name == 'push' && 'main' || 'pr' }}
+      SCOPE: ${{ github.event_name == 'push' && 'main' || format('pr-{0}', github.event.number) }}
     steps:
-      - name: Every check passed
-        env:
-          TESTS: ${{ needs.tests.result }}
-          STEADY: ${{ needs.steady.result }}
-          STATIC: ${{ needs.static.result }}
-          FRONTENDS: ${{ needs.frontends.result }}
-        run: |
-          echo "tests=$TESTS steady=$STEADY static=$STATIC frontends=$FRONTENDS"
-          # Not run on a push to main: the pull request ran it.
-          test "$STEADY" = success || test "$STEADY" = skipped || exit 1
-          test "$TESTS" = success && test "$STATIC" = success && test "$FRONTENDS" = success
-      # Each shard works out the split for itself. Had they read different times,
-      # a file could be in neither, and nothing would say so.
       - uses: actions/checkout@v7
+        with:
+          path: edmund-harness
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: plan
+          path: plan
       - uses: actions/download-artifact@v8
         with:
           pattern: ran-*
           path: ran
-          merge-multiple: true
-      - name: Every test file ran in one shard or the other
+      # Fails when a test file was to run and no machine says that it did.
+      - name: Put together what passed
+        id: keep
+        working-directory: edmund-harness
+        run: bun scripts/test-cache/plan.ts keep --plan=../plan --ran=../ran --out=../known/$KEPT.json ${{ needs.steady.result == 'success' && '--steady' || '' }}
+      - name: Keep it for the next run
+        if: ${{ !cancelled() && hashFiles('known/*.json') != '' }}
+        uses: actions/cache/save@v6
+        with:
+          path: known/${{ env.KEPT }}.json
+          key: test-cache-${{ env.SCOPE }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Every check passed
+        if: ${{ !cancelled() }}
+        env:
+          PLAN: ${{ needs.plan.result }}
+          MACHINES: ${{ needs.plan.outputs.machines }}
+          TESTS: ${{ needs.tests.result }}
+          TO_STOP: ${{ needs.plan.outputs.steady }}
+          STEADY: ${{ needs.steady.result }}
+          STATIC: ${{ needs.static.result }}
+          FRONTENDS: ${{ needs.frontends.result }}
         run: |
-          jq -r '.files | keys[]' ran/*.json | sort > ran.txt
-          git ls-files 'tests/*.test.ts' 'integrations/*.test.ts' | sort > all.txt
-          diff all.txt ran.txt
+          echo "plan=$PLAN tests=$TESTS steady=$STEADY static=$STATIC frontends=$FRONTENDS"
+          # Skipped is right only when there was nothing to run.
+          test "$TESTS" = success || test "$TESTS $MACHINES" = "skipped []" || exit 1
+          test "$STEADY" = success || test "$STEADY $TO_STOP" = "skipped 0" || exit 1
+          test "$PLAN" = success && test "$STATIC" = success && test "$FRONTENDS" = success
 
   audit:
     name: dependency audit

@@ -5,10 +5,11 @@
  * progress keeps its warm worker. Real workers, fake CLI on PATH.
  */
 import { afterAll, describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WorkerPool } from "../src/claude/pool.ts";
+import { standIn } from "./helpers/stand-in.ts";
 
 const bin = mkdtempSync(join(tmpdir(), "fake-claude-pool-"));
 const slowBin = mkdtempSync(join(tmpdir(), "fake-claude-pool-slow-"));
@@ -16,11 +17,7 @@ for (const [dir, fixture] of [
   [bin, "fake-claude-resume.ts"],
   [slowBin, "fake-claude-midturn.ts"],
 ] as const) {
-  writeFileSync(
-    join(dir, "claude"),
-    `#!/bin/sh\nexec "${process.execPath}" "${join(import.meta.dir, "fixtures", fixture)}" "$@"\n`,
-  );
-  chmodSync(join(dir, "claude"), 0o755);
+  standIn(join(dir, "claude"), fixture);
 }
 afterAll(() => {
   rmSync(bin, { recursive: true, force: true });

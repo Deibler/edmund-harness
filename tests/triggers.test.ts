@@ -76,7 +76,7 @@ describe("evaluateTrigger", () => {
     // event loop — one bad predicate froze every session until manual restart.
     const probe = async () => ({});
     await expect(
-      evaluateTrigger(URL_SOURCE, "while (true) {}", {}, probe, { timeoutMs: 1_500 }),
+      evaluateTrigger(URL_SOURCE, "while (true) {}", {}, probe, { timeoutMs: 300 }),
     ).rejects.toThrow(/timed out/);
   });
 });

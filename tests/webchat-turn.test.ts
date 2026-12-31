@@ -2,8 +2,8 @@
  * A whole turn from the website, with only the model stood in for: typed on the
  * site, run as a turn, delivered by the code that delivers every reply.
  */
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setWebsiteDeliverer } from "../src/channels/deliver.ts";
@@ -11,7 +11,7 @@ import { type TurnOpts, handleBatch } from "../src/channels/turn.ts";
 import { ConfigSchema } from "../src/config/config.ts";
 import { CronStore } from "../src/cron/store.ts";
 import type { InboundMessage } from "../src/imessage/types.ts";
-import { PEOPLE_DIR } from "../src/model/persona.ts";
+import * as ensure from "../src/persona/ensure.ts";
 import { type SessionKey, taskKey } from "../src/sessions/key.ts";
 import { StateStore } from "../src/sessions/store.ts";
 import { WebChannel } from "../src/webchat/channel.ts";
@@ -21,9 +21,9 @@ const KEY = `imessage:dm:${HANDLE}` as SessionKey;
 const TASK = "00000001-aaaa-4bbb-8ccc-dddddddddddd";
 const IN_TASK = taskKey(KEY, TASK);
 
-/** A first message starts a file on the person, and where those are is fixed. */
-const personFile = join(PEOPLE_DIR, `${HANDLE.slice(1)}.md`);
-const hadFile = existsSync(personFile);
+// A first message starts a file on the person, and where those are is fixed.
+const personFile = spyOn(ensure, "ensurePersonFile").mockReturnValue(null);
+afterAll(() => personFile.mockRestore());
 
 let dataDir: string;
 let channel: WebChannel;
@@ -46,7 +46,6 @@ afterEach(() => {
   setWebsiteDeliverer(null);
   channel.close();
   rmSync(dataDir, { recursive: true, force: true });
-  if (!hadFile) rmSync(personFile, { force: true });
 });
 
 const run: NonNullable<TurnOpts["run"]> = async (input) => {

@@ -42,3 +42,14 @@ test("the package script and CI give bun test paths starting with ./", () => {
     }
   }
 });
+
+test("the package scripts reach every test file, wherever a new one is put", () => {
+  const { stdout } = Bun.spawnSync(["git", "ls-files", "*.test.ts"], { cwd: root });
+  const files = stdout.toString().split("\n").filter(Boolean);
+  expect(files.length).toBeGreaterThan(500);
+  for (const cmd of testCommands()) {
+    const targets = cmd.split(/\s+/).filter((a) => a.startsWith("./"));
+    const left = files.filter((f) => !targets.some((t) => `./${f}`.startsWith(t)));
+    expect({ cmd, left }).toEqual({ cmd, left: [] });
+  }
+});

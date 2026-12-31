@@ -51,6 +51,7 @@ print(json.dumps({"loaded": g2p is not None, "out": out, "log": log}))
         PATH: process.env.PATH ?? "",
         PYTHONPATH: withMisaki ? stubs : "",
         PYTHONNOUSERSITE: "1",
+        PYTHONDONTWRITEBYTECODE: "1",
       },
     },
   );

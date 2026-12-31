@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,7 +14,10 @@ import { dmKeyFor } from "../src/sessions/key.ts";
 
 const OWNER = "+15550100001";
 const FRIEND = "+15550100002";
+const dataDir = mkdtempSync(join(tmpdir(), "edmund-operator-"));
+afterAll(() => rmSync(dataDir, { recursive: true, force: true }));
 const config = ConfigSchema.parse({
+  paths: { data_dir: dataDir },
   self: { handles: [] },
   allowlist: {},
   identity: {},

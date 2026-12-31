@@ -54,6 +54,31 @@ No test is known to fail now and then. One that fails on a change that did not
 touch it has a fault: run its file with `bun run test:stalls`, which stops the
 test processes at random moments, and do not just run it again.
 
+### Which tests run
+
+A pull request runs the test files that would read something else than when
+they last passed, in an earlier commit of it or on `main`. `main` runs all of
+them after every merge. `scripts/test-cache/` does it:
+
+- **What a test reads is watched, not worked out.** A small library is loaded
+  into `bun test` and into what the tests start (`reads.c`), and writes down
+  every file opened, looked for or listed. So a path put together at run time
+  is seen like any import, and so is a file that was looked for and not there.
+- **What cannot be followed is run every time.** macOS does not let the library
+  into its own programs. A test that starts one that may read more than its
+  arguments name, that writes to the checkout or that asks git gets no record.
+  The list of programs that read only what they are given (`GIVEN`, `reads.ts`)
+  makes this faster, and leaving one out costs a run and nothing else.
+- **No folder is named.** A new part, front end or service needs no edit here.
+  Which lock file a test depends on follows from the `node_modules` it loaded
+  from, the settings all of them go by from what the runner opened, and a copy
+  such as CI's `config.toml` from having the content of a tracked file.
+- **A pass is good for a week**, and a failure takes back every pass before it.
+
+The step "Choose" in the job "which tests" lists what runs and why. When a test
+fails on `main` that would have been left out, the run says so: it is not
+steady, or it reads something that is not seen, and either is a fault to fix.
+
 Two habits that matter more here than usual:
 
 - **Prove a test can fail.** After writing a guard, break the thing it guards

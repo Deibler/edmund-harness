@@ -8,7 +8,7 @@
  * printed (tests/fixtures/fake-claude-autocompact.ts).
  */
 import { afterAll, describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -19,13 +19,10 @@ import {
 } from "../src/claude/auto-compact.ts";
 import { Worker } from "../src/claude/worker.ts";
 import { StateStore } from "../src/sessions/store.ts";
+import { standIn } from "./helpers/stand-in.ts";
 
 const bin = mkdtempSync(join(tmpdir(), "fake-claude-ac-"));
-writeFileSync(
-  join(bin, "claude"),
-  `#!/bin/sh\nexec "${process.execPath}" "${join(import.meta.dir, "fixtures/fake-claude-autocompact.ts")}" "$@"\n`,
-);
-chmodSync(join(bin, "claude"), 0o755);
+standIn(join(bin, "claude"), "fake-claude-autocompact.ts");
 afterAll(() => rmSync(bin, { recursive: true, force: true }));
 
 const user = (text: string) =>

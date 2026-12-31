@@ -6,7 +6,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import {
-  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -28,6 +27,7 @@ import { AgentStore } from "../src/agents/store.ts";
 import type { Agent, ConversationCopy } from "../src/agents/types.ts";
 import { encodeProjectDir } from "../src/claude/session-store.ts";
 import { getSpendLedger } from "../src/spend/ledger.ts";
+import { standIn } from "./helpers/stand-in.ts";
 import { until } from "./helpers/wait.ts";
 
 const root = join(import.meta.dir, "..");
@@ -43,11 +43,7 @@ afterAll(() => {
 });
 const bin = join(dir, "bin");
 mkdirSync(bin);
-writeFileSync(
-  join(bin, "claude"),
-  `#!/bin/sh\nexec "${process.execPath}" "${join(import.meta.dir, "fixtures/fake-claude-agent.ts")}" "$@"\n`,
-);
-chmodSync(join(bin, "claude"), 0o755);
+standIn(join(bin, "claude"), "fake-claude-agent.ts");
 
 const A = "imessage:dm:+15550108061";
 let n = 0;
