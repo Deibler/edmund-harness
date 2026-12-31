@@ -82,7 +82,7 @@ import {
   codexTurnReply,
   parseCodexJsonLine,
 } from "../src/codex/runner.ts";
-import { type Config, type ModelEffort, loadConfig } from "../src/config/config.ts";
+import { type Config, loadConfig } from "../src/config/config.ts";
 import type { AgentEngineRun } from "../src/integrations/contracts.ts";
 import { loadEngine } from "../src/integrations/engines.ts";
 import { initRegistryFromConfig } from "../src/integrations/registry.ts";
@@ -112,6 +112,7 @@ import {
 import { every } from "../src/util/every.ts";
 import { installLogSinkFromEnv } from "../src/util/log-sink.ts";
 import { log } from "../src/util/log.ts";
+import type { ModelEffort } from "../src/config/schema/models.ts";
 
 const id = must("AGENT_ID");
 const sandbox = must("AGENT_SANDBOX");

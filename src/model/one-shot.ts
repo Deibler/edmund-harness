@@ -11,7 +11,7 @@ import {
   codexTurnReply,
   parseCodexJsonLine,
 } from "../codex/runner.ts";
-import type { ModelEffort } from "../config/config.ts";
+import type { ModelEffort } from "../config/schema/models.ts";
 import { log } from "../util/log.ts";
 import { signalGroup } from "../util/pid.ts";
 import { backendForModel } from "./backend.ts";
