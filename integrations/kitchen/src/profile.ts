@@ -6,8 +6,8 @@
  * live in `profile.json` beside the ledger instead of in it.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { readJsonState, writeJsonState } from "../../../src/util/state-file.ts";
 import { accountDir } from "./accounts.ts";
 import { nowIso } from "./store.ts";
 
@@ -43,22 +43,16 @@ function statePath(account: string): string {
 }
 
 export function loadProfiles(account: string): ProfileState {
-  const p = statePath(account);
-  if (!existsSync(p)) return empty();
-  try {
-    const raw = JSON.parse(readFileSync(p, "utf8")) as Partial<ProfileState>;
-    // Rebuilt from a fixed field list: a field added to ProfileState must be
-    // added here too, or it is silently dropped on the next read.
-    return { favorites: raw.favorites ?? {}, notes: raw.notes ?? {}, skips: raw.skips ?? [] };
-  } catch {
-    // A malformed preferences file must not stop the site rendering.
-    return empty();
-  }
+  // A malformed preferences file must not stop the site rendering.
+  const raw = readJsonState(statePath(account)) as Partial<ProfileState> | null | undefined;
+  if (!raw) return empty();
+  // Rebuilt from a fixed field list: a field added to ProfileState must be
+  // added here too, or it is silently dropped on the next read.
+  return { favorites: raw.favorites ?? {}, notes: raw.notes ?? {}, skips: raw.skips ?? [] };
 }
 
 function save(account: string, s: ProfileState): void {
-  mkdirSync(join(accountDir(), account), { recursive: true });
-  writeFileSync(statePath(account), JSON.stringify(s, null, 2));
+  writeJsonState(statePath(account), s);
 }
 
 /** Star or unstar for one person. Returns the new state of that star. */

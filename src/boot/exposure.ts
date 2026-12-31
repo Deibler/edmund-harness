@@ -21,6 +21,7 @@ import {
   parseListeners,
   parseTunnels,
 } from "../security/watch/exposure.ts";
+import { every } from "../util/every.ts";
 import { log } from "../util/log.ts";
 import { quietRead } from "./telemetry.ts";
 
@@ -48,7 +49,7 @@ export class ExposureWatch {
   start(): void {
     if (this.timer || this.opts.intervalMs <= 0) return;
     void this.sample();
-    this.timer = setInterval(() => void this.sample(), this.opts.intervalMs);
+    this.timer = every(this.opts.intervalMs, "sample exposure", () => this.sample());
     this.timer.unref?.();
   }
 

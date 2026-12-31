@@ -1,3 +1,4 @@
+import { every } from "../../util/every.ts";
 import { log } from "../../util/log.ts";
 import type { PlainStore } from "./store.ts";
 import { type AskPlain, PLAIN_PROMPT, type PlainItem, plainInput, readPlain } from "./words.ts";
@@ -36,9 +37,9 @@ export class PlainKeeper {
 
   constructor(private readonly opts: PlainKeeperOptions) {
     this.now = opts.now ?? Date.now;
-    this.timer = setInterval(() => {
-      for (const key of this.open.keys()) void this.catchUp(key);
-    }, LOOK_EVERY_MS);
+    this.timer = every(LOOK_EVERY_MS, "put replies in plain words", () =>
+      Promise.all([...this.open.keys()].map((key) => this.catchUp(key))),
+    );
     this.timer.unref?.();
   }
 

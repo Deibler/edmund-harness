@@ -22,6 +22,7 @@
 import type { Database } from "bun:sqlite";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { every } from "../util/every.ts";
 import { log } from "../util/log.ts";
 import { getSpendLedger, localDay } from "./ledger.ts";
 
@@ -206,7 +207,7 @@ export function startDailyCostLine(opts: { dataDir: string; statePath: string })
     }
   };
   tick();
-  const t = setInterval(tick, HOUR_MS);
+  const t = every(HOUR_MS, "daily cost line", tick);
   (t as { unref?: () => void }).unref?.();
   return () => clearInterval(t);
 }

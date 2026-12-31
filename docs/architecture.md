@@ -271,7 +271,7 @@ nobody placed, and on a new import cycle between files.
 | The model runtime | `model` (with `claude`, `codex`), `alerts`, `gating` |
 | Transports and registries | `imessage`, `sms`, `grok`, `integrations`, `guests`, `security`, `announce`, `triggers`, `connections` |
 | State and local services | `sessions`, `spend`, `media`, `voice`, `web`, `refresh`, `concierge`, `shelf` |
-| Foundation | `util`, `db`, `config`, `tools`, `jev`, `portal` |
+| Foundation | `util`, `db`, `config`, `tools`, `jev` |
 
 `import type` is not counted, because it is erased before anything runs.
 One import runs against the layering and is listed in the test with the

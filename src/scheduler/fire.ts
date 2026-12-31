@@ -25,6 +25,7 @@ import {
   inboundRetryAlreadyAnswered,
   isInboundRetryEvent,
   settleBurst,
+  withoutRetryMark,
 } from "../cron/retry-marker.ts";
 import { type CronStore, fireIdOf } from "../cron/store.ts";
 import type { CronJob } from "../cron/types.ts";
@@ -200,18 +201,11 @@ export async function fireJob(
     return;
   }
 
-  // A page Edmund made someone is scheduled as a fallback; when he already
-  // gave it in conversation (or it was taken down), the fallback is spent.
-  if (
-    job.systemEvent.startsWith(IDEATION_READY_HEAD) &&
-    !pageStillToGive(config, job.sessionKey, job.systemEvent, opts.chatDb)
-  ) {
-    log.info("cron", "skip page message: already given or taken down", {
-      job: job.id,
-      session: job.sessionKey,
-    });
-    return;
-  }
+  const skip = (why: string | null): boolean => {
+    if (why) log.info("cron", `skip ${why}`, { job: job.id, session: job.sessionKey });
+    return why !== null;
+  };
+  if (skip(pageSpent(job, config, opts.chatDb))) return;
 
   const session = state.getSession(job.sessionKey);
   if (!session) {
@@ -219,21 +213,7 @@ export async function fireJob(
     return;
   }
 
-  // Inbound-retry staleness guard. Successful turns cancel these rows
-  // (cancelInboundRetries), but one can still fire if it was queued before
-  // a daemon restart or raced the cancel. If the session no longer owes a
-  // reply, the burst this retry was queued for has been answered — firing
-  // would re-invoke the model on a resolved failure and produce a second,
-  // out-of-context reply. Requires the outbound to postdate the retry's
-  // creation: a mid-turn tool send from BEFORE the failure doesn't count
-  // as the answer (see inboundRetryAlreadyAnswered).
-  if (inboundRetryAlreadyAnswered(job, session)) {
-    log.info("cron", "skip stale inbound retry (answered after failure)", {
-      job: job.id,
-      session: job.sessionKey,
-    });
-    return;
-  }
+  if (skip(retrySpent(job, session))) return;
 
   // Grace period: if the job is firing significantly after its scheduled
   // time (daemon was down, auth issues, etc.), skip it rather than deliver
@@ -291,6 +271,9 @@ export async function fireJob(
   const answers = answersThePerson(job.systemEvent);
   // The fallback changes only the event, so the lock is the job's own.
   await locks.withLock(job.sessionKey, async () => {
+    // Asked again: the turn it waited behind may have been the answer.
+    const now = state.getSession(turnJob.sessionKey) ?? session;
+    if (skip(pageSpent(turnJob, config, opts.chatDb) ?? retrySpent(turnJob, now))) return;
     const { job, fires } = withWaitingResults(turnJob, opts.cutOff ? undefined : opts.takeWaiting);
     // A job in a session of its own leaves the conversation as quiet as it was.
     if (job.context !== "fresh") turnBegan(job.sessionKey);
@@ -320,6 +303,37 @@ export async function fireJob(
         noteFreshFire(job, crons, session.chatGuid, firedMs, opts.chatDb, opts.smsHistory);
     }
   });
+}
+
+/**
+ * A page Edmund made someone is scheduled as a fallback; when he already
+ * gave it in conversation (or it was taken down), the fallback is spent.
+ */
+function pageSpent(job: CronJob, config: Config, chatDb: ChatDb | undefined): string | null {
+  const event = withoutRetryMark(job.systemEvent);
+  return event.startsWith(IDEATION_READY_HEAD) &&
+    !pageStillToGive(config, job.sessionKey, event, chatDb)
+    ? "page message: already given or taken down"
+    : null;
+}
+
+/**
+ * Inbound-retry staleness guard. Successful turns cancel these rows
+ * (cancelInboundRetries), but one can still fire if it was queued before
+ * a daemon restart or raced the cancel. If the session no longer owes a
+ * reply, the burst this retry was queued for has been answered — firing
+ * would re-invoke the model on a resolved failure and produce a second,
+ * out-of-context reply. Requires the outbound to postdate the retry's
+ * creation: a mid-turn tool send from BEFORE the failure doesn't count
+ * as the answer (see inboundRetryAlreadyAnswered).
+ */
+function retrySpent(
+  job: CronJob,
+  session: { lastInboundMs: number; lastOutboundMs: number },
+): string | null {
+  return inboundRetryAlreadyAnswered(job, session)
+    ? "stale inbound retry (answered after failure)"
+    : null;
 }
 
 /**
@@ -728,7 +742,7 @@ export function isResultWakeUp(systemEvent: string): boolean {
  * are, and that is their phone.
  */
 function answersThePerson(systemEvent: string): boolean {
-  return isResultWakeUp(systemEvent) || isInboundRetryEvent(systemEvent);
+  return isResultWakeUp(withoutRetryMark(systemEvent)) || isInboundRetryEvent(systemEvent);
 }
 
 /** How a finished result is shown to a turn that is still running. */

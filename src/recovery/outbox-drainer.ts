@@ -8,8 +8,10 @@ import { isPermanentSendError } from "../imessage/send.ts";
 import type { ContactBook } from "../sessions/contacts.ts";
 import type { EchoCache } from "../sessions/echo-cache.ts";
 import { type SessionKey, chatIdFromKey, isGroupSession } from "../sessions/key.ts";
+import { holdOutbox, outboxHeld } from "../sessions/outbox-hold.ts";
 import { chatGuidsForSession } from "../sessions/session-scope.ts";
 import type { StateStore } from "../sessions/store.ts";
+import { every } from "../util/every.ts";
 import { log } from "../util/log.ts";
 
 /**
@@ -94,19 +96,7 @@ export function resetDrainState(): void {
   nextTryAt.clear();
   healAttempted.clear();
   alerted.clear();
-  inFlight.clear();
 }
-
-/**
- * Sessions being drained right now.
- *
- * `channels/turn.ts` still flushes the outbox at the top of a turn (it needs
- * to, so a flushed reply becomes the model's prior assistant turn before it
- * answers anything new). That leaves a narrow window where both could send
- * the same text. This closes it on the drainer's side; a turn that wins the
- * race clears the row and the drainer's next pass simply finds nothing.
- */
-const inFlight = new Set<SessionKey>();
 
 export type DrainDeps = {
   state: StateStore;
@@ -175,132 +165,139 @@ export async function drainOutbox(deps: DrainDeps): Promise<DrainResult> {
   const result: DrainResult = { attempted: 0, sent: 0, dropped: 0 };
 
   const now = Date.now();
-  for (const entry of deps.state.listOutbox()) {
-    const key = entry.sessionKey;
-    if (inFlight.has(key)) continue;
+  for (const { sessionKey: key } of deps.state.listOutbox()) {
+    // A turn is sending it. It clears the row or leaves it for a later pass.
+    if (outboxHeld(key)) continue;
     // Backoff: a reply that keeps failing is retried less and less often.
     if ((nextTryAt.get(key) ?? 0) > now) continue;
-    inFlight.add(key);
-    result.attempted += 1;
-    try {
-      const chatGuid = pinChatGuid(entry, deps);
-      if (!chatGuid && !isGroupSession(key)) {
-        // Nothing in chat.db matches this session, so the only way to send is
-        // the bare handle that causes the failure. Say so plainly rather than
-        // burning another guaranteed refusal on it; the backoff below still
-        // spaces the next look-up out.
-        log.warn("outbox-drain", "queued reply has no chat row to send to", {
-          session: key,
-          queued_s: Math.round((Date.now() - entry.firstFailedMs) / 1000),
-        });
-      }
-      const send = deps.deliver ?? deliverReply;
-      const flush = await send(
-        {
-          to: entry.isGroup === 1 ? chatGuid : chatIdFromKey(key),
-          isGroup: entry.isGroup === 1,
-          text: entry.replyText,
-          chatGuid,
-        },
-        deps.config,
-        deps.echoes,
-      );
-
-      if (flush.sent > 0) {
-        deps.state.clearOutbox(key);
-        deps.state.clearError(key);
-        // The reply answers what had arrived when it failed, not what came
-        // after: stamping "now" would make a message sent while it waited
-        // look answered, and the sweeper would never pick it up.
-        settleBurst(deps.state, deps.crons ?? null, key, entry.firstFailedMs);
-        result.sent += 1;
-        resetEpisode(key);
-        log.info("outbox-drain", "queued reply delivered", {
-          session: key,
-          queued_s: Math.round((Date.now() - entry.firstFailedMs) / 1000),
-          attempts: entry.attemptCount,
-        });
-        continue;
-      }
-
-      // A content error fails identically forever — holding it just means
-      // retrying it every tick until the row ages out. Drop it and say so;
-      // the recovery sweeper still owns telling the model its reply was lost.
-      if (flush.errors.length > 0 && flush.errors.every((e) => isPermanentSendError(e))) {
-        deps.state.clearOutbox(key);
-        result.dropped += 1;
-        resetEpisode(key);
-        log.warn("outbox-drain", "dropped a permanently undeliverable reply", {
-          session: key,
-          errors: flush.errors.slice(0, 2),
-        });
-        continue;
-      }
-      // Still transient. Leave it queued, but slow down and escalate by age.
-      // Count the attempt FIRST: the backoff is computed from attempt_count,
-      // and while only putOutbox incremented it the count never moved during
-      // a retry loop, so every backoff came out the same size and the
-      // "exponential" schedule was a flat one.
-      deps.state.bumpOutboxAttempt(key);
-      const queuedMs = Date.now() - entry.firstFailedMs;
-      const backoff = Math.min(
-        DRAIN_INTERVAL_MS * 2 ** Math.min(entry.attemptCount, 6),
-        MAX_DRAIN_BACKOFF_MS,
-      );
-      nextTryAt.set(key, Date.now() + backoff);
-
-      // Persistent, not a blip: try rebuilding the registry once. This is the
-      // only cure for a chat object relabelled with our own address, which is
-      // what the refusal detail reports when it names our own handle as the
-      // identifier, participant AND recipient.
-      if (queuedMs >= HEAL_ESCALATE_AFTER_MS && !healAttempted.has(key)) {
-        healAttempted.add(key);
-        log.warn("outbox-drain", "reply stuck — asking for one registry rebuild", {
-          session: key,
-          queued_s: Math.round(queuedMs / 1000),
-        });
-        // Imported lazily: the bridge module owns the Messages supervisor and
-        // pulls the native addon in with it. A static import here put all of
-        // that into the recovery module graph, which is enough to slow the
-        // timing-sensitive watcher suites into failing under a full run.
-        void (
-          deps.heal ??
-          ((reason: string) =>
-            import("../imessage/bridge/index.ts").then((m) => m.healMessagingRegistry(reason)))
-        )(`outbox stuck: ${key}`);
-      }
-
-      if (queuedMs >= STUCK_ALERT_AFTER_MS && !alerted.has(key)) {
-        alerted.add(key);
-        unrecoveredHandler()?.({
-          guid: "(queued)",
-          intended: entry.chatGuid,
-          landedChatGuid: "",
-          landedIdentifier: `still queued after ${Math.round(queuedMs / 60_000)}m`,
-        });
-      }
-    } catch (err) {
+    await holdOutbox(key, () => drainOne(key, deps, result)).catch((err) =>
       log.warn("outbox-drain", "drain attempt threw", {
         session: key,
         err: err instanceof Error ? err.message : String(err),
-      });
-    } finally {
-      inFlight.delete(key);
-    }
+      }),
+    );
   }
 
   return result;
 }
 
+async function drainOne(key: SessionKey, deps: DrainDeps, result: DrainResult): Promise<void> {
+  // Read now, not from the list: the sends before this one took their time.
+  const entry = deps.state.getOutbox(key);
+  if (!entry) return;
+  result.attempted += 1;
+  const chatGuid = pinChatGuid({ sessionKey: key, chatGuid: entry.chatGuid }, deps);
+  if (!chatGuid && !isGroupSession(key)) {
+    // Nothing in chat.db matches this session, so the only way to send is
+    // the bare handle that causes the failure. Say so plainly rather than
+    // burning another guaranteed refusal on it; the backoff below still
+    // spaces the next look-up out.
+    log.warn("outbox-drain", "queued reply has no chat row to send to", {
+      session: key,
+      queued_s: Math.round((Date.now() - entry.firstFailedMs) / 1000),
+    });
+  }
+  const send = deps.deliver ?? deliverReply;
+  const flush = await send(
+    {
+      to: entry.isGroup === 1 ? chatGuid : chatIdFromKey(key),
+      isGroup: entry.isGroup === 1,
+      text: entry.replyText,
+      chatGuid,
+    },
+    deps.config,
+    deps.echoes,
+  );
+
+  if (flush.sent > 0) {
+    deps.state.clearOutbox(key);
+    deps.state.clearError(key);
+    // The reply answers what had arrived when it failed, not what came
+    // after: stamping "now" would make a message sent while it waited
+    // look answered, and the sweeper would never pick it up.
+    settleBurst(deps.state, deps.crons ?? null, key, entry.firstFailedMs);
+    result.sent += 1;
+    resetEpisode(key);
+    log.info("outbox-drain", "queued reply delivered", {
+      session: key,
+      queued_s: Math.round((Date.now() - entry.firstFailedMs) / 1000),
+      attempts: entry.attemptCount,
+    });
+    return;
+  }
+
+  // A content error fails identically forever — holding it just means
+  // retrying it every tick until the row ages out. Drop it and say so;
+  // the recovery sweeper still owns telling the model its reply was lost.
+  if (flush.errors.length > 0 && flush.errors.every((e) => isPermanentSendError(e))) {
+    deps.state.clearOutbox(key);
+    result.dropped += 1;
+    resetEpisode(key);
+    log.warn("outbox-drain", "dropped a permanently undeliverable reply", {
+      session: key,
+      errors: flush.errors.slice(0, 2),
+    });
+    return;
+  }
+  // Still transient. Leave it queued, but slow down and escalate by age.
+  // Count the attempt FIRST: the backoff is computed from attempt_count,
+  // and while only putOutbox incremented it the count never moved during
+  // a retry loop, so every backoff came out the same size and the
+  // "exponential" schedule was a flat one.
+  deps.state.bumpOutboxAttempt(key);
+  const queuedMs = Date.now() - entry.firstFailedMs;
+  const backoff = Math.min(
+    DRAIN_INTERVAL_MS * 2 ** Math.min(entry.attemptCount, 6),
+    MAX_DRAIN_BACKOFF_MS,
+  );
+  nextTryAt.set(key, Date.now() + backoff);
+
+  // Persistent, not a blip: try rebuilding the registry once. This is the
+  // only cure for a chat object relabelled with our own address, which is
+  // what the refusal detail reports when it names our own handle as the
+  // identifier, participant AND recipient.
+  if (queuedMs >= HEAL_ESCALATE_AFTER_MS && !healAttempted.has(key)) {
+    healAttempted.add(key);
+    log.warn("outbox-drain", "reply stuck — asking for one registry rebuild", {
+      session: key,
+      queued_s: Math.round(queuedMs / 1000),
+    });
+    // Imported lazily: the bridge module owns the Messages supervisor and
+    // pulls the native addon in with it. A static import here put all of
+    // that into the recovery module graph, which is enough to slow the
+    // timing-sensitive watcher suites into failing under a full run.
+    const heal =
+      deps.heal ??
+      ((reason: string) =>
+        import("../imessage/bridge/index.ts").then((m) => m.healMessagingRegistry(reason)));
+    heal(`outbox stuck: ${key}`).catch((err) =>
+      log.warn("outbox-drain", "the registry could not be rebuilt", {
+        session: key,
+        err: err instanceof Error ? err.message : String(err),
+      }),
+    );
+  }
+
+  if (queuedMs >= STUCK_ALERT_AFTER_MS && !alerted.has(key)) {
+    alerted.add(key);
+    unrecoveredHandler()?.({
+      guid: "(queued)",
+      intended: entry.chatGuid,
+      landedChatGuid: "",
+      landedIdentifier: `still queued after ${Math.round(queuedMs / 60_000)}m`,
+    });
+  }
+}
+
 /** Starts the drain loop. Returns the timer so the caller can clear it. */
 export function startOutboxDrainer(deps: DrainDeps): ReturnType<typeof setInterval> {
-  const timer = setInterval(() => {
-    void drainOutbox(deps).catch((err) =>
+  const timer = every(DRAIN_INTERVAL_MS, "send queued replies", () => {
+    return drainOutbox(deps).catch((err) =>
       log.warn("outbox-drain", "drain pass failed", {
         err: err instanceof Error ? err.message : String(err),
       }),
     );
-  }, DRAIN_INTERVAL_MS);
+  });
   timer.unref?.();
   return timer;
 }

@@ -7,8 +7,8 @@
  * happened to food. Nothing here changes stock; a receipt does that.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+import { readJsonState, writeJsonState } from "../../../src/util/state-file.ts";
 import { accountDir } from "./accounts.ts";
 import { nowIso, slug } from "./store.ts";
 
@@ -66,25 +66,17 @@ export function listPath(account: string): string {
 }
 
 export function readList(account: string): List {
-  const p = listPath(account);
-  if (!existsSync(p)) return { version: 1, entries: [], removed: [] };
-  try {
-    const raw = JSON.parse(readFileSync(p, "utf8")) as Partial<List>;
-    return {
-      version: 1,
-      entries: Array.isArray(raw.entries) ? raw.entries : [],
-      removed: Array.isArray(raw.removed) ? raw.removed : [],
-    };
-  } catch {
-    // A corrupt file loses the written lines only; the derived list still works.
-    return { version: 1, entries: [], removed: [] };
-  }
+  // A file that does not parse loses the written lines only; the derived list still works.
+  const raw = readJsonState(listPath(account)) as Partial<List> | null | undefined;
+  return {
+    version: 1,
+    entries: Array.isArray(raw?.entries) ? raw.entries : [],
+    removed: Array.isArray(raw?.removed) ? raw.removed : [],
+  };
 }
 
 function writeList(account: string, l: List): void {
-  const p = listPath(account);
-  mkdirSync(dirname(p), { recursive: true });
-  writeFileSync(p, JSON.stringify(l, null, 2));
+  writeJsonState(listPath(account), l);
 }
 
 /** Whether a line's author is a person (or unknown, which is kept as one) and not the kitchen. */

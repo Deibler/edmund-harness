@@ -10,8 +10,9 @@
  */
 
 import { createHmac, randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { atomicWriteFileSync } from "../../src/util/atomic-write.ts";
 
 export function loadOrCreateSecret(dataDir: string): Buffer {
   const secretPath = join(dataDir, "secrets", "dashboard.secret");
@@ -20,10 +21,7 @@ export function loadOrCreateSecret(dataDir: string): Buffer {
   }
   const secret = randomBytes(32);
   mkdirSync(dirname(secretPath), { recursive: true, mode: 0o700 });
-  writeFileSync(secretPath, secret.toString("hex"), { encoding: "utf8", mode: 0o600 });
-  try {
-    chmodSync(secretPath, 0o600);
-  } catch {}
+  atomicWriteFileSync(secretPath, secret.toString("hex"), { mode: 0o600 });
   return secret;
 }
 

@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { log } from "../util/log.ts";
+import { writeJsonState } from "../util/state-file.ts";
 
 /**
  * What people in a group said they would have wanted from him at past moments,
@@ -29,8 +30,7 @@ export function writeChipInExamples(
   byChat: Record<string, ChipInExample[]>,
 ): string {
   const path = examplesPath(dataDir);
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, JSON.stringify(byChat, null, 1));
+  writeJsonState(path, byChat, { indent: 1 });
   return path;
 }
 

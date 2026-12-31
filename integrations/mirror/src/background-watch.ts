@@ -1,5 +1,6 @@
 import { AgentStore } from "../../../src/agents/store.ts";
 import type { SessionKey } from "../../../src/sessions/key.ts";
+import { every } from "../../../src/util/every.ts";
 
 /**
  * One job the mirror is still waiting on.
@@ -54,7 +55,7 @@ export class MirrorBackgroundWatch {
   start(): void {
     if (this.timer) return;
     this.tick();
-    this.timer = setInterval(() => this.tick(), this.intervalMs);
+    this.timer = every(this.intervalMs, "watch background work for the mirror", () => this.tick());
     this.timer.unref?.();
   }
 

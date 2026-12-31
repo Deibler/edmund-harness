@@ -21,6 +21,7 @@
 import { statfsSync } from "node:fs";
 import { cpus, freemem, loadavg, totalmem } from "node:os";
 import { basename } from "node:path";
+import { every } from "../util/every.ts";
 import { isMeasuringProcess, withoutProcessLog } from "../util/log-instrument.ts";
 import { log } from "../util/log.ts";
 import { managedProcesses, processKind } from "./resource-governor.ts";
@@ -150,7 +151,7 @@ export class Telemetry {
   start(): void {
     if (this.timer || this.opts.intervalMs <= 0) return;
     this.lastCpu = cpuTimes();
-    this.timer = setInterval(() => void this.sample(), this.opts.intervalMs);
+    this.timer = every(this.opts.intervalMs, "sample telemetry", () => this.sample());
     this.timer.unref?.();
   }
 

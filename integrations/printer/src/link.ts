@@ -1,3 +1,4 @@
+import { every } from "../../../src/util/every.ts";
 import { type MqttSession, openMqtt } from "./mqtt.ts";
 import { type PrinterState, type Raw, mergeReport, normalize } from "./report.ts";
 
@@ -80,10 +81,10 @@ export class PrinterLink {
     this.send("info", { command: "get_version" });
     if (this.opts.persistent && !this.resync) {
       // P-series printers send deltas; a periodic full report repairs any drift.
-      this.resync = setInterval(() => {
+      this.resync = every(10 * 60_000, "ask the printer for a full report", () => {
         if (this.connected)
           this.send("pushing", { command: "pushall", version: 1, push_target: 1 });
-      }, 10 * 60_000);
+      });
     }
   }
 

@@ -23,6 +23,7 @@ import type { EchoCache } from "../sessions/echo-cache.ts";
 import type { SessionKey } from "../sessions/key.ts";
 import type { SessionLocks } from "../sessions/locks.ts";
 import type { StateStore } from "../sessions/store.ts";
+import { every } from "../util/every.ts";
 import { FailureEscalator } from "../util/failure-escalator.ts";
 import { log } from "../util/log.ts";
 
@@ -145,22 +146,26 @@ export function wireRecovery(args: {
     console.log("[recovery] dashboard sweep kick received");
     return true;
   };
-  const kickWatcher = setInterval(() => {
+  const kickWatcher = every(2000, "dashboard asks for a recovery sweep", () => {
     if (checkKick() && !recoveryEscalator.shouldSkip()) {
       runSweep().then(
         () => recoveryEscalator.recordSuccess(),
         (err) => recoveryEscalator.recordFailure(err),
       );
     }
-  }, 2000);
+  });
   void kickWatcher;
-  const recoveryInterval = setInterval(() => {
-    if (recoveryEscalator.shouldSkip()) return;
-    runSweep().then(
-      () => recoveryEscalator.recordSuccess(),
-      (err) => recoveryEscalator.recordFailure(err),
-    );
-  }, config.recovery.sweep_interval_seconds * 1000);
+  const recoveryInterval = every(
+    config.recovery.sweep_interval_seconds * 1000,
+    "sweep for unanswered messages",
+    () => {
+      if (recoveryEscalator.shouldSkip()) return;
+      runSweep().then(
+        () => recoveryEscalator.recordSuccess(),
+        (err) => recoveryEscalator.recordFailure(err),
+      );
+    },
+  );
 
   // Delivery retries on their own clock, so a queued reply no longer waits
   // for the person to write again before it goes out.
@@ -207,15 +212,17 @@ export function wireRecovery(args: {
     launchEnv: agentLaunchEnv,
     maxRunning: config.claude.agent_max_running,
   };
-  const reaperInterval = setInterval(() => settleStuckWork(work), SETTLE_EVERY_MS);
-  const lineInterval = setInterval(() => {
+  const reaperInterval = every(SETTLE_EVERY_MS, "settle stuck background work", () =>
+    settleStuckWork(work),
+  );
+  const lineInterval = every(LOOK_EVERY_MS, "start waiting helpers", () => {
     try {
       if (passOnNews(work).length > 0) onWakeUp();
       startWaitingWork(work);
     } catch (err) {
       log.error("agents", "could not look after the helpers", { err: (err as Error).message });
     }
-  }, LOOK_EVERY_MS);
+  });
 
   return { recoveryInterval, reaperInterval, lineInterval, outboxDrainInterval };
 }

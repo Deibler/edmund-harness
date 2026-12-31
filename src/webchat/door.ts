@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { nobodysPages } from "../sessions/blocked.ts";
 import { withAccessLog } from "../util/access-log.ts";
 import { atomicWriteFileSync } from "../util/atomic-write.ts";
+import { every } from "../util/every.ts";
 import { log } from "../util/log.ts";
 import type { StoredFile } from "./store.ts";
 import type { About, LiveEvent } from "./wire.ts";
@@ -127,7 +128,7 @@ function liveResponse(
         }
       };
       const unfollow = follow(sessionKey, (event) => write(JSON.stringify(event)));
-      const beat = setInterval(() => write(""), HEARTBEAT_MS);
+      const beat = every(HEARTBEAT_MS, "keep the page connected", () => write(""));
       leave = () => {
         clearInterval(beat);
         unfollow();

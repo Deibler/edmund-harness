@@ -15,6 +15,7 @@
  */
 
 import { spawn } from "node:child_process";
+import { every } from "../../../src/util/every.ts";
 
 export interface RefresherOpts {
   cdpPort: number;
@@ -74,9 +75,7 @@ export class RadarOmegaRefresher {
 
   start(): void {
     if (this.timer) return;
-    this.timer = setInterval(() => {
-      void this.tick();
-    }, this.opts.checkIntervalMs);
+    this.timer = every(this.opts.checkIntervalMs, "refresh the radar app", () => this.tick());
     this.timer.unref?.();
   }
 

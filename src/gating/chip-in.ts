@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Config } from "../config/config.ts";
 import type { ChatDb } from "../imessage/db.ts";
@@ -6,6 +6,7 @@ import { getRecentMessages } from "../imessage/history.ts";
 import type { ChipInKind, InboundMessage } from "../imessage/types.ts";
 import { type JevQuestion, askJev } from "../jev/client.ts";
 import { log } from "../util/log.ts";
+import { writeJsonState } from "../util/state-file.ts";
 import { addressState, assistantName, reactionTo } from "./address-check.ts";
 import { gateInbound, isAssistantMentioned } from "./allowlist.ts";
 
@@ -179,8 +180,7 @@ export function setChipInOff(dataDir: string, chatGuid: string, off: boolean): v
   if (all === null) throw new Error(`${offPath(dataDir)} cannot be read; not overwriting it`);
   if (off) all[chatGuid] = new Date().toISOString();
   else delete all[chatGuid];
-  mkdirSync(dirname(offPath(dataDir)), { recursive: true });
-  writeFileSync(offPath(dataDir), JSON.stringify(all, null, 1));
+  writeJsonState(offPath(dataDir), all, { indent: 1 });
 }
 
 /** How long after he was let in his own line still belongs to it. */

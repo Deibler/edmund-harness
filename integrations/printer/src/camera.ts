@@ -1,6 +1,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
+import { every } from "../../../src/util/every.ts";
 
 /**
  * The printer's camera. The P2S serves H.264 over RTSPS on port 322 (live555,
@@ -263,7 +264,7 @@ export class CameraFeed {
       this.lastError = `could not run ffmpeg: ${e.message}`;
     });
     if (!this.idleTimer) {
-      this.idleTimer = setInterval(() => {
+      this.idleTimer = every(2_000, "watch the camera stream", () => {
         if (!this.proc) return;
         if (!this.wanted()) return this.stopStream();
         if (Date.now() - Math.max(this.lastFrameMs, this.startedMs) > CameraFeed.STALL_MS) {
@@ -271,7 +272,7 @@ export class CameraFeed {
           this.lastError = "the camera stopped sending pictures";
           this.proc.kill("SIGKILL");
         }
-      }, 2_000);
+      });
     }
   }
 

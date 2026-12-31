@@ -13,6 +13,14 @@ import type { CronStore } from "./store.ts";
  */
 const INBOUND_RETRY_RE = /^\[Retry \d+\/\d+\] A prior turn from /;
 
+/**
+ * The event as it was before it failed and was queued again. What an event is
+ * (a relay and how deep, a finished result, a page to hand over) is told by
+ * how it begins, and a retry begins with its mark: read past it.
+ */
+export const withoutRetryMark = (systemEvent: string): string =>
+  systemEvent.replace(/^\[Retry \d+\/\d+\]\s+/, "");
+
 export function isInboundRetryEvent(systemEvent: string): boolean {
   return INBOUND_RETRY_RE.test(systemEvent);
 }

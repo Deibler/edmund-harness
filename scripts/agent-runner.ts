@@ -110,6 +110,7 @@ import {
   recordSpend,
   resumedRunSpend,
 } from "../src/spend/ledger.ts";
+import { every } from "../src/util/every.ts";
 import { installLogSinkFromEnv } from "../src/util/log-sink.ts";
 import { log } from "../src/util/log.ts";
 
@@ -383,7 +384,7 @@ function runOnce(cliArgs: string[], prompt: string, upTo: number): Promise<numbe
       );
       live = input;
       input.send(prompt, upTo);
-      watch = setInterval(() => input.poll(), CHANNEL_POLL_MS);
+      watch = every(CHANNEL_POLL_MS, "hand in what was posted", () => input.poll());
     } else {
       live = null;
       givenTo = upTo;
@@ -391,14 +392,14 @@ function runOnce(cliArgs: string[], prompt: string, upTo: number): Promise<numbe
       child.stdin?.end();
       // An urgent post stops the current step (SIGINT keeps the conversation
       // up to its last finished step); it is delivered next.
-      watch = setInterval(() => {
+      watch = every(CHANNEL_POLL_MS, "look for an urgent post", () => {
         if (interruptedForPost || stopping || !feed?.next({ after: givenTo })?.urgent) return;
         interruptedForPost = true;
         appendLog("[agent-runner] interrupting the CLI to deliver an urgent post");
         try {
           child.kill("SIGINT");
         } catch {}
-      }, CHANNEL_POLL_MS);
+      });
     }
     child.on("exit", () => clearInterval(watch));
     child.stdout?.on("data", (chunk: Buffer) => {
@@ -539,6 +540,28 @@ process.on("SIGTERM", () => {
   } catch {}
   process.exit(143);
 });
+
+// Anything nobody caught used to end the runner and leave its row active, so
+// whoever asked for the work heard nothing until the reaper's limit.
+const crashed = (err: unknown) => {
+  if (stopping) return;
+  stopping = true;
+  const why = err instanceof Error ? (err.stack ?? err.message) : String(err);
+  log.error("agent-runner", "the runner failed; its run is settled as failed", {
+    id,
+    err: why.slice(0, 600),
+  });
+  try {
+    proc?.kill("SIGTERM");
+  } catch {}
+  try {
+    runError ??= `the runner failed: ${why.split("\n")[0]}`;
+    settle(1);
+  } catch {}
+  process.exit(1);
+};
+process.on("uncaughtException", crashed);
+process.on("unhandledRejection", crashed);
 
 /** A prompt with what came in the channel meanwhile, and how far it reads. */
 function withUnread(prompt: string): [string, number] {

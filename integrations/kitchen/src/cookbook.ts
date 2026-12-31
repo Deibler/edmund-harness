@@ -8,8 +8,9 @@
  * groups them as one dish with several versions.
  */
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { writeJsonState } from "../../../src/util/state-file.ts";
 import { accountDir } from "./accounts.ts";
 import { linkNeeds } from "./named.ts";
 import { fold, nowIso, slug } from "./store.ts";
@@ -137,10 +138,8 @@ export function saveRecipe(
   account: string,
   r: Omit<BuiltRecipe, "built"> & { built?: string },
 ): BuiltRecipe {
-  const d = dir(account);
-  mkdirSync(d, { recursive: true });
   const full: BuiltRecipe = { ...r, built: r.built ?? nowIso() };
-  writeFileSync(recipePath(account, full.id), JSON.stringify(full, null, 2));
+  writeJsonState(recipePath(account, full.id), full);
   return full;
 }
 

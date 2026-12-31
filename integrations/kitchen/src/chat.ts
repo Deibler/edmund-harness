@@ -7,16 +7,9 @@
  * meaning. Stored as one append-only JSONL per person.
  */
 
-import {
-  appendFileSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { writeJsonState } from "../../../src/util/state-file.ts";
 import { accountDir } from "./accounts.ts";
 import { nowIso } from "./store.ts";
 
@@ -85,7 +78,7 @@ export function publishThreads(account: string, principals: string[], outDir: st
   let n = 0;
   for (const p of principals) {
     const turns = readThread(account, p, 100);
-    writeFileSync(join(dir, `${safe(p)}.json`), JSON.stringify({ turns }));
+    writeJsonState(join(dir, `${safe(p)}.json`), { turns }, { indent: 0 });
     n += 1;
   }
   // Remove any thread that is not a current member's. The directory belongs to

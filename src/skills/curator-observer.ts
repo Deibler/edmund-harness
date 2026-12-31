@@ -12,9 +12,10 @@
  * startup would sample a half-built window.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+import { every } from "../util/every.ts";
 import { log } from "../util/log.ts";
+import { readJsonState, writeJsonState } from "../util/state-file.ts";
 import { type CuratorDeps, type CuratorOutcome, runCurator } from "./curator.ts";
 import { type LifecycleOutcome, runLifecycle } from "./lifecycle.ts";
 
@@ -38,23 +39,15 @@ function statePath(dataDir: string): string {
 }
 
 export function readCuratorState(dataDir: string): CuratorState {
-  const p = statePath(dataDir);
-  if (!existsSync(p)) return { last_run_ms: 0, last_created: null };
-  try {
-    const parsed = JSON.parse(readFileSync(p, "utf8")) as CuratorState;
-    return {
-      last_run_ms: typeof parsed.last_run_ms === "number" ? parsed.last_run_ms : 0,
-      last_created: typeof parsed.last_created === "string" ? parsed.last_created : null,
-    };
-  } catch {
-    return { last_run_ms: 0, last_created: null };
-  }
+  const parsed = readJsonState(statePath(dataDir)) as CuratorState | null | undefined;
+  return {
+    last_run_ms: typeof parsed?.last_run_ms === "number" ? parsed.last_run_ms : 0,
+    last_created: typeof parsed?.last_created === "string" ? parsed.last_created : null,
+  };
 }
 
 function writeCuratorState(dataDir: string, state: CuratorState): void {
-  const p = statePath(dataDir);
-  mkdirSync(dirname(p), { recursive: true });
-  writeFileSync(p, JSON.stringify(state, null, 2));
+  writeJsonState(statePath(dataDir), state);
 }
 
 export class SkillCurator {
@@ -69,7 +62,7 @@ export class SkillCurator {
     if (!this.deps.config.skill_curator.enabled) return;
     this.bootTimer = setTimeout(() => {
       void this.tick();
-      this.timer = setInterval(() => void this.tick(), TICK_MS);
+      this.timer = every(TICK_MS, "curate skills", () => this.tick());
       this.timer.unref?.();
     }, BOOT_DELAY_MS);
     this.bootTimer.unref?.();

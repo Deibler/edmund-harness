@@ -154,6 +154,8 @@ export class Watch {
   async stop(): Promise<void> {
     this.stopListening?.();
     this.stopListening = null;
+    // Before the wait as well: a stop of the daemon does not wait for all of it.
+    this.known.flush();
     await Promise.allSettled([...this.background]);
     this.known.flush();
   }
@@ -538,7 +540,13 @@ export class Watch {
   }
 
   private later(work: Promise<void>): void {
-    const tracked = work.catch(() => {}).finally(() => this.background.delete(tracked));
+    const tracked = work
+      .catch((err) =>
+        log.error("watch", "acting on a verdict failed", {
+          err: err instanceof Error ? err.message : String(err),
+        }),
+      )
+      .finally(() => this.background.delete(tracked));
     this.background.add(tracked);
   }
 

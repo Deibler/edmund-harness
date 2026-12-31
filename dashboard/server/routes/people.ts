@@ -1,11 +1,12 @@
 import { readdirSync, statSync } from "node:fs";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { Hono } from "hono";
 import type { Config } from "../../../src/config/config.ts";
 import type { ChatDb } from "../../../src/imessage/db.ts";
 import type { ContactBook } from "../../../src/sessions/contacts.ts";
 import type { StateStore } from "../../../src/sessions/store.ts";
+import { writeJsonState } from "../../../src/util/state-file.ts";
 import { sessionLabel } from "../services/labels.ts";
 
 /**
@@ -74,11 +75,9 @@ export function peopleRoutes(deps: {
 
   app.post("/run", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as { sessionKey?: string };
-    mkdirSync(dirname(kickPath), { recursive: true });
-    writeFileSync(
-      kickPath,
-      JSON.stringify({ at: Date.now(), sessionKey: body.sessionKey ?? null }),
-    );
+    // Whole or not at all: the daemon looks every few seconds, and half of
+    // this read as "no session named", which runs everyone.
+    writeJsonState(kickPath, { at: Date.now(), sessionKey: body.sessionKey ?? null });
     return c.json({ queued: true });
   });
 

@@ -1,5 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { every } from "../util/every.ts";
 import { type GrokCaller, SHARED_CALLER } from "./caller.ts";
 
 /**
@@ -116,7 +117,7 @@ export function createConnectorServer(opts: ConnectorOptions): McpServer {
       const timer =
         token === undefined
           ? undefined
-          : setInterval(() => {
+          : every(opts.progressIntervalMs ?? 10_000, "say the reply is still coming", () => {
               ticks += 1;
               void extra
                 .sendNotification({
@@ -128,7 +129,7 @@ export function createConnectorServer(opts: ConnectorOptions): McpServer {
                   },
                 })
                 .catch(() => {});
-            }, opts.progressIntervalMs ?? 10_000);
+            });
       try {
         return text(await opts.ask(message, caller));
       } finally {

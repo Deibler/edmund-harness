@@ -1,13 +1,7 @@
 import { randomBytes } from "node:crypto";
-import {
-  appendFileSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { atomicWriteFileSync } from "../util/atomic-write.ts";
 
 /**
  * Tasks Edmund has handed to a Grok Bot and not yet heard back about.
@@ -246,7 +240,10 @@ export class PendingTasks {
             }),
           );
       }
-      writeFileSync(this.file, lines.length ? `${lines.join("\n")}\n` : "", { mode: 0o600 });
+      atomicWriteFileSync(this.file, lines.length ? `${lines.join("\n")}\n` : "", {
+        mode: 0o600,
+        maxBytes: Number.POSITIVE_INFINITY,
+      });
     } catch {
       // Compaction is housekeeping; a failed one leaves the log as it was.
     }

@@ -20,8 +20,9 @@
  * review pass is for, and it is a judgment, labelled as one.
  */
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { atomicWriteFileSync } from "../util/atomic-write.ts";
 
 export type UsageEvent = {
   skill: string;
@@ -126,7 +127,9 @@ export function pruneUsage(dataDir: string, keepDays: number, now = Date.now()):
   if (!existsSync(p)) return 0;
   const cutoff = now - keepDays * 86_400_000;
   const kept = readUsageEvents(dataDir, cutoff);
-  writeFileSync(p, kept.map((e) => `${JSON.stringify(e)}\n`).join(""));
+  atomicWriteFileSync(p, kept.map((e) => `${JSON.stringify(e)}\n`).join(""), {
+    maxBytes: Number.POSITIVE_INFINITY,
+  });
   return kept.length;
 }
 

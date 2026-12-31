@@ -32,12 +32,13 @@
  */
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Config } from "../../../src/config/config.ts";
 import type { InstalledApp } from "../../../src/mcp/computer-use/native.ts";
 import { approved, sessionPolicy } from "../../../src/mcp/computer-use/policy.ts";
 import { tierForSessionKey } from "../../../src/security/policy.ts";
+import { readJsonState, writeJsonState } from "../../../src/util/state-file.ts";
 import { accountDir, getAccount, householdTitle, updateAccount } from "./accounts.ts";
 import { shopping } from "./shopping.ts";
 
@@ -282,14 +283,10 @@ const LEGACY_REQUESTED = "requested";
 export const notePath = (account: string): string => join(accountDir(), account, "note.json");
 
 export function readNoteState(account: string): NoteState {
-  const p = notePath(account);
-  if (!existsSync(p)) return { ...EMPTY };
-  let st: NoteState;
-  try {
-    st = { ...EMPTY, ...(JSON.parse(readFileSync(p, "utf8")) as Partial<NoteState>) };
-  } catch {
-    return { ...EMPTY };
-  }
+  const st: NoteState = {
+    ...EMPTY,
+    ...(readJsonState(notePath(account)) as Partial<NoteState> | undefined),
+  };
   if (!Array.isArray(st.shown)) st.shown = [];
   if (st.lines !== null && !Array.isArray(st.lines)) st.lines = null;
   if (st.written === LEGACY_REQUESTED) {
@@ -301,9 +298,7 @@ export function readNoteState(account: string): NoteState {
 
 function writeNoteState(account: string, patch: Partial<NoteState>): NoteState {
   const next = { ...readNoteState(account), ...patch };
-  const p = notePath(account);
-  mkdirSync(dirname(p), { recursive: true });
-  writeFileSync(p, JSON.stringify(next, null, 2));
+  writeJsonState(notePath(account), next);
   return next;
 }
 

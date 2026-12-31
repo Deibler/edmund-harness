@@ -1,9 +1,11 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import type { OperatorAlert } from "../alerts/operator-alert.ts";
 import { ISOLATED_SETTINGS_ARGS, directClaudeEnv } from "../model/direct-env.ts";
+import { atomicWriteFileSync } from "../util/atomic-write.ts";
+import { every } from "../util/every.ts";
 import { log } from "../util/log.ts";
 import { runClaudeOneShot } from "./one-shot.ts";
 import { Worker } from "./worker.ts";
@@ -172,8 +174,7 @@ export async function checkCliVersion(deps: {
     ...(result.ok ? {} : { detail: `${result.step}: ${result.detail}` }),
   };
   const recordPath = join(deps.dataDir, "state", "cli-version.json");
-  mkdirSync(dirname(recordPath), { recursive: true });
-  writeFileSync(recordPath, `${JSON.stringify(record, null, 2)}\n`);
+  atomicWriteFileSync(recordPath, `${JSON.stringify(record, null, 2)}\n`);
   if (result.ok) {
     log.info("cli-canary", "Claude CLI checked", {
       version,
@@ -201,5 +202,5 @@ export function startCliWatch(deps: {
     );
   };
   setTimeout(tick, 90_000).unref?.();
-  setInterval(tick, CHECK_EVERY_MS).unref?.();
+  every(CHECK_EVERY_MS, "check the Claude CLI version", tick).unref?.();
 }

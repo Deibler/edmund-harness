@@ -2,6 +2,7 @@ import { FFIType, dlopen, ptr } from "bun:ffi";
 import { execFile } from "node:child_process";
 import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
+import { every } from "../util/every.ts";
 
 const MIB = 1024 * 1024;
 
@@ -194,7 +195,7 @@ export function collectProcessTable(
     execFile(
       "/bin/ps",
       ["-axo", "pid=,ppid=,pgid=,rss=,comm="],
-      { maxBuffer: 4 * MIB },
+      { maxBuffer: 4 * MIB, timeout: 10_000 },
       (error, stdout) => {
         if (error) reject(error);
         else
@@ -244,7 +245,7 @@ export class ResourceGovernor {
   start(): void {
     if (this.timer) return;
     void this.tick();
-    this.timer = setInterval(() => void this.tick(), this.options.intervalMs);
+    this.timer = every(this.options.intervalMs, "govern memory", () => this.tick());
     this.timer.unref?.();
   }
 

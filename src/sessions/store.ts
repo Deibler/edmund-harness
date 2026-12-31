@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { openDb } from "../db/open.ts";
+import { every } from "../util/every.ts";
 import { isBlocked } from "./blocked.ts";
 import {
   type SessionKey,
@@ -90,7 +91,7 @@ export class StateStore {
     mkdirSync(dirname(path), { recursive: true });
     this.db = openDb(path);
     this.migrate();
-    this.cursorFlushTimer = setInterval(() => this.flushCursors(), 2_000);
+    this.cursorFlushTimer = every(2_000, "save message cursors", () => this.flushCursors());
     if (typeof this.cursorFlushTimer.unref === "function") this.cursorFlushTimer.unref();
   }
 

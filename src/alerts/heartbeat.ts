@@ -1,3 +1,4 @@
+import { every } from "../util/every.ts";
 /**
  * Beats to the watch outside the Mac (`scripts/heartbeat-watch/worker.ts`).
  *
@@ -69,7 +70,7 @@ export function startHeartbeat(options: HeartbeatOptions): Heartbeat {
   };
 
   void beat();
-  const timer = setInterval(() => void beat(), options.everyMs);
+  const timer = every(options.everyMs, "heartbeat", () => beat());
   timer.unref?.();
   return { beat, stop: () => clearInterval(timer) };
 }

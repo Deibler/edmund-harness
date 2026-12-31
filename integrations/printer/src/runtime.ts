@@ -18,6 +18,7 @@ import { isDmSession } from "../../../src/sessions/key.ts";
 import { SmsStore } from "../../../src/sms/store.ts";
 import { withAccessLog } from "../../../src/util/access-log.ts";
 import { atomicWriteFileSync } from "../../../src/util/atomic-write.ts";
+import { every } from "../../../src/util/every.ts";
 import { log } from "../../../src/util/log.ts";
 import { registerMount, unregisterMount } from "../../../src/web/mounts.ts";
 import { attachWebTranscript } from "../../../src/webchat/transcript.ts";
@@ -217,9 +218,11 @@ export class PrinterRuntime {
       JSON.stringify({ port, secret: this.secret, pid: process.pid, startedMs: Date.now() }),
     );
     registerMount(this.dataDir, "/print/", port);
-    this.timers.push(setInterval(() => void this.tick(), 5_000));
-    this.timers.push(setInterval(() => this.sweepFrames(), 3600_000));
-    this.timers.push(setInterval(() => void this.refreshErrors(), 24 * 3600_000));
+    this.timers.push(every(5_000, "watch the printer", () => this.tick()));
+    this.timers.push(every(3600_000, "remove old camera frames", () => this.sweepFrames()));
+    this.timers.push(
+      every(24 * 3600_000, "refresh printer error text", () => this.refreshErrors()),
+    );
     void this.refreshErrors();
     log.info("printer", "runtime listening", { port });
   }
@@ -915,10 +918,10 @@ export class PrinterRuntime {
     if (!existsSync(dir)) return;
     for (const f of readdirSync(dir)) {
       const p = join(dir, f);
-      if (Date.now() - statSync(p).mtimeMs > FRAME_KEEP_MS) {
-        try {
-          unlinkSync(p);
-        } catch {}
+      try {
+        if (Date.now() - statSync(p).mtimeMs > FRAME_KEEP_MS) unlinkSync(p);
+      } catch {
+        // Gone already.
       }
     }
   }

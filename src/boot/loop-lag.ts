@@ -1,3 +1,4 @@
+import { every } from "../util/every.ts";
 /**
  * Says so when the daemon's main thread stops for a while.
  *
@@ -90,7 +91,7 @@ export class LoopLagMonitor {
     if (this.timer) return;
     this.expectedAt = this.now() + this.intervalMs;
     this.windowStart = this.now();
-    this.timer = setInterval(() => this.beat(), this.intervalMs);
+    this.timer = every(this.intervalMs, "measure the loop", () => this.beat());
     this.timer.unref?.();
   }
 

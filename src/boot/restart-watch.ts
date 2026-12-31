@@ -22,6 +22,7 @@ import {
   readRestartRequest,
   writeRestartRequest,
 } from "../util/daemon-restart.ts";
+import { every } from "../util/every.ts";
 import { log } from "../util/log.ts";
 
 /** Quiet for this long before a restart: a burst of messages is over, and a
@@ -173,7 +174,7 @@ export function startRestartWatch(deps: RestartWatchDeps): {
     }
   };
 
-  const timer = setInterval(() => void tick(), deps.pollMs ?? POLL_MS);
+  const timer = every(deps.pollMs ?? POLL_MS, "look for a restart request", () => tick());
   timer.unref?.();
   return { stop: () => clearInterval(timer), tick };
 }

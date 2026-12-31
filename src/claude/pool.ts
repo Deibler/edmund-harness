@@ -1,3 +1,4 @@
+import { every } from "../util/every.ts";
 import { humanMs, log } from "../util/log.ts";
 import type { InjectResult } from "./mid-turn.ts";
 import { Worker, type WorkerResult, type WorkerSpawnArgs, type WorkerTurn } from "./worker.ts";
@@ -68,11 +69,11 @@ export class WorkerPool {
     this.opts = opts;
     // Sweep idle workers every 30s. Cheap (Map iteration) when there are
     // no workers to evict.
-    this.sweepTimer = setInterval(() => this.sweepIdle(), 30_000);
+    this.sweepTimer = every(30_000, "let idle workers go", () => this.sweepIdle());
     if (typeof this.sweepTimer.unref === "function") this.sweepTimer.unref();
     // Stats roll-up every 10 min. Single log line summarising warm-reuse
     // health; high MISS rate is the #1 latency signal.
-    this.statsTimer = setInterval(() => this.flushStats(), 10 * 60_000);
+    this.statsTimer = every(10 * 60_000, "warm worker totals", () => this.flushStats());
     if (typeof this.statsTimer.unref === "function") this.statsTimer.unref();
   }
 

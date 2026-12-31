@@ -1,8 +1,9 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { log } from "../util/log.ts";
+import { writeJsonState } from "../util/state-file.ts";
 
 /**
  * A turn worker answers to one daemon and must not outlive it.
@@ -89,7 +90,7 @@ export async function stopWorkersOf(dir: string, owner: number): Promise<TurnWor
   const stopped = await reapTurnWorkers(dir, { owner });
   if (stopped.length > 0) {
     const note = { atMs: Date.now(), owner, sessions: stopped.map((entry) => entry.label) };
-    writeFileSync(join(dir, LAST_STOP), JSON.stringify(note));
+    writeJsonState(join(dir, LAST_STOP), note, { indent: 0 });
   }
   return stopped;
 }
@@ -127,7 +128,7 @@ export function trackTurnWorker(proc: Pick<ChildProcess, "pid" | "once">, label:
     label,
   };
   try {
-    writeFileSync(entryPath(dir, pid), JSON.stringify(entry));
+    writeJsonState(entryPath(dir, pid), entry, { indent: 0 });
     proc.once("exit", () => forget(dir, pid));
   } catch (err) {
     // The worker still runs. It is only unguarded, which is worth knowing.

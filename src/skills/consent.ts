@@ -30,8 +30,6 @@
  * behind their back.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
 import type { ChatDb } from "../imessage/db.ts";
 import { getGroupParticipants } from "../imessage/participants.ts";
 import type { ContactBook } from "../sessions/contacts.ts";
@@ -41,6 +39,7 @@ import {
   isGroupSession,
   normalizeHandle,
 } from "../sessions/key.ts";
+import { readJsonState, writeJsonState } from "../util/state-file.ts";
 import { type InstallRecord, categoryOf } from "./installer.ts";
 
 export type ConsentDecision = "allow" | "deny";
@@ -65,19 +64,13 @@ function key(skill: string, session: SessionKey): string {
 }
 
 export function readConsentDb(path: string): ConsentDb {
-  if (!existsSync(path)) return { version: 1, asks: {}, decisions: {} };
-  try {
-    const parsed = JSON.parse(readFileSync(path, "utf8")) as ConsentDb;
-    if (parsed.version !== 1) return { version: 1, asks: {}, decisions: {} };
-    return { version: 1, asks: parsed.asks ?? {}, decisions: parsed.decisions ?? {} };
-  } catch {
-    return { version: 1, asks: {}, decisions: {} };
-  }
+  const parsed = readJsonState(path) as ConsentDb | null | undefined;
+  if (parsed?.version !== 1) return { version: 1, asks: {}, decisions: {} };
+  return { version: 1, asks: parsed.asks ?? {}, decisions: parsed.decisions ?? {} };
 }
 
 function writeConsentDb(path: string, db: ConsentDb): void {
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, JSON.stringify(db, null, 2));
+  writeJsonState(path, db);
 }
 
 export type ConsentDeps = {
