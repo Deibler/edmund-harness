@@ -4,9 +4,9 @@
  * swap held the one thread every conversation shares.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Glob } from "bun";
 import { semanticRecallTools } from "../src/mcp/tools/semantic-recall.ts";
 import { withRecallLines } from "../src/memory/auto-recall.ts";
@@ -22,6 +22,7 @@ import {
 import type { SearchHit } from "../src/memory/vector-store.ts";
 import { ContactBook } from "../src/sessions/contacts.ts";
 import { goneAtOnce } from "./_gone-at-once.ts";
+import { until } from "./helpers/wait.ts";
 
 const REPO = join(import.meta.dir, "..");
 const fake = new URL("./fixtures/fake-recall-process.ts", import.meta.url);
@@ -50,10 +51,6 @@ const gone = (pid: number) => {
     return true;
   }
 };
-async function until(ok: () => boolean, ms = 4_000): Promise<boolean> {
-  for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(10)) if (ok()) return true;
-  return ok();
-}
 
 afterEach(() => {
   client?.close();
@@ -65,18 +62,12 @@ describe("asking the recall process", () => {
   test("a search that holds its thread leaves this one free", async () => {
     start();
     await ask("ready");
-    let longest = 0;
-    let last = performance.now();
-    const beat = () => {
-      longest = Math.max(longest, performance.now() - last);
-      last = performance.now();
-    };
-    const beating = setInterval(beat, 5);
-    await ask("hold the thread");
-    // Once more: a hold just before the answer came has had no beat after it.
-    beat();
-    clearInterval(beating);
-    expect(longest).toBeLessThan(400);
+    // It answers once this thread has run a timer, so were this one held for
+    // the answer, neither would ever come.
+    const go = join(mkdtempSync(join(tmpdir(), "recall-hold-")), "go");
+    setTimeout(() => writeFileSync(go, ""), 50);
+    expect((await ask(`hold the thread until ${go}`)).pid).toBeGreaterThan(0);
+    rmSync(dirname(go), { recursive: true });
   });
 
   test("what was already shown arrives as the sets and maps recall reads", async () => {
@@ -109,10 +100,13 @@ describe("when the recall process dies", () => {
   });
 
   test("one that stopped answering is replaced", async () => {
-    // Up first: on a busy machine a start alone can take the 60 ms.
-    const up = start({ recallMs: 60 }) as unknown as { ready: boolean };
-    expect(await until(() => up.ready)).toBe(true);
-    const { pid } = await ask("x");
+    start({ recallMs: 60 });
+    // On a busy machine a start, or an answer, can take longer than the 60 ms.
+    let pid = 0;
+    await until(async () => {
+      pid = (await ask("x").catch(() => null))?.pid ?? 0;
+      return pid > 0;
+    });
     for (let i = 0; i < 3; i++) await expect(ask("say nothing")).rejects.toThrow();
     expect(await until(() => gone(pid))).toBe(true);
   });
@@ -121,9 +115,10 @@ describe("when the recall process dies", () => {
     start({ recallMs: 60, outageAfter: { failures: 2, ms: 0 } });
     for (let i = 0; i < 3; i++) await expect(ask("say nothing")).rejects.toThrow();
     expect(outages.map((e) => [e.kind, e.part])).toEqual([["failing", "recall process"]]);
-    for (let tries = 0; tries < 50 && outages.length < 2; tries++) {
-      await ask("x").catch(() => Bun.sleep(20));
-    }
+    await until(async () => {
+      await ask("x").catch(() => null);
+      return outages.length === 2;
+    });
     expect(outages.map((e) => e.kind)).toEqual(["failing", "recovered"]);
   });
 

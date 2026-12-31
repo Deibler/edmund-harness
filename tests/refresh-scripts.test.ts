@@ -64,7 +64,7 @@ describe("runRefreshScriptSource", () => {
     const r = await runRefreshScriptSource("while (true) {}", 1_500);
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.error).toContain("timed out");
-  }, 15_000);
+  });
 });
 
 describe("RefreshScriptStore", () => {

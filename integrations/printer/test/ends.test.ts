@@ -4,6 +4,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Config } from "../../../src/config/config.ts";
+import { inItsOwnTime } from "../../../tests/helpers/clock.ts";
+import { until } from "../../../tests/helpers/wait.ts";
 import {
   CANCEL_CODES,
   causeOf,
@@ -19,6 +21,8 @@ import { type PrinterState, normalize } from "../src/report.ts";
 import { PrinterRuntime } from "../src/runtime.ts";
 import { type Job, PrinterStore } from "../src/store.ts";
 import { describeWorklog } from "../src/worklog.ts";
+
+inItsOwnTime();
 
 /**
  * People run this printer too, and say nothing about it. They stop a print
@@ -401,11 +405,6 @@ describe("the runtime, fed the reports a printer sends", () => {
     }
   };
   const idle = () => send(report("IDLE", ""));
-  const until = async (ok: () => boolean, ms = 2_000) => {
-    const end = Date.now() + ms;
-    while (!ok() && Date.now() < end) await Bun.sleep(5);
-    return ok();
-  };
   const quiet = (ms = 120) => Bun.sleep(ms);
   const running = (name: string, percent = 12) =>
     report("RUNNING", name, { mc_percent: percent, layer_num: 14, total_layer_num: 120 });
@@ -484,7 +483,7 @@ describe("the runtime, fed the reports a printer sends", () => {
     start();
     const p = printing();
     send(running(p.name), report("FAILED", p.name));
-    expect(await until(() => fired.length === 1, 3_000)).toBe(true);
+    expect(await until(() => fired.length === 1)).toBe(true);
     expect(fired[0]!.text).toContain("the printer has given no reason since");
     expect(job(p.id).status).toBe("failed");
   });

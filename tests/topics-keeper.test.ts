@@ -4,6 +4,9 @@ import { TopicKeeper } from "../src/topics/keeper.ts";
 import { sideTranscriptOf } from "../src/webchat/transcript.ts";
 import { ChatSite } from "./helpers/chat-site.ts";
 import { PEOPLE, dmOf, keyOf } from "./helpers/chat-world.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 const ROBIN = PEOPLE.operator.handle;
 const KEY = keyOf(ROBIN);

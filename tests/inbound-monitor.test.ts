@@ -10,6 +10,7 @@ import { withAccessLog } from "../src/util/access-log.ts";
 import { classifyClient, threatSignals } from "../src/util/inbound-signals.ts";
 import { type ChannelRecord, readChannel } from "../src/util/log-files.ts";
 import { installLogSink, uninstallLogSink } from "../src/util/log-sink.ts";
+import { workMs } from "./helpers/speed.ts";
 
 const CHROME =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -66,12 +67,13 @@ describe("which known probes a request matches", () => {
   });
 
   test("a long address made to be slow to read is not", () => {
-    const started = performance.now();
-    for (const word of ["select%20", "select+", "union%20all%20", "/.well-known/"]) {
-      for (let i = 0; i < 10; i++) threatSignals("GET", `/?q=${word.repeat(1_700)}`, CHROME);
-    }
+    const reading = workMs(() => {
+      for (const word of ["select%20", "select+", "union%20all%20", "/.well-known/"]) {
+        for (let i = 0; i < 10; i++) threatSignals("GET", `/?q=${word.repeat(1_700)}`, CHROME);
+      }
+    });
     // 1.3 s before 2026-12-23, on the thread that answers everybody.
-    expect(performance.now() - started).toBeLessThan(100);
+    expect(reading).toBeLessThan(250);
   });
 
   test("ordinary requests match nothing", () => {

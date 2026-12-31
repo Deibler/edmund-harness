@@ -18,6 +18,9 @@ import type { CronJob } from "../src/cron/types.ts";
 import { BROWN_NOSE_PREFIX } from "../src/ghost/queue.ts";
 import { MAX_FIRE_REPLAYS, replayCutOffFires, whyNotReplayed } from "../src/scheduler/replay.ts";
 import { type FireContext, Scheduler } from "../src/scheduler/scheduler.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 const DM = "imessage:dm:+15550104001";
 let dir: string;

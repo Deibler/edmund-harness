@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { INDEX_EMBED_BATCH, TransformersEmbedProvider } from "../src/memory/embed-provider.ts";
+import { inNoTime, onItsOwnClock } from "./helpers/clock.ts";
+import { until } from "./helpers/wait.ts";
 
 const workerUrl = new URL("./fixtures/fake-embed-child.ts", import.meta.url);
 let provider: TransformersEmbedProvider;
@@ -40,15 +42,18 @@ describe("local embedding batches", () => {
     expect(answer.vectors[0]?.[1]).toBe(999);
   });
 
-  test("an idle worker lets the model go", async () => {
-    provider = new TransformersEmbedProvider("test-model", 2, workerUrl, 30);
-    await provider.embed(texts(2));
-    await new Promise((resolve) => setTimeout(resolve, 120));
-    // Nothing left to trim: the idle timer already released it.
-    expect(provider.trimIdleWorker()).toBe(false);
-    // And the next call simply starts a fresh worker.
-    expect((await provider.embed(texts(1))).vectors.length).toBe(1);
-  });
+  test(
+    "an idle worker lets the model go",
+    onItsOwnClock(async () => {
+      provider = new TransformersEmbedProvider("test-model", 2, workerUrl, 30);
+      await inNoTime(provider.embed(texts(2)));
+      await Bun.sleep(31);
+      // Nothing left to trim: the idle timer already released it.
+      expect(provider.trimIdleWorker()).toBe(false);
+      // And the next call simply starts a fresh worker.
+      expect((await inNoTime(provider.embed(texts(1)))).vectors.length).toBe(1);
+    }),
+  );
 
   test("an index batch stays small enough that a query barely waits for it", () => {
     // A running batch cannot be interrupted. Measured 2026-10-29: 41-45 ms per
@@ -62,9 +67,8 @@ describe("local embedding batches", () => {
     expect(provider.trimIdleWorker()).toBe(false);
     provider.warm();
     provider.warm();
-    await new Promise((resolve) => setTimeout(resolve, 400));
     // The warm-up started the process and finished, leaving it idle and loaded.
-    expect(provider.trimIdleWorker()).toBe(true);
+    await until(() => provider!.trimIdleWorker());
   });
 
   test("the daemon warms recall as a new turn's debounce opens", () => {

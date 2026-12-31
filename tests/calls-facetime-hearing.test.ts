@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FaceTimeProvider } from "../src/calls/providers/facetime/provider.ts";
 import type { ProviderEvent } from "../src/calls/types.ts";
+import { until } from "./helpers/wait.ts";
 
 /** The helper's end of the audio socket: answers requests, sends events. */
 class FakeHelper {
@@ -65,14 +66,6 @@ const talk = (ms: number) => {
   return out;
 };
 const quiet = (ms: number) => new Int16Array(ms * 16);
-
-async function until(check: () => boolean, ms = 2_000): Promise<void> {
-  const deadline = Date.now() + ms;
-  while (!check()) {
-    if (Date.now() > deadline) throw new Error("timed out");
-    await new Promise((r) => setTimeout(r, 10));
-  }
-}
 
 let dir = "";
 let provider: FaceTimeProvider | null = null;

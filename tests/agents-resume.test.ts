@@ -38,6 +38,7 @@ import { type LaunchEnvFor, PENDING_STALE_MS, relaunchAgent } from "../src/agent
 import { AgentStore } from "../src/agents/store.ts";
 import type { Agent } from "../src/agents/types.ts";
 import { CronStore } from "../src/cron/store.ts";
+import { until } from "./helpers/wait.ts";
 
 const root = join(import.meta.dir, "..");
 const dirs: string[] = [];
@@ -90,10 +91,6 @@ const pidUp = (pid: number) => {
   } catch {
     return false;
   }
-};
-const waitFor = async (cond: () => boolean, tries = 400) => {
-  for (let i = 0; i < tries && !cond(); i++) await Bun.sleep(20);
-  return cond();
 };
 
 function fixture() {
@@ -160,7 +157,7 @@ function run(
   // (CI on main, 2026-12-05). Wait for the session id itself.
   const started = async () => {
     expect(
-      await waitFor(() => {
+      await until(() => {
         const row = f.store.get(a.id);
         return row?.heartbeatAt != null && row.cliSessionId != null;
       }),
@@ -177,7 +174,7 @@ describe("a run that is cut off is not a run that failed", () => {
     await r.started();
     expect(f.store.get(a.id)!.cliSessionId).toBe(SESSION);
     process.kill(-r.child.pid!, "SIGKILL");
-  }, 20_000);
+  });
 
   test("a signal nobody settled the row for leaves the run active and marked", async () => {
     const f = fixture();
@@ -195,7 +192,7 @@ describe("a run that is cut off is not a run that failed", () => {
     // as though it had ended.
     expect(f.completions()).toHaveLength(0);
     expect(existsSync(a.resultPath)).toBe(false);
-  }, 20_000);
+  });
 
   test("a runner that breaks settles its run and stops its CLI", async () => {
     const f = fixture();
@@ -214,7 +211,7 @@ describe("a run that is cut off is not a run that failed", () => {
     expect(row.status).toBe("failed");
     expect(row.stopReason).toContain("a bug in the runner");
     expect(f.completions()).toHaveLength(1);
-  }, 20_000);
+  });
 
   test("the CLI's exit seen first, on a run already marked cut off, settles nothing", async () => {
     const f = fixture();
@@ -228,7 +225,7 @@ describe("a run that is cut off is not a run that failed", () => {
     expect(await r.exited).toBe(143);
     expect(f.store.get(a.id)!.status).toBe("running");
     expect(f.completions()).toHaveLength(0);
-  }, 20_000);
+  });
 
   test("pausing stops the runner's whole group and leaves every run to be resumed", async () => {
     const f = fixture();
@@ -249,7 +246,7 @@ describe("a run that is cut off is not a run that failed", () => {
     expect(row.status).toBe("running");
     expect(row.interruptedAt).not.toBeNull();
     expect(f.completions()).toHaveLength(0);
-  }, 20_000);
+  });
 });
 
 describe("the next daemon starts a cut-off run again", () => {
@@ -425,7 +422,7 @@ describe("the runner, started again", () => {
       launchEnv: fakeEnv({ FAKE_AGENT_MODE: "record", FAKE_RECORD_FILE: record }),
     });
     expect(out.resumed.map((r) => r.id)).toEqual([a.id]);
-    expect(await waitFor(() => f.store.get(a.id)?.status === "done")).toBe(true);
+    expect(await until(() => f.store.get(a.id)?.status === "done")).toBe(true);
     const pid = f.store.get(a.id)!.pid;
     if (pid) groups.push(pid);
 
@@ -439,11 +436,11 @@ describe("the runner, started again", () => {
     expect(calls[0]!.told).toContain("you have now been started again");
     expect(calls[0]!.told).not.toContain("find three sources"); // the task is in its system prompt
     expect(readFileSync(a.resultPath, "utf8")).toBe("final: a, b, c");
-    expect(await waitFor(() => f.completions().length === 1)).toBe(true);
+    expect(await until(() => f.completions().length === 1)).toBe(true);
     const logged = readFileSync(a.logPath, "utf8");
     expect(logged.match(/\[agent-runner\] id=\S+ pid=\d+ starting/g)?.length).toBe(2);
     expect(logged).toContain(`resuming conversation ${SESSION}`);
-  }, 30_000);
+  });
 
   test("a conversation that is not there to continue: the task is begun again, and says so", async () => {
     const f = fixture();
@@ -458,7 +455,7 @@ describe("the runner, started again", () => {
       claimed,
       fakeEnv({ FAKE_AGENT_MODE: "resume-missing", FAKE_RECORD_FILE: record }),
     );
-    expect(await waitFor(() => f.store.get(a.id)?.status === "done")).toBe(true);
+    expect(await until(() => f.store.get(a.id)?.status === "done")).toBe(true);
     const calls = readFileSync(record, "utf8")
       .trim()
       .split("\n")
@@ -469,8 +466,8 @@ describe("the runner, started again", () => {
     expect(calls[1]!.argv).not.toContain("--resume");
     expect(calls[1]!.told).toStartWith("find three sources");
     expect(calls[1]!.told).toContain("cut off by a restart");
-    expect(await waitFor(() => f.completions().length === 1)).toBe(true);
-  }, 30_000);
+    expect(await until(() => f.completions().length === 1)).toBe(true);
+  });
 });
 
 describe("a runner stopped by hand, with the daemon still up", () => {

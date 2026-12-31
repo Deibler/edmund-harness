@@ -321,6 +321,8 @@ addEventListener("resize", () => {
   timer = setTimeout(resize, 160);
 });
 motion.addEventListener("change", draw);
+// A font that arrives late moves the chapters below its text.
+document.fonts.addEventListener("loadingdone", measure);
 storyArtwork(chapters);
 resize();
 startIntro();

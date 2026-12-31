@@ -11,6 +11,7 @@ import {
 } from "../dashboard/server/services/eraseIndex.ts";
 import { type IndexRow, VectorStore } from "../src/memory/vector-store.ts";
 import { ChatWorld, dmOf, keyOf } from "./helpers/chat-world.ts";
+import { until } from "./helpers/wait.ts";
 
 const ALFA = "+15550100042";
 /** The same number and one digit more, so everything named after it begins the same. */
@@ -109,7 +110,7 @@ test("a search does not find it in the vectors the daemon holds, nor in those it
   index.upsert([...rowsOf(ALFA, 3), ...rowsOf(BRAVO)]);
   const daemon = new VectorStore(path, 0, { snapshot });
   await daemon.warmCache();
-  for (let i = 0; i < 200 && !existsSync(snapshot.path); i++) await Bun.sleep(10);
+  await until(() => existsSync(snapshot.path));
   expect(existsSync(snapshot.path)).toBe(true);
   expect(search(daemon)).toContain("msg:15550100042-0");
 

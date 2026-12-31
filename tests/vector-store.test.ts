@@ -20,6 +20,7 @@ import { HashEmbedProvider } from "../src/memory/embed-provider.ts";
 import { readVectorSnapshot, writeVectorSnapshot } from "../src/memory/vector-snapshot.ts";
 import { type IndexRow, VectorStore, normalize } from "../src/memory/vector-store.ts";
 import { VectorTable } from "../src/memory/vector-table.ts";
+import { until } from "./helpers/wait.ts";
 
 function tempStore(): { store: VectorStore; path: string; cleanup: () => void } {
   const dir = mkdtempSync(join(tmpdir(), "recall-test-"));
@@ -305,7 +306,7 @@ describe("VectorStore basics", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  }, 30_000);
+  });
 
   test("a check that cannot be run is an error, not a clean answer", async () => {
     const { store, cleanup } = tempStore();
@@ -315,7 +316,7 @@ describe("VectorStore basics", () => {
     } finally {
       cleanup();
     }
-  }, 30_000);
+  });
 
   test("the recall process does not hold its thread for the check either", () => {
     const wire = readFileSync(join(import.meta.dir, "../src/boot/recall-index.ts"), "utf8");
@@ -619,7 +620,7 @@ describe("the cache snapshot", () => {
       .map((r) => `${r.ref}|${r.rowid}|${r.ts}|${r.kind}|${[...r.vec.slice(0, 4)].join(",")}`)
       .sort();
   const untilWritten = async (file: string) => {
-    for (let i = 0; i < 200 && !existsSync(file); i++) await new Promise((r) => setTimeout(r, 5));
+    await until(() => existsSync(file));
     expect(existsSync(file)).toBe(true);
   };
   async function indexOf(n: number): Promise<{ dir: string; path: string; snap: string }> {
@@ -943,7 +944,11 @@ describe("the cache snapshot", () => {
       const warming = store.warmCache();
       // Until the file is read and its rows are being held against the index.
       const filling = () => (store as unknown as { filling: unknown }).filling;
-      for (let i = 0; i < 500 && !filling(); i++) await new Promise((r) => setTimeout(r, 0));
+      let over = false;
+      void warming.then(() => {
+        over = true;
+      });
+      while (!filling() && !over) await new Promise((r) => setImmediate(r));
       const caught = filling() !== null;
       store.deleteRefs(["msg:9", "msg:12"]);
       store.upsert([row("msg:late", "said just now", await embed("said just now"), { ts: 9_000 })]);
@@ -973,10 +978,6 @@ describe("the cache snapshot", () => {
       const createdAtMs = Date.now() - days * DAY;
       await writeVectorSnapshot(snap, read.table, { maxRowid: read.maxRowid, createdAtMs });
       return createdAtMs;
-    };
-    const until = async (ok: () => Promise<boolean>) => {
-      for (let i = 0; i < 200 && !(await ok()); i++) await new Promise((r) => setTimeout(r, 5));
-      return ok();
     };
     const holder = async () => {
       const store = new VectorStore(path, 0, { snapshot: { path: snap, write: true } });

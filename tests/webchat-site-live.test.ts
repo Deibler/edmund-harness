@@ -3,6 +3,9 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { LiveTurn } from "../src/webchat/wire.ts";
 import { ChatSite } from "./helpers/chat-site.ts";
 import { PEOPLE, dmOf, keyOf } from "./helpers/chat-world.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 const ROBIN = PEOPLE.operator.handle;
 const CHAT = dmOf(ROBIN);
@@ -87,5 +90,5 @@ describe("an open page", () => {
     site.world.text(CHAT, { from: null, text: "after", atMs: Date.now() });
     await Bun.sleep(600);
     expect(live.seen).toHaveLength(count);
-  }, 12_000);
+  });
 });

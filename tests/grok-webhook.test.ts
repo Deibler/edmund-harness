@@ -5,6 +5,9 @@ import {
   postToBot,
   webhookPayload,
 } from "../src/grok/webhook.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 const KEY = "xai-webhook-key-SECRET-0123456789";
 

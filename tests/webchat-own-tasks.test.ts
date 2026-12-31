@@ -26,6 +26,9 @@ import { eraseWebsite } from "../src/webchat/erase.ts";
 import { WEB_SERVICE } from "../src/webchat/session.ts";
 import { TaskStore } from "../src/webchat/tasks.ts";
 import { sideTranscriptOf } from "../src/webchat/transcript.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 const HANDLE = "+15550100001";
 const KEY = `imessage:dm:${HANDLE}`;

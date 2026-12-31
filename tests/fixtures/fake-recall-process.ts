@@ -1,6 +1,7 @@
 // Stands in for src/boot/recall-process.ts: answers over the same pipe, and
 // can be told to hold its thread, say nothing, or die. The real one's end of
 // the pipe is a copy of this shape, checked in tests/recall-process.test.ts.
+import { existsSync } from "node:fs";
 import type { ToRecall } from "../../src/memory/recall-asks.ts";
 
 process.on("disconnect", () => process.exit(0));
@@ -11,7 +12,8 @@ process.on("message", (asked: ToRecall) => {
   if (asked.text === "die") process.exit(9);
   if (asked.text === "say nothing") return;
   if (asked.text === "fail") return void process.send?.({ id, ok: false, error: "Error: no" });
-  if (asked.text === "hold the thread") Bun.sleepSync(800);
+  const [, go] = /^hold the thread until (.+)$/.exec(asked.text) ?? [];
+  while (go && !existsSync(go)) Bun.sleepSync(5);
   const { excludeRefs, profile } = asked.opts;
   process.send?.({
     id,

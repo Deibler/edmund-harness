@@ -15,6 +15,9 @@ import type { ToolContext } from "../src/mcp/context.ts";
 import { grokBotTools } from "../src/mcp/tools/grokbot.ts";
 import type { ContactBook } from "../src/sessions/contacts.ts";
 import { dmKeyFor, sessionKeyFor } from "../src/sessions/key.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 const HANDLE = "+15550100001";
 const TOKEN = "r".repeat(40);

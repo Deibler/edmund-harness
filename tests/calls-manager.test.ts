@@ -27,6 +27,10 @@ import {
   voiceBindingFor,
 } from "../src/sessions/call-binding.ts";
 import { normalizeHandle } from "../src/sessions/key.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+import { until } from "./helpers/wait.ts";
+
+inItsOwnTime();
 
 const DANA = "+15550100001";
 const FRIEND = "+15550100002";
@@ -91,14 +95,6 @@ class FakeProvider implements CallProvider {
 }
 
 const tick = (ms = 10) => new Promise((r) => setTimeout(r, ms));
-
-async function until(check: () => boolean, ms = 1_000): Promise<void> {
-  const deadline = Date.now() + ms;
-  while (!check()) {
-    if (Date.now() > deadline) throw new Error("condition never became true");
-    await tick(5);
-  }
-}
 
 let dir: string;
 let store: CallStore;
@@ -292,7 +288,7 @@ describe("an incoming call", () => {
 
   test("is hung up when the person is blocked, and the call does not say why", async () => {
     ring(DANA);
-    await until(() => provider.answered.length === 1, 1_000);
+    await until(() => provider.answered.length === 1);
     connect("in_1", DANA);
     await until(() => provider.listening);
     blockForTest({ blocked: [DANA] });
@@ -308,7 +304,7 @@ describe("an incoming call", () => {
   test("work handed off at ring time is named when the call ends", async () => {
     handedOff = ["agent_7"];
     ring(DANA);
-    await until(() => provider.answered.length === 1, 1_000);
+    await until(() => provider.answered.length === 1);
     connect("in_1", DANA);
     await until(() => provider.listening);
     hangUp("in_1", DANA);
@@ -356,7 +352,7 @@ describe("an incoming call", () => {
 
   test("talking over Edmund stops him", async () => {
     ring(DANA);
-    await until(() => provider.answered.length === 1, 1_000);
+    await until(() => provider.answered.length === 1);
     connect("in_1", DANA);
     await until(() => provider.listening);
     const binding = voiceBindingFor(dm(DANA))!;
@@ -372,7 +368,7 @@ describe("a second provider", () => {
   test("a call is served start to finish by the provider it came in on", async () => {
     ring(DANA, "lab_1", lab);
     await until(() => events.some((e) => e.text.startsWith("[voice lab] Dana is calling")));
-    await until(() => lab.answered.length === 1, 1_000);
+    await until(() => lab.answered.length === 1);
     expect(provider.answered).toEqual([]);
     connect("lab_1", DANA, lab);
     await until(() => lab.listening);
@@ -399,7 +395,7 @@ describe("a second provider", () => {
     await tick(30);
     // ...while the operator calls from the lab.
     ring(DANA, "lab_1", lab);
-    await until(() => lab.answered.length === 1, 1_000);
+    await until(() => lab.answered.length === 1);
     expect(lab.answered).toEqual(["lab_1"]);
     expect(provider.answered).toEqual([]);
     connect("lab_1", DANA, lab);
@@ -421,7 +417,7 @@ describe("agent results on a call", () => {
     ring(DANA);
     await tick(50);
     expect(expedited).toEqual([]); // not while it only rings
-    await until(() => provider.answered.length === 1, 1_000);
+    await until(() => provider.answered.length === 1);
     connect("in_1", DANA);
     await until(() => expedited.includes(dm(DANA)));
     hangUp("in_1", DANA);
@@ -435,7 +431,7 @@ describe("agent results on a call", () => {
 describe("turn-taking", () => {
   async function onCall() {
     ring(DANA);
-    await until(() => provider.answered.length === 1, 1_000);
+    await until(() => provider.answered.length === 1);
     connect("in_1", DANA);
     await until(() => provider.listening);
   }
@@ -472,7 +468,7 @@ describe("turn-taking", () => {
     await onCall();
     pause(0.1);
     final("Hmm, let me think");
-    await until(() => routed.length === 1, 1_000);
+    await until(() => routed.length === 1);
   });
 
   test("without a verdict, the silence timer decides, as before", async () => {
@@ -527,7 +523,7 @@ describe("a call that connects before the opening line is written", () => {
   test("says hello into the silence, and the next turn is told it was said", async () => {
     deps.settings.openerLine = "Hello?";
     ring(DANA);
-    await until(() => provider.answered.length === 1, 1_000); // answered at the deadline, greeting unwritten
+    await until(() => provider.answered.length === 1); // answered at the deadline, greeting unwritten
     expect(provider.said).toEqual([]);
     connect("in_1", DANA);
     await until(() => provider.said.length === 1);
@@ -552,7 +548,7 @@ describe("a call that connects before the opening line is written", () => {
   test("does not say hello over a caller who spoke first", async () => {
     deps.settings.openerLine = "Hello?";
     ring(DANA);
-    await until(() => provider.answered.length === 1, 1_000);
+    await until(() => provider.answered.length === 1);
     connect("in_1", DANA);
     await until(() => provider.listening);
     provider.emit({ type: "speech", talking: true, atMs: Date.now() });
@@ -564,7 +560,7 @@ describe("a call that connects before the opening line is written", () => {
 describe("while a reply is slow to come", () => {
   async function onCall() {
     ring(DANA);
-    await until(() => provider.answered.length === 1, 1_000);
+    await until(() => provider.answered.length === 1);
     connect("in_1", DANA);
     await until(() => provider.listening);
   }
@@ -587,7 +583,7 @@ describe("while a reply is slow to come", () => {
     await onCall();
     say("What should I make for dinner tonight?");
     await until(() => routed.length === 1);
-    await until(() => provider.said.length === 1, 1_000);
+    await until(() => provider.said.length === 1);
     expect(provider.said[0]!.text).toBe("Hmm.");
     expect(exchanges).toEqual([]); // a hmm is not his reply
 
@@ -642,7 +638,7 @@ describe("while a reply is slow to come", () => {
     for (let turn = 1; turn <= 4; turn++) {
       say("What should I make for dinner tonight?");
       await until(() => routed.length === turn);
-      await until(() => provider.said.length === turn, 1_000);
+      await until(() => provider.said.length === turn);
       provider.emit({ type: "spoken", chunkId: provider.said[turn - 1]!.chunkId, played: true });
       binding.onTurnStarted(`t${turn}`);
       binding.onTurnSettled(`t${turn}`, "silent");
@@ -685,7 +681,7 @@ describe("listening noises", () => {
     await tick(200);
     expect(routed).toEqual([]); // he is mid-sentence: nothing for him to answer yet
     provider.emit({ type: "spoken", chunkId: provider.said[0]!.chunkId, played: true });
-    await until(() => routed.length === 1, 1_000); // he asked, they answered: it reaches him
+    await until(() => routed.length === 1); // he asked, they answered: it reaches him
     expect(routed[0]!.msg.text).toBe("Yeah.");
   });
 
@@ -706,16 +702,16 @@ describe("a call that must not stay live for good", () => {
   // call, so nothing may leave one "live" with nobody on it.
   test("answered but never reported connected: given up on, and hung up", async () => {
     ring(DANA);
-    await until(() => provider.answered.length === 1, 1_000);
+    await until(() => provider.answered.length === 1);
     expect(manager.current()).not.toBeNull();
-    await until(() => manager.current() === null, 1_500); // dialTimeoutMs after answering
+    await until(() => manager.current() === null); // dialTimeoutMs after answering
     expect(provider.hungUp).toEqual(["in_1"]);
     expect(anyVoiceLive()).toBe(false);
   });
 
   test("ends, and lets go of the conversation, even if their last words cannot be handed over", async () => {
     ring(DANA);
-    await until(() => provider.answered.length === 1, 1_000);
+    await until(() => provider.answered.length === 1);
     connect("in_1", DANA);
     await until(() => provider.listening);
     deps.routeInbound = () => {
@@ -733,7 +729,7 @@ describe("a call that must not stay live for good", () => {
 describe("a call gone quiet", () => {
   async function onCall() {
     ring(DANA);
-    await until(() => provider.answered.length === 1, 1_000);
+    await until(() => provider.answered.length === 1);
     connect("in_1", DANA);
     await until(() => provider.listening);
   }
@@ -742,13 +738,13 @@ describe("a call gone quiet", () => {
   test("Edmund is told, each time after twice as long, and then no more", async () => {
     deps.settings.quietCheckMs = 60;
     await onCall();
-    await until(() => quietEvents().length === 1, 1_000);
+    await until(() => quietEvents().length === 1);
     expect(quietEvents()[0]!.key).toBe(dm(DANA));
     expect(quietEvents()[0]!.text).toContain("end_call");
     const firstAt = Date.now();
-    await until(() => quietEvents().length === 2, 1_500);
+    await until(() => quietEvents().length === 2);
     expect(Date.now() - firstAt).toBeGreaterThanOrEqual(100); // twice the first wait
-    await until(() => quietEvents().length === 4, 3_000);
+    await until(() => quietEvents().length === 4);
     expect(quietEvents()[3]!.text).toContain("will not be told about the quiet again");
     await tick(700);
     expect(quietEvents()).toHaveLength(4);
@@ -774,14 +770,14 @@ describe("a call gone quiet", () => {
     const binding = voiceBindingFor(dm(DANA))!;
     binding.onTurnStarted("t1");
     binding.onTurnSettled("t1", "silent");
-    await until(() => quietEvents().length === 1, 1_000);
+    await until(() => quietEvents().length === 1);
   });
 });
 
 describe("a second opinion on the turn detector", () => {
   async function onCall() {
     ring(DANA);
-    await until(() => provider.answered.length === 1, 1_000);
+    await until(() => provider.answered.length === 1);
     connect("in_1", DANA);
     await until(() => provider.listening);
   }
@@ -806,7 +802,7 @@ describe("a second opinion on the turn detector", () => {
     stretch("because you kind of have been pausing. Before", 0.02);
     await tick(200);
     expect(routed).toEqual([]);
-    await until(() => routed.length === 1, 1_000);
+    await until(() => routed.length === 1);
   });
 
   test('"uh" is someone about to speak, not a turn: what follows is one message', async () => {
@@ -824,7 +820,7 @@ describe("a second opinion on the turn detector", () => {
     stretch("Uh", 0.9);
     await tick(250);
     expect(routed).toEqual([]);
-    await until(() => routed.length === 1, 1_000);
+    await until(() => routed.length === 1);
     expect(routed[0]!.msg.text).toBe("Uh");
   });
 });
@@ -869,7 +865,7 @@ describe("hearing", () => {
     ring(FRIEND, "in_2");
     await tick(20);
     heard({ ok: true });
-    await until(() => provider.answered.length === 1, 1_000);
+    await until(() => provider.answered.length === 1);
     await tick(100);
     expect(provider.answered).toEqual(["in_1"]);
     expect(manager.current()?.conversation.label).toBe("Dana");
@@ -877,7 +873,7 @@ describe("hearing", () => {
 
   test("hearing that fails mid-call ends the call at once and the operator is told", async () => {
     ring(DANA);
-    await until(() => provider.answered.length === 1, 1_000);
+    await until(() => provider.answered.length === 1);
     connect("in_1", DANA);
     await until(() => provider.listens === 1);
     provider.emit({ type: "hearing-failed", detail: "call tap: AudioDeviceStart failed (-1)" });
@@ -919,7 +915,7 @@ describe("hanging up", () => {
   test("end_call waits for the goodbye to finish playing, then hangs up", async () => {
     // The first live call hung up the instant end_call ran, mid-sentence.
     ring(DANA);
-    await until(() => provider.answered.length === 1, 1_000);
+    await until(() => provider.answered.length === 1);
     connect("in_1", DANA);
     await until(() => provider.listening);
     const binding = voiceBindingFor(dm(DANA))!;
@@ -938,7 +934,7 @@ describe("hanging up", () => {
 
   test("speech still queued when a call ends is dropped, not played into the dead line", async () => {
     ring(DANA);
-    await until(() => provider.answered.length === 1, 1_000);
+    await until(() => provider.answered.length === 1);
     connect("in_1", DANA);
     await until(() => provider.listening);
     const before = provider.flushes;
@@ -1049,7 +1045,7 @@ describe("an outgoing call", () => {
 
   test("unanswered, it gives up and says so", async () => {
     request(FRIEND);
-    await until(() => provider.hungUp.length === 1, 2_000);
+    await until(() => provider.hungUp.length === 1);
     expect(events.at(-1)!.text).toContain("didn't pick up");
   });
 });
@@ -1057,7 +1053,7 @@ describe("an outgoing call", () => {
 describe("silence", () => {
   test("if the Mac becomes audible mid-call, the call ends and the operator is told", async () => {
     ring(DANA);
-    await until(() => provider.answered.length === 1, 1_000);
+    await until(() => provider.answered.length === 1);
     connect("in_1", DANA);
     await until(() => provider.listening);
     provider.emit({ type: "silence-breach", device: "Mac mini Speakers", detail: "unmuted" });

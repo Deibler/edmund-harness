@@ -19,6 +19,7 @@ import { ContactBook } from "../../../src/sessions/contacts.ts";
 import { StateStore } from "../../../src/sessions/store.ts";
 import { SmsStore } from "../../../src/sms/store.ts";
 import { homeWallClockMs } from "../../../src/util/clock.ts";
+import { until } from "../../../tests/helpers/wait.ts";
 import { wrapped } from "../index.ts";
 import { checkpoints, runScope, studyCutoff } from "../src/checkpoint.ts";
 import { activity, collect, roster } from "../src/collect.ts";
@@ -34,7 +35,7 @@ import {
 } from "../src/editor.ts";
 import { produce } from "../src/production.ts";
 import { considerReflections, reflectionSchema } from "../src/reflections.ts";
-import { type Theme, render, themes } from "../src/render.ts";
+import { type Theme, render, themes, withPlaybackCheck } from "../src/render.ts";
 import { originals, yearArchive } from "../src/research.ts";
 import { chapters, checkScenes, illustrate } from "../src/scenes.ts";
 import { activityStats } from "../src/stats.ts";
@@ -713,8 +714,7 @@ test("dashboard runs two drafts at once, returns after navigation and refuses an
     detail: "Checking the evidence",
   });
   pending[0]!();
-  await Bun.sleep(10);
-  expect(pending).toHaveLength(3);
+  await until(() => pending.length === 3);
   // A reviewed edition should be publishable while the other two drafts
   // are still running. The first recipient must still be locked throughout.
   const approval = await service.request(`/2023/${ids[0]}`, {
@@ -733,8 +733,7 @@ test("dashboard runs two drafts at once, returns after navigation and refuses an
   pending[3]!();
   pending[1]!();
   pending[2]!();
-  await Bun.sleep(10);
-  expect((await list()).filter((r) => r.state === "review")).toHaveLength(2);
+  await until(async () => (await list()).filter((r) => r.state === "review").length === 2);
   expect((await start(ids[1]!, "approve")).status).toBe(400);
   expect((await start(ids[1]!, "discard")).status).toBe(200);
   expect((await list()).some((r: { state: string }) => r.state === "available")).toBe(true);
@@ -833,7 +832,37 @@ test.skipIf(!PageChecker.available())(
       await checker.close();
     }
   },
-  30000,
+);
+
+// A CI machine was slow with the fonts, and the last chapter was 20 px from
+// where the page had it: three good Wrappeds were turned down (2026-12-31).
+test.skipIf(!PageChecker.available())(
+  "a font that arrives late moves the chapters, and the page and its check both follow",
+  async () => {
+    const page = validate(collect(config, dm, year, now, false), story);
+    const html = render(page, "sky", [], checkScenes(story, illustratedMap()));
+    const first = (script: string) =>
+      html.replace("</body>", () => `<script>${script}</script></body>`);
+    const heard = first(`chapters[8].style.paddingBottom = "20px";
+      document.fonts.dispatchEvent(new Event("loadingdone"));
+      if (starts[9] !== chapters[9].offsetTop) throw new Error("the page did not follow");`);
+    // The check makes a canvas before it looks: the chapter grows under it.
+    const during = first(`const make = document.createElement.bind(document);
+      let grown = 0;
+      document.createElement = (tag) => {
+        chapters[8].style.paddingBottom = (grown += 20) + "px";
+        return make(tag);
+      };`);
+    const checker = await PageChecker.launch();
+    try {
+      for (const late of [heard, withPlaybackCheck(during, story.preview)]) {
+        const result = await checker.check(late, { settleMs: 300, layout: "wrapped" });
+        expect(result.problems).toEqual([]);
+      }
+    } finally {
+      await checker.close();
+    }
+  },
 );
 
 test("groups without proactive enrollment can receive a reply, an explicit opt-out takes precedence", () => {
@@ -945,7 +974,6 @@ test.skipIf(!PageChecker.available())(
     writeFileSync(join(dir, "sky.html"), "out of date");
     await expect(wrapped(config, dm, year, dir, op)).rejects.toThrow("exact page");
   },
-  30000,
 );
 
 test("a saved study freezes the start of the run but still reads edits inside the window", async () => {
@@ -1180,7 +1208,7 @@ test("a resumed dashboard job keeps the original instructions, counts hits and s
     progress: { current: 5, phase: "Write" },
   });
   release.resolve();
-  await Bun.sleep(10);
+  await until(async () => (await row())?.state !== "building");
   rmSync(join(work, "study.json"));
   expect((await start()).status).toBe(409);
   expect(jobs).toHaveLength(1);
@@ -1415,7 +1443,6 @@ test.skipIf(!PageChecker.available())(
       store.close();
     }
   },
-  30000,
 );
 
 test("Right away requires the current individual approval and proactive delivery", async () => {
@@ -1481,9 +1508,8 @@ test("automatic queue preserves its mode for each selected chat and surfaces err
     headers: { "content-type": "application/json" },
   });
   expect(result.status).toBe(202);
-  await Bun.sleep(10);
+  await until(async () => (await overview()).rows.find((r) => r.id === id)?.state === "failed");
   expect(jobs).toEqual([["auto", "--theme", "paper", "--when", "direct"]]);
-  expect((await overview()).rows.find((r) => r.id === id)?.state).toBe("failed");
   expect((await overview()).rows.find((r) => !r.group)?.state).toBe("available");
 });
 
@@ -1541,8 +1567,7 @@ test("More chats includes dormant DMs and groups only for their year and require
       .status,
   ).toBe(202);
   expect((await post(direct.id, { action: "draft", includeOther: true })).status).toBe(202);
-  await Bun.sleep(5);
-  expect((await rows(year)).find((r) => r.id === direct.id)?.state).toBe("review");
+  await until(async () => (await rows(year)).find((r) => r.id === direct.id)?.state === "review");
   expect((await app.request(`/2023/${direct.id}/sky`)).status).toBe(200);
   expect(
     (
@@ -1943,5 +1968,4 @@ test.skipIf(!PageChecker.available())(
       prefs.close();
     }
   },
-  30000,
 );

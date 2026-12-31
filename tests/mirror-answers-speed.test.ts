@@ -14,15 +14,13 @@ import { WorkerPool } from "../src/claude/pool.ts";
 import type { Config } from "../src/config/config.ts";
 import type { InboundMessage } from "../src/imessage/types.ts";
 import { SessionLocks } from "../src/sessions/locks.ts";
+import { until } from "./helpers/wait.ts";
 
 const cleanup: Array<() => unknown> = [];
 afterEach(async () => {
   for (const done of cleanup.splice(0).reverse()) await done();
 });
 
-async function until(done: () => boolean): Promise<void> {
-  for (let i = 0; i < 200 && !done(); i += 1) await Bun.sleep(10);
-}
 const tick = () => Bun.sleep(5);
 
 /** The real package start-up against a pretend screen: the wiring is under test. */
@@ -124,8 +122,7 @@ describe("from the wake message to a started turn", () => {
 
   test("the model is started when the name is heard, before there are words", async () => {
     const link = await runtime([]);
-    await until(() => link.prepared.length > 0);
-    link.prepared.length = 0;
+    expect(link.prepared).toEqual([]);
     link.send({ type: "wake", score: 0.5 });
     await until(() => link.prepared.length > 0);
 

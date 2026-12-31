@@ -40,14 +40,14 @@ const spawnFor = (sessionKey: string, dir: string, env: Record<string, string> =
   ],
   env: { ...(process.env as Record<string, string>), PATH: `${dir}:${process.env.PATH}`, ...env },
   cwd: dir,
-  perTurnIdleMs: 10_000,
+  perTurnIdleMs: 60_000,
   sessionKey,
 });
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 describe("WorkerPool.evictLruIdle", () => {
   test("evicts the oldest idle worker, never a busy or recently used one", async () => {
-    const pool = new WorkerPool({ maxWorkers: 6, idleEvictMs: 3_600_000, perTurnIdleMs: 10_000 });
+    const pool = new WorkerPool({ maxWorkers: 6, idleEvictMs: 3_600_000, perTurnIdleMs: 60_000 });
     try {
       for (const key of ["dm:a", "dm:b", "dm:c"]) {
         const r = await pool.run({
@@ -59,14 +59,17 @@ describe("WorkerPool.evictLruIdle", () => {
         expect(r.ok).toBe(true);
         await pause(30);
       }
+      const go = join(slowBin, "go");
       const busy = pool.run({
         sessionKey: "dm:busy",
         rebindKey: "k",
-        spawn: spawnFor("dm:busy", slowBin, { FAKE_TOOL_MS: "2000" }),
+        // At work until the file is there, which is at the end.
+        spawn: spawnFor("dm:busy", slowBin, { FAKE_HOLD_AT: "tool", FAKE_GO: go }),
         payload: { stdinPayload: user("work") },
       });
-      await pause(300);
-      expect(pool.getStats().workers.every((w) => typeof w.pid === "number")).toBe(true);
+      const { workers } = pool.getStats();
+      expect(workers).toHaveLength(4);
+      expect(workers.every((w) => typeof w.pid === "number")).toBe(true);
 
       expect(await pool.evictLruIdle("test", 0)).toBe("dm:a");
       expect(await pool.evictLruIdle("test", 0)).toBe("dm:b");
@@ -75,9 +78,10 @@ describe("WorkerPool.evictLruIdle", () => {
       expect(await pool.evictLruIdle("test", 0)).toBe("dm:c");
       // Only the busy worker is left, and it is never chosen.
       expect(await pool.evictLruIdle("test", 0)).toBeNull();
+      writeFileSync(go, "");
       expect((await busy).ok).toBe(true);
     } finally {
       await pool.stop();
     }
-  }, 20_000);
+  });
 });

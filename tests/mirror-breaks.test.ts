@@ -8,7 +8,8 @@ import type { MirrorBridge } from "../integrations/mirror/src/bridge.ts";
 import { MirrorOrchestrator } from "../integrations/mirror/src/orchestrator.ts";
 import type { MirrorStore } from "../integrations/mirror/src/store.ts";
 import type { Config } from "../src/config/config.ts";
-import { type Kitchen, openKitchen, until } from "./mirror-kitchen.ts";
+import { until } from "./helpers/wait.ts";
+import { type Kitchen, openKitchen } from "./mirror-kitchen.ts";
 
 let kitchen: Kitchen | null = null;
 const open = async (timing?: Parameters<typeof openKitchen>[0]) => {
@@ -43,7 +44,7 @@ describe("talking over it", () => {
     await until(() => k.said().length > 0);
     const from = k.mark();
     await k.call("Edmund, what time is it");
-    expect(await until(() => k.turns.length === 2, 1_500)).toBe(true);
+    expect(await until(() => k.turns.length === 2)).toBe(true);
     const quieted = k.frames.slice(from).some((f) => /^audio_(stop|duck)/.test(f.type));
     const stillTalking = k.frames.slice(from).some((f) => f.type === "audio_play");
     expect(quieted || !stillTalking).toBe(true);
@@ -53,14 +54,14 @@ describe("talking over it", () => {
     const k = await open();
     await working(k, "Edmund, set a timer for ten minutes");
     await k.call("Edmund, no, make that twelve");
-    expect(await until(() => k.reached().includes("twelve"), 1_500)).toBe(true);
+    expect(await until(() => k.reached().includes("twelve"))).toBe(true);
   });
 
   test("two requests close together are both finished", async () => {
     const k = await open();
     const first = await working(k);
     await k.call("Edmund, and when is the recycling collected");
-    expect(await until(() => k.reached().includes("recycling"), 1_000)).toBe(true);
+    expect(await until(() => k.reached().includes("recycling"))).toBe(true);
     // Joined to the running turn, it is answered there; queued, by its own.
     const joined = k.added.length > 0;
     await k.model.answers(first, joined ? "Lentil soup, and Monday." : "Try the lentil soup.");
@@ -69,7 +70,7 @@ describe("talking over it", () => {
       k.model.start(second);
       await k.model.answers(second, "Recycling goes out on Monday.");
     }
-    await until(() => heard(k, "Monday"), 1_500);
+    await until(() => heard(k, "Monday"));
     expect([heard(k, "entil"), heard(k, "Monday")]).toEqual([true, true]);
   });
 
@@ -77,13 +78,13 @@ describe("talking over it", () => {
     const k = await open({ voiceMs: 300 });
     const first = await working(k);
     await k.call("Edmund, and when is the recycling collected");
-    await until(() => k.reached().includes("recycling"), 1_000);
+    await until(() => k.reached().includes("recycling"));
     k.model.speakTool("Try the lentil soup.");
     await Bun.sleep(15);
     k.model.closeTool();
     await Bun.sleep(400);
     await k.model.answers(first, "Recycling goes out on Monday.");
-    await until(() => heard(k, "Monday"), 1_500);
+    await until(() => heard(k, "Monday"));
     expect([heard(k, "lentil"), heard(k, "Monday")]).toEqual([true, true]);
   });
 
@@ -131,7 +132,7 @@ describe("a long job on the backup path, quick voice off", () => {
     const k = await open();
     await working(k, "Edmund, plan the whole week of dinners");
     await k.call("Edmund, what time is it");
-    expect(await until(() => k.reached().includes("what time is it"), 1_500)).toBe(true);
+    expect(await until(() => k.reached().includes("what time is it"))).toBe(true);
     expect(k.turns).toHaveLength(1);
     expect(k.interrupted).toEqual([]);
   });
@@ -171,7 +172,7 @@ describe("a second person", () => {
     await Bun.sleep(200);
     expect(k.interrupted).toEqual([]);
     await k.model.answers(first, "Try the lentil soup.");
-    await until(() => heard(k, "lentil"), 1_500);
+    await until(() => heard(k, "lentil"));
     expect(heard(k, "lentil")).toBe(true);
   });
 });
@@ -190,13 +191,13 @@ describe("its own voice", () => {
   test("its waiting line coming back does not become a request", async () => {
     const k = await open();
     const first = await working(k);
-    await until(() => k.said().length > 0, 2_000);
+    await until(() => k.said().length > 0);
     const line = k.said()[0] ?? "One second.";
     k.followup(line);
     await Bun.sleep(250);
     expect(k.turns).toHaveLength(1);
     await k.model.answers(first, "Try the lentil soup.");
-    await until(() => heard(k, "lentil"), 1_500);
+    await until(() => heard(k, "lentil"));
     expect(heard(k, "lentil")).toBe(true);
   });
 });
@@ -214,7 +215,7 @@ describe("a slow lookup", () => {
     const first = await working(k);
     const from = k.mark();
     await k.model.answers(first, "[SILENT]");
-    await until(() => k.signs(from).length > 0 || k.said().length > 0, 1_000);
+    await until(() => k.signs(from).length > 0 || k.said().length > 0);
     expect(k.signs(from).length + k.said().length).toBeGreaterThan(0);
   });
 
@@ -222,25 +223,25 @@ describe("a slow lookup", () => {
     const k = await open();
     const first = await working(k);
     k.model.speakTool("Let me find out.");
-    await until(() => heard(k, "find out"), 1_500);
+    await until(() => heard(k, "find out"));
     await Bun.sleep(120);
     const from = k.mark();
     await k.model.answers(first, "[SILENT]");
     const later = () => [...k.signs(from), ...k.said()].filter((l) => !/find out/.test(l));
-    await until(() => later().length > 0, 1_000);
+    await until(() => later().length > 0);
     expect(later()).not.toEqual([]);
   });
 
   test("the waiting line is never the last thing that happens", async () => {
     const k = await open();
     const first = await working(k);
-    await until(() => k.said().length > 0, 2_000);
+    await until(() => k.said().length > 0);
     const already = new Set(k.said());
     await Bun.sleep(150);
     const from = k.mark();
     await k.model.answers(first, "[SILENT]");
     const later = () => [...k.signs(from), ...k.said()].filter((l) => !already.has(l));
-    await until(() => later().length > 0, 1_000);
+    await until(() => later().length > 0);
     expect(later()).not.toEqual([]);
   });
 
@@ -258,7 +259,7 @@ describe("a slow lookup", () => {
     const from = k.mark();
     const before = k.said().length;
     await k.model.answers(second, "[SILENT]");
-    await until(() => k.signs(from).length > 0 || k.said().length > before, 1_000);
+    await until(() => k.signs(from).length > 0 || k.said().length > before);
     expect(k.signs(from).length + k.said().length - before).toBeGreaterThan(0);
   });
 });
@@ -285,7 +286,7 @@ describe("a lost connection", () => {
     const next = await k.asked(2);
     k.model.start(next);
     await k.model.answers(next, "Just after noon.");
-    await until(() => heard(k, "noon"), 1_500);
+    await until(() => heard(k, "noon"));
     expect(heard(k, "noon")).toBe(true);
   });
 });
@@ -302,7 +303,7 @@ describe("corners", () => {
     await k.call("Edmund, goodbye");
     await Bun.sleep(150);
     await k.call("Edmund, add milk, eggs, butter and flour");
-    expect(await until(() => k.turns.length === 2, 800)).toBe(true);
+    expect(await until(() => k.turns.length === 2)).toBe(true);
   });
 
   test("a line asked for before stop is not said in the next conversation", async () => {
@@ -329,7 +330,7 @@ describe("corners", () => {
     await k.model.answers(first, "[SILENT]");
     await Bun.sleep(450);
     k.piSends({ type: "wake_timeout" });
-    await until(() => heard(k, "one more onion"), 1_500);
+    await until(() => heard(k, "one more onion"));
     expect(heard(k, "one more onion")).toBe(true);
   });
 
@@ -344,7 +345,7 @@ describe("corners", () => {
     await k.dropConnection();
     const reached = () =>
       heard(k, "Seven minutes") || JSON.stringify(k.frames.slice(from)).includes("Seven minutes");
-    await until(reached, 1_500);
+    await until(reached);
     expect(reached()).toBe(true);
   });
 
@@ -426,6 +427,6 @@ describe("answering it in its own words", () => {
     k.piSends({ type: "wake", score: 0.86, label: "edmund" });
     await Bun.sleep(10);
     k.followup("add eggs");
-    expect(await until(() => k.reached().includes(" | ") || k.turns.length > 1, 1_500)).toBe(true);
+    expect(await until(() => k.reached().includes(" | ") || k.turns.length > 1)).toBe(true);
   });
 });

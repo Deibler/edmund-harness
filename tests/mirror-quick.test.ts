@@ -10,6 +10,9 @@ import { MIRROR_PRIVACY_REPLY, QuickLayer } from "../integrations/mirror/src/qui
 import type { MirrorStore } from "../integrations/mirror/src/store.ts";
 import { PRIVACY_QUESTIONS, PUBLIC_QUESTIONS } from "../scripts/mirror-quick-house.ts";
 import type { Config } from "../src/config/config.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 /** A reply is words, a tool call, or words, a call and what comes after it. */
 type Reply = string | { say?: string; tool: [QuickToolName, object]; after?: string };

@@ -8,6 +8,9 @@ import { describe, expect, test } from "bun:test";
 import { fireIdOf } from "../src/cron/store.ts";
 import type { CronJob } from "../src/cron/types.ts";
 import { type FireContext, Scheduler } from "../src/scheduler/scheduler.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 function job(id: string, sessionKey: string, nextFireMs = Date.now() - 1000): CronJob {
   return {

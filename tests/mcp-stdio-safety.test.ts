@@ -158,7 +158,7 @@ describe("protectStdout", () => {
       });
       expect(nonJson).toEqual([]);
       expect(stdout).not.toContain("stdio fixture startup diagnostic");
-    }, 30_000);
+    });
   });
 
   describe.if(!runMcpStdioSmoke)("process smoke", () => {

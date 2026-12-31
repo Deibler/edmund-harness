@@ -19,6 +19,9 @@ import type { OperatorAlert } from "../src/alerts/operator-alert.ts";
 import { UndeliveredAlert } from "../src/alerts/undelivered.ts";
 import { ChatDb } from "../src/imessage/db.ts";
 import { StateStore } from "../src/sessions/store.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 const DOUG = "+15550100002";
 const DOUG_CHAT = `any;-;${DOUG}`;

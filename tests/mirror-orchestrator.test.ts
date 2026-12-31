@@ -7,6 +7,9 @@ import type { SessionPipeline } from "../src/channels/pipeline.ts";
 import type { Config } from "../src/config/config.ts";
 import type { InboundMessage } from "../src/imessage/types.ts";
 import type { SessionKey } from "../src/sessions/key.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 /**
  * The background watch reports jobs, not bare ids. These tests are about the
@@ -1174,7 +1177,7 @@ describe("MirrorOrchestrator own voice with a scored wake", () => {
     } finally {
       timing.REPORT_GRACE_MS = was;
     }
-  }, 10_000);
+  });
 
   test("a line's time is read from its audio", () => {
     const wav = Buffer.alloc(44 + 96_000);

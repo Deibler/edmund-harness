@@ -4,6 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { InboundMessage } from "../src/imessage/types.ts";
 import { copyReceivedAttachments } from "../src/persona/copy-received.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 let dir: string;
 
@@ -89,7 +92,7 @@ describe("copyReceivedAttachments", () => {
     // size-stable); serial would be ~3.4s+. 3s leaves headroom for the test
     // runner being busy without letting a regression to serial slip through.
     expect(elapsed).toBeLessThan(3000);
-  }, 15_000);
+  });
 
   test("returns empty result when there are no attachments", async () => {
     const { copied, pending } = await copyReceivedAttachments(join(dir, "s"), [msg([])]);

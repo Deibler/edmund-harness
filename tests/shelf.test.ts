@@ -91,6 +91,7 @@ describe("serving the shelf", () => {
 
   test("over real HTTP, a video player's range request gets 206", async () => {
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch: (req) => serveShelf(req, shelfRoot(dataDir)) ?? new Response("nf", { status: 404 }),
     });

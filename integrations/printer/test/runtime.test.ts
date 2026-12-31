@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Config } from "../../../src/config/config.ts";
 import { mountFor } from "../../../src/web/mounts.ts";
+import { until } from "../../../tests/helpers/wait.ts";
 import { PrinterLink } from "../src/link.ts";
 import { type PrinterState, normalize } from "../src/report.ts";
 import { PrinterRuntime } from "../src/runtime.ts";
@@ -530,7 +531,7 @@ describe("the runtime over its own HTTP surface", () => {
     expect([rt.ensureViewer(kept), rt.ensureViewer(swapped)]).toEqual(["building", "building"]);
     rt.store.updateJob(swapped.id, { plate: 2 });
     const builds = (rt as unknown as { viewerBuilds: Set<number> }).viewerBuilds;
-    while (builds.size > 0) await Bun.sleep(20);
+    await until(() => builds.size === 0);
     const has = (id: number) => existsSync(join(jobDir(dir, id), "viewer.json"));
     expect({ kept: has(kept.id), swapped: has(swapped.id) }).toEqual({
       kept: true,

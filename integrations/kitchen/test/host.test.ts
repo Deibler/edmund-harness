@@ -8,6 +8,7 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { until } from "../../../tests/helpers/wait.ts";
 
 const BASE = mkdtempSync(join(tmpdir(), "kitchen-host-"));
 process.env.KITCHEN_DIR = BASE;
@@ -140,12 +141,10 @@ test("the host serves each household by key, keeps callbacks, and restarts a dea
       stderr: "ignore",
     },
   );
-  for (
-    let i = 0;
-    i < 40 && !(await fetch(`http://127.0.0.1:${hp}/?key=stale-key`).catch(() => null));
-    i++
-  )
-    await Bun.sleep(100);
+  await until(async () => {
+    const answer = await fetch(`http://127.0.0.1:${hp}/?key=stale-key`).catch(() => null);
+    return answer !== null;
+  });
   const host = Bun.spawn(["bun", join(import.meta.dir, "..", "scripts", "host.ts")], {
     env: {
       ...process.env,
@@ -159,14 +158,6 @@ test("the host serves each household by key, keeps callbacks, and restarts a dea
   });
   const get = (path: string, init?: RequestInit) =>
     fetch(`http://127.0.0.1:${port}${path}`, init).catch(() => null);
-  const until = async (ok: () => Promise<boolean>, ms = 20_000) => {
-    const end = Date.now() + ms;
-    while (Date.now() < end) {
-      if (await ok()) return true;
-      await Bun.sleep(250);
-    }
-    return false;
-  };
   try {
     expect(await until(async () => (await get("/?key=live-key-0123456789"))?.status === 200)).toBe(
       true,
@@ -195,9 +186,9 @@ test("the host serves each household by key, keeps callbacks, and restarts a dea
     // comes about 7.5 s after the kill).
     const pid = JSON.parse(readFileSync(join(BASE, "host.json"), "utf8")).households.live.pid;
     process.kill(pid, "SIGKILL");
-    expect(
-      await until(async () => (await get("/?key=live-key-0123456789"))?.status === 200, 5_000),
-    ).toBe(true);
+    expect(await until(async () => (await get("/?key=live-key-0123456789"))?.status === 200)).toBe(
+      true,
+    );
   } finally {
     stale.kill();
     host.kill();

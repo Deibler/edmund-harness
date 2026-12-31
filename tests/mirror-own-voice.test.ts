@@ -3,7 +3,8 @@
  * sentences only.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { type Kitchen, openKitchen, until } from "./mirror-kitchen.ts";
+import { until } from "./helpers/wait.ts";
+import { type Kitchen, openKitchen } from "./mirror-kitchen.ts";
 
 let kitchen: Kitchen | null = null;
 afterEach(async () => {

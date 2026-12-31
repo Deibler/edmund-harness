@@ -219,5 +219,5 @@ describe("live ffmpeg round-trip", () => {
     // A within-budget, compatible file passes through untouched.
     const again = await maybePrepareVideoForSend(out, 100_000_000);
     expect(again).toBe(out);
-  }, 30_000);
+  });
 });

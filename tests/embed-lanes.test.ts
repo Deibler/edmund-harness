@@ -5,6 +5,9 @@
  */
 import { describe, expect, test } from "bun:test";
 import { laneScheduler } from "../src/memory/embed-lanes.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 type Item = { name: string; lane: "query" | "index" };
 

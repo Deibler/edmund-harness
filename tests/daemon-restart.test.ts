@@ -50,6 +50,7 @@ import {
   waitForDaemon,
   writeRestartRequest,
 } from "../src/util/daemon-restart.ts";
+import { until } from "./helpers/wait.ts";
 
 const REPO = join(import.meta.dir, "..");
 const MINIMAL_CONFIG = "[self]\nhandles = []\n\n[allowlist]\ndm = []\ngroups = []\n\n[identity]\n";
@@ -138,7 +139,7 @@ describe("asking whether the daemon would start", () => {
     const result = await preflightBoot(dir, { entry: DAEMON_ENTRY });
     expect(result).toMatchObject({ ok: true });
     expect(listing(dir)).toEqual(before);
-  }, 30_000);
+  });
 
   test("the real entry point refuses what a start would refuse, with the same words", async () => {
     const dir = fakeCheckout();
@@ -153,7 +154,7 @@ describe("asking whether the daemon would start", () => {
     rmSync(join(dir, "config.toml"));
     const unset = await preflightBoot(dir, { entry: DAEMON_ENTRY });
     expect((unset as { detail: string }).detail).toContain("config not found");
-  }, 30_000);
+  });
 
   test("the scripts are where they are started from", () => {
     expect(relative(REPO, DAEMON_ENTRY)).toBe("src/main.ts");
@@ -246,17 +247,15 @@ describe("waiting for the daemon", () => {
 
   test("gives up early once launchd has had to start it again and again", async () => {
     let runs = 25;
-    const started = Date.now();
     const result = await waitForDaemon(dataDir, {
       ...fast,
       notPid: 111,
       afterMs: 0,
-      timeoutMs: 30_000,
+      timeoutMs: 600_000,
       giveUpAfterStarts: 2,
       state: () => state(runs++),
     });
     expect(result).toMatchObject({ ok: false, why: "it keeps exiting" });
-    expect(Date.now() - started).toBeLessThan(5_000);
   });
 
   test("the reason a start failed is the error launchd kept, not the code around it", () => {
@@ -620,7 +619,7 @@ describe("the tool", () => {
 describe("the supervisor", () => {
   const LABEL = "com.edmund-harness.test-does-not-exist";
   /** A `launchctl` that records what it was asked and restarts nothing. */
-  function fakeLaunchctl(): { path: string; calls: () => string[]; setRuns: (n: number) => void } {
+  function fakeLaunchctl(onKick = "true") {
     const dir = join(root, "fake");
     mkdirSync(dir);
     writeFileSync(join(dir, "runs"), "25");
@@ -631,9 +630,11 @@ describe("the supervisor", () => {
 echo "$@" >> "${dir}/calls"
 if [ "$1" = "kickstart" ]; then
   if [ -f "${dir}/kick-fails" ]; then echo "Could not find service" >&2; exit 113; fi
+  ${onKick}
   exit 0
 fi
 printf 'gui/502/x = {\\n\\tstate = running\\n\\tpid = 4242\\n\\truns = %s\\n\\tlast exit code = 1\\n}\\n' "$(cat "${dir}/runs")"
+if [ -f "${dir}/keeps-exiting" ]; then echo $(( $(cat "${dir}/runs") + 1 )) > "${dir}/runs"; fi
 `,
     );
     chmodSync(path, 0o755);
@@ -643,7 +644,8 @@ printf 'gui/502/x = {\\n\\tstate = running\\n\\tpid = 4242\\n\\truns = %s\\n\\tl
         existsSync(join(dir, "calls"))
           ? readFileSync(join(dir, "calls"), "utf8").trim().split("\n")
           : [],
-      setRuns: (n) => writeFileSync(join(dir, "runs"), String(n)),
+      /** From now on launchd has started the job once more each time it is asked. */
+      keepsExiting: () => writeFileSync(join(dir, "keeps-exiting"), ""),
     };
   }
   function supervise(launchctl: string, extra: string[] = []) {
@@ -687,27 +689,30 @@ printf 'gui/502/x = {\\n\\tstate = running\\n\\tpid = 4242\\n\\truns = %s\\n\\tl
   test("restarts the job it was given, sees the daemon ready, and leaves the request alone", async () => {
     const fake = fakeLaunchctl();
     writeRestartRequest(dataDir, request());
-    const run = supervise(fake.path, ["--ready-timeout-ms", "8000"]);
-    setTimeout(comeBack, 250);
+    const run = supervise(fake.path, ["--ready-timeout-ms", "600000"]);
+    await until(() => fake.calls().length > 0);
+    comeBack();
     expect(await run.exited).toBe(0);
     expect(fake.calls()[0]).toBe(`kickstart -k gui/${process.getuid?.()}/${LABEL}`);
     expect(journal()).toContain(`ready again as pid ${process.pid}`);
     expect(readRestartRequest(dataDir)?.failure).toBeUndefined();
     expect(readDaemonReady(dataDir)?.pid).toBe(process.pid);
-  }, 30_000);
+  });
 
   test("a daemon that does not come back is written down with what its start said, and watched until it does", async () => {
-    const fake = fakeLaunchctl();
     mkdirSync(join(logsDir, "services"), { recursive: true });
     const errLog = join(logsDir, "services", "launchd.err.log");
+    // What the refused start prints, once the restart is under way.
+    const refused = join(root, "refused");
+    writeFileSync(refused, REFUSED);
+    const fake = fakeLaunchctl(`cat "${refused}" >> "${errLog}"`);
     // Last week's failure is still in the file. It is not this one's reason.
     writeFileSync(errLog, "error: storage disk not mounted: sandbox\n\n");
     writeRestartRequest(dataDir, request());
-    const run = supervise(fake.path, ["--ready-timeout-ms", "700", "--watch-ms", "8000"]);
-    // What the refused starts print, once the restart is under way.
-    setTimeout(() => appendFileSync(errLog, REFUSED), 250);
-    // Down for longer than the supervisor waits before calling it failed.
-    setTimeout(comeBack, 1_700);
+    const run = supervise(fake.path, ["--ready-timeout-ms", "300", "--watch-ms", "600000"]);
+    // Up again only after the supervisor has called it failed.
+    await until(() => readRestartRequest(dataDir)?.failure !== undefined);
+    comeBack();
     expect(await run.exited).toBe(0);
     const failure = readRestartRequest(dataDir)?.failure;
     expect(failure?.error).toContain("is in the old layout (state.db at the top)");
@@ -717,20 +722,19 @@ printf 'gui/502/x = {\\n\\tstate = running\\n\\tpid = 4242\\n\\truns = %s\\n\\tl
     expect(journal()).toContain("NOT ready after");
     expect(journal()).toContain("operator not texted: SMS is off");
     expect(journal()).toMatch(/ready again as pid \d+, \d+ min after the restart began/);
-  }, 30_000);
+  });
 
   test("a start that keeps being refused is called failed long before the full wait", async () => {
     const fake = fakeLaunchctl();
     writeRestartRequest(dataDir, request());
-    const began = Date.now();
-    const run = supervise(fake.path, ["--ready-timeout-ms", "60000", "--watch-ms", "300"]);
-    setTimeout(() => fake.setRuns(27), 300);
+    fake.keepsExiting();
+    // Ten minutes, if it waited them out: longer than any test may take.
+    const run = supervise(fake.path, ["--ready-timeout-ms", "600000", "--watch-ms", "300"]);
     expect(await run.exited).toBe(2);
-    expect(Date.now() - began).toBeLessThan(15_000);
     expect(journal()).toContain("it keeps exiting");
     expect(readRestartRequest(dataDir)?.failure).toBeDefined();
     expect(journal()).toContain("giving up the watch");
-  }, 30_000);
+  });
 
   test("when launchctl refuses, nothing is called a failed start: the daemon was never touched", async () => {
     const fake = fakeLaunchctl();
@@ -740,7 +744,7 @@ printf 'gui/502/x = {\\n\\tstate = running\\n\\tpid = 4242\\n\\truns = %s\\n\\tl
     expect(await run.exited).toBe(1);
     expect(journal()).toContain("launchctl kickstart failed (exit 113): Could not find service");
     expect(readRestartRequest(dataDir)?.failure).toBeUndefined();
-  }, 30_000);
+  });
 
   test("the daemon starts it detached, with the folders it needs", () => {
     const watch = readFileSync(join(REPO, "src/boot/restart-watch.ts"), "utf8");

@@ -10,6 +10,9 @@ import {
   printingLine,
   speakable,
 } from "../src/grok/status.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 const dirs: string[] = [];
 const servers: Array<{ stop: (force?: boolean) => void }> = [];

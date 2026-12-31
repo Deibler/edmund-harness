@@ -15,6 +15,9 @@ import { QueryAhead } from "../src/memory/query-ahead.ts";
 import { VectorStore, normalize } from "../src/memory/vector-store.ts";
 import type { SessionKey } from "../src/sessions/key.ts";
 import { SessionLocks } from "../src/sessions/locks.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 const prepared = (text: string): PreparedQuery => ({ text, vec: new Float32Array(1), words: [] });
 const message = (text: string, more: Partial<InboundMessage> = {}) =>

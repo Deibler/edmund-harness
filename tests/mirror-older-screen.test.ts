@@ -9,6 +9,10 @@ import { contentForOlderScreen } from "../integrations/mirror/src/older-screen.t
 import { MirrorContentSchema } from "../integrations/mirror/src/protocol.ts";
 import { MirrorStore } from "../integrations/mirror/src/store.ts";
 import type { Config } from "../src/config/config.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+import { until } from "./helpers/wait.ts";
+
+inItsOwnTime();
 
 const dirs: string[] = [];
 
@@ -214,11 +218,3 @@ describe("a screen that changes under the same connection", () => {
     }
   });
 });
-
-async function until(predicate: () => boolean, timeoutMs = 3_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (!predicate()) {
-    if (Date.now() >= deadline) throw new Error("timed out waiting for mirror bridge state");
-    await Bun.sleep(10);
-  }
-}

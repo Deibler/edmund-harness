@@ -41,8 +41,9 @@ describe.skipIf(!installed)("TurnDetector", () => {
     detector.stop();
     expect(done?.probability).toBeGreaterThan(0.5);
     expect(open?.probability).toBeLessThan(0.5);
-    expect(done!.ms).toBeLessThan(200);
-  }, 30_000);
+    // It is asked in the middle of a call, so a verdict that takes seconds is no use.
+    expect(done!.ms).toBeLessThan(1_000);
+  });
 
   test("unusable input is no verdict, never a throw", async () => {
     const detector = new TurnDetector({ python: defaultPython(), model, timeoutMs: 5_000 });

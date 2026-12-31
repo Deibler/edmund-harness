@@ -21,6 +21,9 @@ import { QuickLayer } from "../integrations/mirror/src/quick.ts";
 import type { MirrorStore } from "../integrations/mirror/src/store.ts";
 import { CARDS, NOW, PRIVATE, QUESTIONS, buildHouse } from "../scripts/mirror-quick-house.ts";
 import type { Config } from "../src/config/config.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 const dir = mkdtempSync(join(tmpdir(), "quick-memory-"));
 const house = buildHouse(dir);

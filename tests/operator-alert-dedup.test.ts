@@ -14,6 +14,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { OperatorAlert } from "../src/alerts/operator-alert.ts";
 import { AlertStore } from "../src/alerts/store.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 let dir = "";
 const stores: AlertStore[] = [];

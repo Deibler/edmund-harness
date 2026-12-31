@@ -37,6 +37,9 @@ import { ChatDb } from "../src/imessage/db.ts";
 import type { InboundMessage } from "../src/imessage/types.ts";
 import { parseReplyGuid, readMessage } from "../src/imessage/watcher.ts";
 import { askJev, readAnswers } from "../src/jev/client.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 const CREW = "any;+;crew";
 const OTHER = "any;+;other";

@@ -300,22 +300,18 @@ describe("the picture", () => {
     expect(jobs.list()).toEqual([]);
   });
 
-  test.if(Chrome.available())(
-    "is a JPEG of the size apps ask for",
-    async () => {
-      const dist = mkdtempSync(join(root, "dist-"));
-      writeFileSync(join(dist, "card.html"), '<!doctype html><p class="card-team">x</p>');
-      const jpeg = (await drawJobCard({ title: "x", team: [] }, dist))!;
-      const { width, height } = await (await import("sharp")).default(jpeg).metadata();
-      expect([width, height]).toEqual([1200, 630]);
-      // A page that drew nothing is no picture, and nor is a site that is not built.
-      writeFileSync(join(dist, "card.html"), "<!doctype html>");
-      expect(await drawJobCard({ title: "x", team: [] }, dist)).toBeNull();
-      expect(await drawJobCard({ title: "x", team: [] }, join(root, "none"))).toBeNull();
-      // Two starts of Chrome: 5.2 s on a busy CI machine (2026-12-30).
-    },
-    30_000,
-  );
+  test.if(Chrome.available())("is a JPEG of the size apps ask for", async () => {
+    const dist = mkdtempSync(join(root, "dist-"));
+    writeFileSync(join(dist, "card.html"), '<!doctype html><p class="card-team">x</p>');
+    const jpeg = (await drawJobCard({ title: "x", team: [] }, dist))!;
+    const { width, height } = await (await import("sharp")).default(jpeg).metadata();
+    expect([width, height]).toEqual([1200, 630]);
+    // A page that drew nothing is no picture, and nor is a site that is not built.
+    writeFileSync(join(dist, "card.html"), "<!doctype html>");
+    expect(await drawJobCard({ title: "x", team: [] }, dist)).toBeNull();
+    expect(await drawJobCard({ title: "x", team: [] }, join(root, "none"))).toBeNull();
+    // Two starts of Chrome: 5.2 s on a busy CI machine (2026-12-30).
+  });
 });
 
 describe("the link, to whoever holds it", () => {

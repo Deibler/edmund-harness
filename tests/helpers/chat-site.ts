@@ -4,6 +4,7 @@ import type { ServerEvent } from "../../dashboard/server/chat/types.ts";
 import type { SubmitRequest } from "../../src/webchat/door.ts";
 import type { LiveEvent } from "../../src/webchat/wire.ts";
 import { ChatWorld } from "./chat-world.ts";
+import { until } from "./wait.ts";
 
 export const ORIGIN = "https://chat.example.com";
 
@@ -119,14 +120,8 @@ export class ChatSite {
       } catch {}
       ended = true;
     })();
-    const until = async (done: () => boolean, what: string) => {
-      const by = Date.now() + 8_000;
-      while (!done()) {
-        if (Date.now() > by)
-          throw new Error(`never happened: ${what}. Seen: ${JSON.stringify(seen).slice(0, 600)}`);
-        await Bun.sleep(10);
-      }
-    };
+    const shown = (done: () => boolean, what: string) =>
+      until(done, () => `${what}. Seen: ${JSON.stringify(seen).slice(0, 600)}`);
     return {
       seen,
       next: async <K extends ServerEvent["type"]>(
@@ -135,10 +130,10 @@ export class ChatSite {
       ) => {
         const match = (e: ServerEvent) =>
           e.type === type && accept(e as Extract<ServerEvent, { type: K }>);
-        await until(() => seen.some(match), type);
+        await shown(() => seen.some(match), type);
         return seen.find(match) as Extract<ServerEvent, { type: K }>;
       },
-      ended: () => until(() => ended, "the end"),
+      ended: () => shown(() => ended, "the end"),
       close: () => ending.abort(),
     };
   }

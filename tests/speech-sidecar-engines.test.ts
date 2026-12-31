@@ -11,6 +11,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SpeechSidecar } from "../src/voice/speech-sidecar.ts";
+import { until } from "./helpers/wait.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "sidecar-engines-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -87,8 +88,7 @@ describe("SpeechSidecar engines", () => {
       expect(sidecar.resident()).toBe(true);
       // The voice lab switches calls to the other engine.
       inUse = false;
-      await wait(200);
-      expect(sidecar.resident()).toBe(false);
+      await until(() => !sidecar.resident());
     } finally {
       sidecar.stop();
     }

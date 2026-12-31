@@ -14,6 +14,7 @@ import { Worker } from "../src/claude/worker.ts";
 import type { InboundMessage } from "../src/imessage/types.ts";
 import { isResultWakeUp, resultNote } from "../src/scheduler/fire.ts";
 import { asideShown } from "../src/util/aside.ts";
+import { until } from "./helpers/wait.ts";
 
 const bin = mkdtempSync(join(tmpdir(), "fake-claude-midturn-"));
 writeFileSync(
@@ -41,10 +42,16 @@ function worker(extra: string[] = [], env: Record<string, string> = {}) {
     ],
     env: { ...(process.env as Record<string, string>), PATH: `${bin}:${process.env.PATH}`, ...env },
     cwd: bin,
-    perTurnIdleMs: 5_000,
+    perTurnIdleMs: 60_000,
     sessionKey,
   });
   return { w, sessionKey };
+}
+
+/** Keep the stand-in in one step of its turn until the test has done its part. */
+function heldAt(step: "think" | "tool" | "final") {
+  const go = join(bin, `go-${n + 1}`);
+  return { env: { FAKE_HOLD_AT: step, FAKE_GO: go }, letGo: () => writeFileSync(go, "") };
 }
 
 /** Start a turn and resolve once its tool call is in flight. */
@@ -64,12 +71,14 @@ function turnWithTool(w: Worker, text: string) {
 
 describe("a message written to a running turn", () => {
   test("joins the turn at the next tool step and is reported as seen", async () => {
-    const { w, sessionKey } = worker();
+    const held = heldAt("tool");
+    const { w, sessionKey } = worker([], held.env);
     try {
       const { started, done } = turnWithTool(w, "the long job");
       await started;
       const shown = w.inject("Sam: what time is the game?");
       expect(shown.ok).toBe(true);
+      held.letGo();
       const r = await done;
       expect(r.ok).toBe(true);
       if (!r.ok || !shown.ok) return;
@@ -86,13 +95,14 @@ describe("a message written to a running turn", () => {
   });
 
   test("one that arrives while the model thinks is written at its next tool step and joins", async () => {
-    const { w, sessionKey } = worker();
+    const held = heldAt("think");
+    const { w, sessionKey } = worker([], held.env);
     try {
       const done = w.turn({ stdinPayload: user("think first") });
-      await Bun.sleep(50);
       const joined: boolean[] = [];
       const shown = w.inject("Sam: what time is the game?", (j) => joined.push(j));
       expect(shown).toMatchObject({ ok: true, queued: true });
+      held.letGo();
       const r = await done;
       expect(r.ok && r.reply).toBe("done; saw: Sam: what time is the game?");
       if (!r.ok || !shown.ok) return;
@@ -128,7 +138,8 @@ describe("a message written to a running turn", () => {
   });
 
   test("one that arrives once the tool step has returned waits, and the worker carries on", async () => {
-    const { w } = worker([], { FAKE_FINAL_MS: "300" });
+    const held = heldAt("final");
+    const { w } = worker([], held.env);
     try {
       let phase = "";
       let toolReturned: () => void = () => {};
@@ -144,6 +155,7 @@ describe("a message written to a running turn", () => {
       });
       await returned;
       expect(w.inject("Sam: hello?")).toMatchObject({ ok: true, queued: true });
+      held.letGo();
       const r = await done;
       expect(r.ok && r.reply).toBe("done: the long job");
       await Bun.sleep(50);
@@ -154,17 +166,18 @@ describe("a message written to a running turn", () => {
   });
 
   test("one that misses the turn retires the worker before its own turn can be mistaken for the next", async () => {
-    const { w, sessionKey } = worker(["--late"]);
+    const held = heldAt("tool");
+    const { w, sessionKey } = worker(["--late"], held.env);
     try {
       const { started, done } = turnWithTool(w, "the long job");
       await started;
       expect(w.inject("Sam: still there?").ok).toBe(true);
+      held.letGo();
       const r = await done;
       expect(r.ok && r.reply).toBe("done: the long job");
       expect(r.ok && r.seenMidTurn).toEqual([]);
       expect(takeSeenMidTurn(sessionKey).size).toBe(0);
-      await Bun.sleep(50);
-      expect(w.isDead).toBe(true);
+      await until(() => w.isDead);
       // Kept alive, the next turn would have been handed "late: Sam: still there?".
       const next = await w.turn({ stdinPayload: user("the next message") });
       expect(next.ok).toBe(false);
@@ -176,13 +189,15 @@ describe("a message written to a running turn", () => {
 
 describe("a caller can learn whether its message joined", () => {
   test("told true when the CLI echoes it into the turn", async () => {
-    const { w } = worker();
+    const held = heldAt("tool");
+    const { w } = worker([], held.env);
     try {
       const { started, done } = turnWithTool(w, "the long job");
       await started;
       const joined = new Promise<boolean>((resolve) => {
         expect(w.inject("Agent finished: report ready", resolve).ok).toBe(true);
       });
+      held.letGo();
       expect(await joined).toBe(true);
       const r = await done;
       expect(r.ok && r.reply).toBe("done; saw: Agent finished: report ready");
@@ -192,14 +207,16 @@ describe("a caller can learn whether its message joined", () => {
   });
 
   test("told false, once, when the turn ends without it", async () => {
-    const { w } = worker(["--late"]);
+    const held = heldAt("tool");
+    const { w } = worker(["--late"], held.env);
     try {
       const { started, done } = turnWithTool(w, "the long job");
       await started;
       const calls: boolean[] = [];
       expect(w.inject("Agent finished: report ready", (j) => calls.push(j)).ok).toBe(true);
+      held.letGo();
       await done;
-      await Bun.sleep(50);
+      await until(() => calls.length > 0);
       expect(calls).toEqual([false]);
     } finally {
       await w.shutdown("test done");

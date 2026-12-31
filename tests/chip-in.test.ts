@@ -29,6 +29,9 @@ import { readMessage } from "../src/imessage/watcher.ts";
 import type { ToolContext } from "../src/mcp/context.ts";
 import { chipInTools } from "../src/mcp/tools/chip-in.ts";
 import { outsideAsides } from "../src/util/aside.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 const CREW = "any;+;crew";
 const NOW = Date.now();

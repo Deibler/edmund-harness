@@ -4,6 +4,9 @@
  */
 import { describe, expect, test } from "bun:test";
 import { VoiceOut, takeFirstClause } from "../src/calls/voice-out.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 type Said = { text: string; heard: boolean };
 

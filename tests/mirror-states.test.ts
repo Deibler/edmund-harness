@@ -15,6 +15,9 @@ import { MirrorStore } from "../integrations/mirror/src/store.ts";
 import { mirrorTools } from "../integrations/mirror/tools.ts";
 import type { SessionPipeline } from "../src/channels/pipeline.ts";
 import { noteTurnStart } from "../src/sessions/turn-origin.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 const TOKEN = "states-test-token-000000";
 let dataDir: string;

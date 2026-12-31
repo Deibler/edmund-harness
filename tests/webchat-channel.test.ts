@@ -22,6 +22,10 @@ import { mediumWhileRunning } from "../src/webchat/note.ts";
 import { PastTurns } from "../src/webchat/past-turns.ts";
 import { WEB_SERVICE, joinWebTurn, repliesOnWebsite, webTurnOf } from "../src/webchat/session.ts";
 import type { LiveEvent } from "../src/webchat/wire.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+import { until } from "./helpers/wait.ts";
+
+inItsOwnTime();
 
 const HANDLE = "+15550100001";
 const KEY = `imessage:dm:${HANDLE}`;
@@ -228,7 +232,7 @@ describe("while a turn runs", () => {
       channel.text(KEY, "found today ");
       await Bun.sleep(80);
     })(KEY, [web()]);
-    await Bun.sleep(30);
+    await turnIsOver(got);
     got.stop();
     const kinds = got.events.map((e) => e.type);
     expect(kinds[0]).toBe("turn");
@@ -258,6 +262,7 @@ describe("while a turn runs", () => {
       channel.text(KEY, `${"and so on ".repeat(6)}after it `);
       await Bun.sleep(80);
     })(KEY, [web()]);
+    await turnIsOver(got);
     got.stop();
     const all = got.events.map((e) => (e.type === "text" ? e.text : "")).join("");
     expect(all).toContain("the key is ");
@@ -272,6 +277,9 @@ describe("while a turn runs", () => {
       channel.text(KEY, "on my way ");
       await Bun.sleep(80);
     })(KEY, [text()]);
+    // One that is shown, so that the page has everything sent before it.
+    await channel.track(async () => {})(KEY, [web()]);
+    await turnIsOver(got);
     got.stop();
     expect(got.events.filter((e) => e.type === "text")).toEqual([]);
   });
@@ -289,6 +297,7 @@ describe("a finished job's reply", () => {
     channel.text(KEY, "Nothing worth saying. KEEP_QUIET ");
     await Bun.sleep(80);
     there.end();
+    await turnIsOver(got);
     expect(got.events.filter((e) => e.type === "text")).toEqual([]);
     // A reminder is not an answer to anything they asked here.
     expect(channel.wakeUp(KEY, false).here).toBe(false);
@@ -386,13 +395,13 @@ describe("a page's line to the daemon", () => {
     try {
       const ending = new AbortController();
       const opening = new DoorClient(join(dataDir, "door")).live(KEY, ending.signal);
-      while (!tell) await Bun.sleep(5);
+      await until(() => tell !== null && tell !== undefined);
       // The answer begins with the first event.
       tell!({ type: "idle" } as unknown as LiveEvent);
       const reader = (await opening)!.getReader();
       expect((await reader.read()).done).toBe(false);
       ending.abort();
-      for (let i = 0; i < 200 && followed > 0; i++) await Bun.sleep(5);
+      await until(() => followed === 0);
       expect(followed).toBe(0);
       // Thrown from the heartbeat's timer, this would end the daemon.
       expect(() => tell!({ type: "idle" } as unknown as LiveEvent)).not.toThrow();
@@ -468,6 +477,13 @@ test("a file's name is one plain path segment whatever it was called", () => {
 });
 
 /** Follow the conversation through the door, as the site's server does. */
+/** The page has been told that the turn is over, and so of everything before it. */
+const turnIsOver = (got: { events: LiveEvent[] }) =>
+  until(() => {
+    const last = got.events.at(-1);
+    return last?.type === "turn" && last.turn === null && last.ended !== undefined;
+  });
+
 function collect(door: DoorClient) {
   const events: LiveEvent[] = [];
   const abort = new AbortController();

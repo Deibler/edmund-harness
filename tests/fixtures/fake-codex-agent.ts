@@ -6,13 +6,13 @@
  *   note-last   — the final answer, then a working note after it, exit 0
  *   talk        — the final answer and no tool, however often it is asked
  *   model404    — the CLI's own events for a model it cannot use, exit 1
- *   slow-finish — as finish, after FAKE_CODEX_WAIT_MS
+ *   slow-finish — as finish, once the file FAKE_CODEX_GO is there
  *
  * Every start appends its argv and what it was told to FAKE_RECORD_FILE. A
  * start with `exec resume <id>` carries that thread on and answers with what
  * it was told; any other opens the thread FAKE_THREAD_ID.
  */
-import { appendFileSync } from "node:fs";
+import { appendFileSync, existsSync } from "node:fs";
 import { helperTools } from "../../src/mcp/tools/helper.ts";
 
 const argv = process.argv.slice(2);
@@ -66,14 +66,13 @@ if (mode === "model404") {
   out({ type: "turn.failed", error: { message } });
   process.exit(1);
 }
-const wait = Number(process.env.FAKE_CODEX_WAIT_MS ?? 0);
 if (mode !== "slow-finish") await handIn("the three sources: a, b, c");
 if (mode === "note-last") {
   say("the three sources: a, b, c", "final_answer");
   say("Tidying up my scratch files.", "commentary");
 } else {
   say("I'll look for the sources now.", "commentary");
-  if (mode === "slow-finish") await Bun.sleep(wait);
+  while (mode === "slow-finish" && !existsSync(process.env.FAKE_CODEX_GO!)) await Bun.sleep(5);
   say("the three sources: a, b, c", "final_answer");
 }
 done();

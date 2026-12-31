@@ -24,7 +24,9 @@ import {
 import { MirrorStore } from "../integrations/mirror/src/store.ts";
 import type { Config } from "../src/config/config.ts";
 import { writeJsonState } from "../src/util/state-file.ts";
+import { onItsOwnClock } from "./helpers/clock.ts";
 import { hasFfmpeg, samplePhoto } from "./helpers/photo.ts";
+import { until } from "./helpers/wait.ts";
 
 const NOW = Date.parse("2026-03-04T15:00:00Z");
 const root = mkdtempSync(join(tmpdir(), "reel-"));
@@ -202,7 +204,6 @@ describe("preparing", () => {
       expect(unreachable.ok).toBe(false);
       expect(readReel(dir)!.stories).toHaveLength(8);
     },
-    30_000,
   );
 
   test.skipIf(!hasFfmpeg)(
@@ -248,7 +249,6 @@ describe("preparing", () => {
       ]);
       expect(readReel(readyDir(config))!.stories).toHaveLength(8);
     },
-    30_000,
   );
 
   test("sends no pictures to a mirror that cannot remove old ones", async () => {
@@ -316,47 +316,52 @@ describe("showing", () => {
     store.close();
   });
 
-  test("reaches the screen's end of the socket within 0.3 s of the call", async () => {
-    let received: (at: number) => void = () => {};
-    const arrived = new Promise<number>((resolve) => {
-      received = resolve;
-    });
-    const pi = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch: (request, server) => (server.upgrade(request) ? undefined : new Response("no")),
-      websocket: {
-        message(ws, data) {
-          const frame = JSON.parse(String(data));
-          if (frame.type === "content_upsert" && frame.content.id === READY_ID)
-            received(performance.now());
-          ws.send(
-            JSON.stringify({
-              v: 2,
-              id: `ack:${frame.id}`,
-              type: "ack",
-              replyTo: frame.id,
-              status: "accepted",
-            }),
-          );
+  test(
+    "reaches the screen's end of the socket within 0.3 s of the call",
+    onItsOwnClock(async () => {
+      let connected = false;
+      let received: (at: number) => void = () => {};
+      const arrived = new Promise<number>((resolve) => {
+        received = resolve;
+      });
+      const pi = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch: (request, server) => (server.upgrade(request) ? undefined : new Response("no")),
+        websocket: {
+          message(ws, data) {
+            const frame = JSON.parse(String(data));
+            if (frame.type === "snapshot") connected = true;
+            if (frame.type === "content_upsert" && frame.content.id === READY_ID)
+              received(performance.now());
+            ws.send(
+              JSON.stringify({
+                v: 2,
+                id: `ack:${frame.id}`,
+                type: "ack",
+                replyTo: frame.id,
+                status: "accepted",
+              }),
+            );
+          },
         },
-      },
-    });
-    const { store } = withReel("wire");
-    const config = configAt("wire", pi.port);
-    const bridge = new MirrorBridge(config, store, {} as never);
-    const ready = startReadyScreens(config, {
-      flush: () => bridge.flush(),
-      prepare: async () => ({ ok: false, why: "test", ms: 0 }),
-    });
-    bridge.start();
-    await Bun.sleep(2_500);
-    const from = performance.now();
-    showReadyScreen({ store, config, now: Date.now() }, "newsreel");
-    expect((await arrived) - from).toBeLessThan(300);
-    ready.stop();
-    bridge.stop();
-    store.close();
-    pi.stop(true);
-  }, 15_000);
+      });
+      const { store } = withReel("wire");
+      const config = configAt("wire", pi.port);
+      const bridge = new MirrorBridge(config, store, {} as never);
+      const ready = startReadyScreens(config, {
+        flush: () => bridge.flush(),
+        prepare: async () => ({ ok: false, why: "test", ms: 0 }),
+      });
+      bridge.start();
+      await until(() => connected);
+      const from = performance.now();
+      showReadyScreen({ store, config, now: Date.now() }, "newsreel");
+      expect((await arrived) - from).toBeLessThan(300);
+      ready.stop();
+      bridge.stop();
+      store.close();
+      pi.stop(true);
+    }),
+  );
 });

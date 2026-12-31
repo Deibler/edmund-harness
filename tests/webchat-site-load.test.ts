@@ -9,6 +9,9 @@ import type { Timeline } from "../dashboard/server/chat/timeline.ts";
 import { installLogSink, uninstallLogSink } from "../src/util/log-sink.ts";
 import { ChatSite } from "./helpers/chat-site.ts";
 import { PEOPLE, dmOf, keyOf } from "./helpers/chat-world.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 const ROBIN = PEOPLE.operator.handle;
 const SAM = PEOPLE.friend.handle;

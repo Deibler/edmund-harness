@@ -5,6 +5,10 @@ import { join } from "node:path";
 import { MirrorBridge } from "../integrations/mirror/src/bridge.ts";
 import { MirrorStore } from "../integrations/mirror/src/store.ts";
 import type { Config } from "../src/config/config.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+import { until } from "./helpers/wait.ts";
+
+inItsOwnTime();
 
 const dirs: string[] = [];
 
@@ -154,11 +158,3 @@ describe("MirrorBridge v2", () => {
     }
   });
 });
-
-async function until(predicate: () => boolean, timeoutMs = 3_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (!predicate()) {
-    if (Date.now() >= deadline) throw new Error("timed out waiting for mirror bridge state");
-    await Bun.sleep(10);
-  }
-}

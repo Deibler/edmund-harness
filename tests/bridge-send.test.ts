@@ -7,6 +7,9 @@ import type { ToolContext } from "../src/mcp/context.ts";
 
 import { isPermanentSendError, isTransient } from "../src/imessage/actions/classify.ts";
 import { chatTarget } from "../src/imessage/actions/target.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 // `sendMessage` reaches Messages through `invoke`, so the bridge module is
 // mocked and these assert the behaviour that used to need chat.db heuristics:

@@ -22,6 +22,7 @@ import { EchoCache } from "../src/sessions/echo-cache.ts";
 import { SessionLocks } from "../src/sessions/locks.ts";
 import { StateStore } from "../src/sessions/store.ts";
 import { emptyChatDb } from "./helpers/chat-db.ts";
+import { until } from "./helpers/wait.ts";
 
 const HANDLE = "+15550100004";
 const GUID = `any;-;${HANDLE}`;
@@ -92,12 +93,16 @@ test("a sweep that starts during another's recovery turn leaves that session alo
 
   const first = sweepStuckSessions(deps, NOW);
   // Let the first sweep reach its (still running) recovery turn.
-  for (let i = 0; i < 20 && calls === 0; i++) await Bun.sleep(5);
+  await until(() => calls > 0);
   expect(calls).toBe(1);
 
   // The next interval tick, while the first turn is still generating.
-  const second = sweepStuckSessions(deps, NOW + 60_000);
-  for (let i = 0; i < 20 && calls === 1; i++) await Bun.sleep(5);
+  // It is over while that turn is still out: it left the conversation alone.
+  let over = false;
+  const second = sweepStuckSessions(deps, NOW + 60_000).finally(() => {
+    over = true;
+  });
+  await until(() => over || calls > 1);
   expect(calls).toBe(1);
 
   finishTurn();

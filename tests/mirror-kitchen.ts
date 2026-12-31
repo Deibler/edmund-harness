@@ -12,22 +12,33 @@ import { join } from "node:path";
 import { startMirrorRuntime } from "../integrations/mirror/index.ts";
 import { MirrorStore } from "../integrations/mirror/src/store.ts";
 import * as voice from "../integrations/mirror/src/voice.ts";
+import { ownTime } from "./helpers/clock.ts";
+import { until } from "./helpers/wait.ts";
 
 type Frame = Record<string, any> & { type: string; at: number };
 
 export type Turn = { id: string; text: string; askedAt: number; guids: string[] };
-
-export async function until(done: () => boolean, ms = 3_000): Promise<boolean> {
-  const end = Date.now() + ms;
-  while (!done() && Date.now() < end) await Bun.sleep(10);
-  return done();
-}
 
 export async function openKitchen(
   timing: { heardMs?: number; voiceMs?: number; quickModel?: string } = {},
 ) {
   const { heardMs = 30, voiceMs = 40, quickModel = "" } = timing;
   const dir = mkdtempSync(join(tmpdir(), "mirror-kitchen-"));
+
+  // The socket between the two is real, so the clock waits for what is on it.
+  let onTheWire = 0;
+  const RealWebSocket = globalThis.WebSocket;
+  globalThis.WebSocket = class extends RealWebSocket {
+    constructor(...args: ConstructorParameters<typeof WebSocket>) {
+      super(...args);
+      this.addEventListener("message", () => onTheWire--);
+    }
+    override send(data: Parameters<WebSocket["send"]>[0]) {
+      onTheWire++;
+      super.send(data);
+    }
+  };
+  const time = ownTime(() => onTheWire > 0);
 
   // Speech: a "recording" is just the words, so what was heard is what was said.
   const hear = async (data: string) => {
@@ -60,8 +71,11 @@ export async function openKitchen(
   let lose = 0;
   let socket: { send(data: string): void; close(): void } | null = null;
   let connections = 0;
-  const toMac = (frame: Record<string, unknown>) =>
-    socket?.send(JSON.stringify({ v: 2, ...frame }));
+  const toMac = (frame: Record<string, unknown>) => {
+    if (!socket) return;
+    onTheWire++;
+    socket.send(JSON.stringify({ v: 2, ...frame }));
+  };
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -73,13 +87,15 @@ export async function openKitchen(
     websocket: {
       open(ws) {
         socket = ws;
+        onTheWire = 0;
         connections += 1;
         toMac({ type: "hello", node: "pi", revision: 0, protocol: 2 });
       },
-      message(ws, raw) {
+      message(_ws, raw) {
+        onTheWire--;
         const frame = { ...JSON.parse(String(raw)), at: Date.now() } as Frame;
         frames.push(frame);
-        ws.send(JSON.stringify({ v: 2, type: "ack", replyTo: frame.id, status: "accepted" }));
+        toMac({ type: "ack", replyTo: frame.id, status: "accepted" });
         if (frame.type === "audio_play" && lose > 0) lose -= 1;
         else if (frame.type === "audio_play") {
           setTimeout(() => toMac({ type: "audio_done", replyTo: frame.id, status: "ok" }), 60);
@@ -250,16 +266,17 @@ export async function openKitchen(
     async dropConnection() {
       const before = connections;
       socket?.close();
+      socket = null;
+      onTheWire = 0;
       await until(() => connections > before);
-      await until(
-        () => frames.some((f) => f.type === "snapshot" && f.at > Date.now() - 500),
-        2_000,
-      );
+      await until(() => frames.some((f) => f.type === "snapshot" && f.at > Date.now() - 500));
     },
     async close() {
       await runtime?.stop();
       tools.close();
       server.stop(true);
+      time.stop();
+      globalThis.WebSocket = RealWebSocket;
       for (const spy of spies.reverse()) spy.mockRestore();
       rmSync(dir, { recursive: true, force: true });
     },

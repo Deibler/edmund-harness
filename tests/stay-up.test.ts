@@ -27,6 +27,8 @@ import { Scheduler } from "../src/scheduler/scheduler.ts";
 import { KnownHosts } from "../src/security/watch/hosts.ts";
 import { every, guarded } from "../src/util/every.ts";
 import { commandOf, pidAlive } from "../src/util/pid.ts";
+import { onItsOwnClock } from "./helpers/clock.ts";
+import { until } from "./helpers/wait.ts";
 
 const root = mkdtempSync(join(tmpdir(), "stay-up-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -44,7 +46,7 @@ describe("a repeating task", () => {
       rejected++;
       throw new Error("no space left on device");
     });
-    while (threw < 3 || rejected < 3) await Bun.sleep(2);
+    await until(() => threw >= 3 && rejected >= 3);
     clearInterval(a);
     clearInterval(b);
   });
@@ -139,25 +141,31 @@ describe("a stop", () => {
     expect(done).toEqual(["throws", "rejects", "hangs", "after", "save", "exit"]);
   });
 
-  test("is over inside its budget, however many steps hang", async () => {
-    const hang = (what: string): StopStep => ({ what, stop: never });
-    const { stop, done } = build(
-      [hang("a"), hang("b"), hang("c")],
-      [{ what: "workers", stop: never, waitMs: 40 }, ok("save")],
-      80,
-    );
-    const began = Date.now();
-    await stop();
-    expect(Date.now() - began).toBeLessThan(400);
-    expect(done.at(-1)).toBe("exit");
-    expect(done).toContain("save");
-  });
+  test(
+    "is over inside its budget, however many steps hang",
+    onItsOwnClock(async () => {
+      const hang = (what: string): StopStep => ({ what, stop: never });
+      const { stop, done } = build(
+        [hang("a"), hang("b"), hang("c")],
+        [{ what: "workers", stop: never, waitMs: 40 }, ok("save")],
+        80,
+      );
+      const began = Date.now();
+      await stop();
+      expect(Date.now() - began).toBeLessThan(400);
+      expect(done.at(-1)).toBe("exit");
+      expect(done).toContain("save");
+    }),
+  );
 
-  test("asked for twice, is done once", async () => {
-    const { stop, done } = build([{ what: "slow", stop: () => Bun.sleep(20) }]);
-    await Promise.all([stop(), stop()]);
-    expect(done).toEqual(["slow", "exit"]);
-  });
+  test(
+    "asked for twice, is done once",
+    onItsOwnClock(async () => {
+      const { stop, done } = build([{ what: "slow", stop: () => Bun.sleep(20) }]);
+      await Promise.all([stop(), stop()]);
+      expect(done).toEqual(["slow", "exit"]);
+    }),
+  );
 
   test("the daemon's fits in what launchd allows, and saves last", () => {
     const main = readFileSync(join(REPO, "src/main.ts"), "utf8");
@@ -176,35 +184,38 @@ describe("a stop", () => {
 });
 
 describe("the scheduler, when a fire cannot be recorded", () => {
-  test("does not launch it, does not go round and round, and says so", async () => {
-    const job = {
-      id: "j",
-      sessionKey: "imessage:dm:+15550101001",
-      nextFireMs: Date.now() - 1_000,
-      schedule: { kind: "once", atMs: Date.now() - 1_000 },
-    } as unknown as CronJob;
-    let tries = 0;
-    const fired: string[] = [];
-    const errors: unknown[] = [];
-    const scheduler = new Scheduler({
-      store: {
-        nextDue: () => job,
-        claimFire: () => {
-          tries++;
-          throw new Error("database or disk is full");
-        },
-        endFire: () => {},
-      } as never,
-      onFire: async (j) => void fired.push(j.id),
-      onError: (err) => void errors.push(err),
-    });
-    scheduler.start();
-    await Bun.sleep(60);
-    scheduler.stop();
-    expect(fired).toEqual([]);
-    expect(tries).toBe(1);
-    expect(String(errors[0])).toContain("disk is full");
-  });
+  test(
+    "does not launch it, does not go round and round, and says so",
+    onItsOwnClock(async () => {
+      const job = {
+        id: "j",
+        sessionKey: "imessage:dm:+15550101001",
+        nextFireMs: Date.now() - 1_000,
+        schedule: { kind: "once", atMs: Date.now() - 1_000 },
+      } as unknown as CronJob;
+      let tries = 0;
+      const fired: string[] = [];
+      const errors: unknown[] = [];
+      const scheduler = new Scheduler({
+        store: {
+          nextDue: () => job,
+          claimFire: () => {
+            tries++;
+            throw new Error("database or disk is full");
+          },
+          endFire: () => {},
+        } as never,
+        onFire: async (j) => void fired.push(j.id),
+        onError: (err) => void errors.push(err),
+      });
+      scheduler.start();
+      await Bun.sleep(60);
+      scheduler.stop();
+      expect(fired).toEqual([]);
+      expect(tries).toBe(1);
+      expect(String(errors[0])).toContain("disk is full");
+    }),
+  );
 
   test("the daemon hears of what the scheduler could not do", () => {
     const main = readFileSync(join(REPO, "src/main.ts"), "utf8");

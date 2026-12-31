@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
 import { needsWorkAck, workAck } from "../src/channels/work-ack.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 test("the fallback is limited to clear work requests", () => {
   for (const task of [

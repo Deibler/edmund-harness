@@ -21,6 +21,9 @@ import { VectorStore, normalize } from "../src/memory/vector-store.ts";
 import type { ContactBook } from "../src/sessions/contacts.ts";
 import { StateStore } from "../src/sessions/store.ts";
 import { emptyChatDb } from "./helpers/chat-db.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 const GUID = "any;+;chat5550100";
 const A = "+15550100021";

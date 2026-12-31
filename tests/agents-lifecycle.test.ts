@@ -49,6 +49,8 @@ import { spawnBgJob } from "../src/background/spawn.ts";
 import { CronStore } from "../src/cron/store.ts";
 import type { ToolContext } from "../src/mcp/context.ts";
 import { disallowedBuiltinTools } from "../src/security/policy.ts";
+import { onItsOwnClock } from "./helpers/clock.ts";
+import { until } from "./helpers/wait.ts";
 
 const root = join(import.meta.dir, "..");
 const dirs: string[] = [];
@@ -116,10 +118,6 @@ async function processGroup(): Promise<{ leader: number; child: number }> {
   );
   return { leader: leader.pid!, child };
 }
-const waitFor = async (cond: () => boolean, tries = 300) => {
-  for (let i = 0; i < tries && !cond(); i++) await Bun.sleep(20);
-  return cond();
-};
 
 function fixture() {
   const dataDir = tmp("agents-data-");
@@ -225,7 +223,7 @@ describe("the reaper judges an agent by its output, not its age", () => {
     const stale = { ...f.store.get(a.id)!, pid: null };
     f.store.listStuck = () => [stale];
     expect(reapStuckAgents(f.store, f.dataDir)).toEqual([a.id]);
-    expect(await waitFor(() => !alive(g.child))).toBe(true);
+    expect(await until(() => !alive(g.child))).toBe(true);
   });
 
   test("a pending row its runner claims during the sweep is left for the next one", () => {
@@ -375,61 +373,67 @@ describe("a sub-agent's background job", () => {
     expect(f.store.listStuck(AGENT_LIMITS)).toEqual([]);
   });
 
-  test("a long tool call goes on stamping it", async () => {
-    const f = fixture();
-    const a = f.add();
-    f.store.claimRunning(a.id, 0);
-    const stamps: number[] = [];
-    await withAgentHeartbeat(
-      `agent:${a.id}`,
-      f.dataDir,
-      async () => {
-        for (let i = 0; i < 4; i++) {
-          await Bun.sleep(40);
-          stamps.push(f.store.get(a.id)!.heartbeatAt ?? 0);
-        }
-      },
-      15,
-    );
-    expect(new Set(stamps).size).toBeGreaterThan(1);
-    // A session that is not a sub-agent's writes nothing.
-    expect(await withAgentHeartbeat(PARENT, "/nonexistent", async () => 7)).toBe(7);
-  });
-
-  test("stops stamping when the call ends, by return or by throw", async () => {
-    const f = fixture();
-    const a = f.add();
-    f.store.claimRunning(a.id, 0);
-    // Count beats, not timestamps: after the call its store is closed, so a
-    // leaked timer's beats would fail quietly and leave the row unchanged.
-    const real = AgentStore.prototype.heartbeat;
-    let beats = 0;
-    AgentStore.prototype.heartbeat = function (this: AgentStore, ...args) {
-      beats++;
-      return real.apply(this, args);
-    };
-    try {
-      for (const ends of ["return", "throw"] as const) {
-        const call = withAgentHeartbeat(
-          `agent:${a.id}`,
-          f.dataDir,
-          async () => {
+  test(
+    "a long tool call goes on stamping it",
+    onItsOwnClock(async () => {
+      const f = fixture();
+      const a = f.add();
+      f.store.claimRunning(a.id, 0);
+      const stamps: number[] = [];
+      await withAgentHeartbeat(
+        `agent:${a.id}`,
+        f.dataDir,
+        async () => {
+          for (let i = 0; i < 4; i++) {
             await Bun.sleep(40);
-            if (ends === "throw") throw new Error("tool failed");
-          },
-          10,
-        );
-        if (ends === "throw") await expect(call).rejects.toThrow("tool failed");
-        else await call;
-        const atEnd = beats;
-        expect(atEnd).toBeGreaterThan(2); // it did beat during the call
-        await Bun.sleep(80);
-        expect(`${ends}: ${beats - atEnd}`).toBe(`${ends}: 0`);
+            stamps.push(f.store.get(a.id)!.heartbeatAt ?? 0);
+          }
+        },
+        15,
+      );
+      expect(new Set(stamps).size).toBeGreaterThan(1);
+      // A session that is not a sub-agent's writes nothing.
+      expect(await withAgentHeartbeat(PARENT, "/nonexistent", async () => 7)).toBe(7);
+    }),
+  );
+
+  test(
+    "stops stamping when the call ends, by return or by throw",
+    onItsOwnClock(async () => {
+      const f = fixture();
+      const a = f.add();
+      f.store.claimRunning(a.id, 0);
+      // Count beats, not timestamps: after the call its store is closed, so a
+      // leaked timer's beats would fail quietly and leave the row unchanged.
+      const real = AgentStore.prototype.heartbeat;
+      let beats = 0;
+      AgentStore.prototype.heartbeat = function (this: AgentStore, ...args) {
+        beats++;
+        return real.apply(this, args);
+      };
+      try {
+        for (const ends of ["return", "throw"] as const) {
+          const call = withAgentHeartbeat(
+            `agent:${a.id}`,
+            f.dataDir,
+            async () => {
+              await Bun.sleep(40);
+              if (ends === "throw") throw new Error("tool failed");
+            },
+            10,
+          );
+          if (ends === "throw") await expect(call).rejects.toThrow("tool failed");
+          else await call;
+          const atEnd = beats;
+          expect(atEnd).toBeGreaterThan(2); // it did beat during the call
+          await Bun.sleep(80);
+          expect(`${ends}: ${beats - atEnd}`).toBe(`${ends}: 0`);
+        }
+      } finally {
+        AgentStore.prototype.heartbeat = real;
       }
-    } finally {
-      AgentStore.prototype.heartbeat = real;
-    }
-  });
+    }),
+  );
 
   test("cannot be spawned for an agent: session", () => {
     expect(() =>
@@ -480,7 +484,7 @@ describe("stopping an agent stops its CLI too", () => {
     const g = await processGroup();
     expect(alive(g.child)).toBe(true);
     killAgentProcess(g.leader);
-    expect(await waitFor(() => !alive(g.child))).toBe(true);
+    expect(await until(() => !alive(g.child))).toBe(true);
   });
 
   test("a pid that leads no group is left alone: it may have been reused", async () => {
@@ -525,7 +529,7 @@ describe("stopping an agent stops its CLI too", () => {
       expect(f.store.get(a.id)!.status).toBe("canceled");
       expect(f.store.get(a.id)!.stopReason).toBe("stopped from the dashboard");
     }
-    expect(await waitFor(() => !alive(g.child))).toBe(true);
+    expect(await until(() => !alive(g.child))).toBe(true);
     // A finished agent stays as it was.
     expect((await app.request(`/${running.id}/cancel`, { method: "POST" })).status).toBe(200);
     expect(cancelAgent(f.store, running.id, "again", "operator")).toBe(false);
@@ -564,7 +568,7 @@ describe("agent-runner, end to end with a fake CLI", () => {
     // pauses between the two (FAKE_SAY_AFTER_MS) so that is always so here;
     // it read the log at once until 2026-12-05 and failed about one run in six.
     expect(
-      await waitFor(
+      await until(
         () =>
           r.store.get(r.a.id)?.heartbeatAt != null &&
           readFileSync(r.a.logPath, "utf8").includes("three sources"),
@@ -580,7 +584,7 @@ describe("agent-runner, end to end with a fake CLI", () => {
     expect(readFileSync(r.a.resultPath, "utf8")).toBe("final: a, b, c");
     expect(r.completions()).toHaveLength(1);
     expect(r.completions()[0]!.systemEvent).toContain("final: a, b, c");
-  }, 20_000);
+  });
 
   test("a reaped agent keeps what it found, and only the reaper reports it", async () => {
     const r = run("hang");
@@ -597,7 +601,7 @@ describe("agent-runner, end to end with a fake CLI", () => {
     expect(r.jobs.posts(r.a.teamId!, { kinds: ["ended"] })).toHaveLength(1);
     expect(r.completions()).toHaveLength(1);
     expect(r.completions()[0]!.systemEvent).toContain(REASON);
-  }, 20_000);
+  });
 
   test("SIGTERM seen first: the handler writes the partial result", async () => {
     const r = run("hang");
@@ -609,7 +613,7 @@ describe("agent-runner, end to end with a fake CLI", () => {
     expect(result).toContain("found three sources so far: a, b, c");
     expect(result).toContain(`(The agent was ${REASON}.`);
     expect(r.jobs.posts(r.a.teamId!)).toHaveLength(1); // whoever settled it reports it
-  }, 20_000);
+  });
 
   test("the CLI's exit seen first: the exit path writes the same note", async () => {
     const exitFile = join(tmp("exit-file-"), "go");
@@ -622,7 +626,7 @@ describe("agent-runner, end to end with a fake CLI", () => {
     expect(result).toContain("found three sources so far: a, b, c");
     expect(result).toContain(`(The agent was ${REASON}.`);
     expect(r.jobs.posts(r.a.teamId!)).toHaveLength(1);
-  }, 20_000);
+  });
 
   test("an unavailable model is named as such, not as a failed task", async () => {
     const r = run("model404");
@@ -631,7 +635,7 @@ describe("agent-runner, end to end with a fake CLI", () => {
       "the configured agent model (claude-test-9) is unavailable",
     );
     expect(r.completions()[0]!.systemEvent).toContain("is unavailable");
-  }, 20_000);
+  });
 });
 
 describe("every path goes through the shared settle and kill", () => {

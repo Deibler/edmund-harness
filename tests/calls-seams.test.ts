@@ -34,6 +34,9 @@ import type { EchoCache } from "../src/sessions/echo-cache.ts";
 import { SessionLocks } from "../src/sessions/locks.ts";
 import { StateStore } from "../src/sessions/store.ts";
 import { asideShown } from "../src/util/aside.ts";
+import { inItsOwnTime } from "./helpers/clock.ts";
+
+inItsOwnTime();
 
 const KEY = "imessage:dm:+15550100001";
 
