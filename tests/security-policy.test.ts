@@ -5,6 +5,9 @@
  */
 
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { type Config, ConfigSchema } from "../src/config/config.ts";
 import { gateInbound } from "../src/gating/allowlist.ts";
 import { resolveDmTier } from "../src/guests/access.ts";
@@ -75,11 +78,14 @@ describe("empty allowlists", () => {
     expect(gateInbound(dm("+15551230002"), c).allow).toBe(false);
   });
   test("resolveDmTier agrees with the gate", () => {
-    const store = new GuestStore(":memory:");
+    // A folder, not a database: ":memory:" here made one of that name in the checkout.
+    const dataDir = mkdtempSync(join(tmpdir(), "security-policy-"));
+    const store = new GuestStore(dataDir);
     expect(resolveDmTier("+15551230001", cfg(), store)).toBe("unknown");
     expect(
       resolveDmTier("+15551230001", cfg({ security: { open_dm_allowlist: true } }), store),
     ).toBe("operator");
+    rmSync(dataDir, { recursive: true, force: true });
   });
 });
 

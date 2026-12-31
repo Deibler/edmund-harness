@@ -250,6 +250,15 @@ watchdog was first written on `process.ppid` and never fired; the test that
 caught it lets the watchdog run a while before killing the daemon, because a
 first read made after the parent died does return the new parent.
 
+## `onExit` can run before `Bun.spawn` returns
+For a process that is gone at once, Bun calls `onExit` from inside the call
+(1.4.5, seen on a busy CI runner on 2026-12-31). A handler that compares
+against the process it is being given reads a variable with no value yet, the
+error goes nowhere useful, and the dead process is kept as if it were alive.
+Recall would have stayed off until a restart. Handle the exit a tick later
+(`setImmediate`), as `recall-client.ts` and `embed-provider.ts` do, and test it
+with `tests/_gone-at-once.ts`.
+
 ## A Worker thread must not load a package
 On Bun 1.3.9, what a worker thread adds to the runtime's process-wide module
 cache dies once workers are created and terminated. The recall embedder was a
