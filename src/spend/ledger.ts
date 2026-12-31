@@ -26,7 +26,7 @@ import { openDb } from "../db/open.ts";
  * cost $0.11). Such callers pass the total through `sessionTotalUsd` and the
  * ledger stores the rise since that session's last total (see turnCost).
  *
- * Subsystems: turn | cron | agent | ghost | ghost-prescreen | maintainer |
+ * Subsystems: turn | cron | recovery | agent | ghost | ghost-prescreen | maintainer |
  * catch-up | research-planner (open set — new callers add their own tag).
  */
 

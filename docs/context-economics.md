@@ -215,7 +215,7 @@ report one, the row records nothing rather than a guess. An estimated cost
 column is worse than an empty one, because it will be trusted and it will be
 used to make exactly the kind of decision this page is about.
 
-Subsystems are an open set: `turn`, `cron`, `agent`, `ghost`,
+Subsystems are an open set: `turn`, `cron`, `recovery`, `agent`, `ghost`,
 `ghost-prescreen`, `maintainer`, `catch-up`, `research-planner`, and whatever a
 new caller tags itself. That is what makes it possible to ask which part of the
 system is actually spending the money, which is rarely the part you would

@@ -107,6 +107,21 @@ export class GuestStore {
         at_ms INTEGER NOT NULL
       );
     `);
+    // Looked at and changed under one write lock: two processes that open the
+    // store at once would otherwise both find the column missing.
+    this.db
+      .transaction(() => {
+        const logged = this.db.query("PRAGMA table_info(guest_message_log)").all() as {
+          name: string;
+        }[];
+        if (!logged.some((c) => c.name === "msg_guid"))
+          this.db.exec("ALTER TABLE guest_message_log ADD COLUMN msg_guid TEXT");
+        this.db.exec(
+          `CREATE UNIQUE INDEX IF NOT EXISTS idx_guest_msg_once
+             ON guest_message_log(handle, msg_guid) WHERE msg_guid IS NOT NULL`,
+        );
+      })
+      .immediate();
   }
 
   // ─── Activations ────────────────────────────────────────────────────
@@ -199,20 +214,20 @@ export class GuestStore {
   // ─── Caps ───────────────────────────────────────────────────────────
 
   /** Log a processed guest/vouched inbound; bumps the campaign's daily
-   *  rollup in the same write when a campaign is involved. */
+   *  rollup in the same write when a campaign is involved. A message named by
+   *  its guid counts once, however often it comes back to a turn. */
   recordGuestMessage(
     handle: string,
     campaignKey: string | null,
     day: string,
     nowMs = Date.now(),
+    msgGuid = "",
   ): void {
     const key = campaignKey?.trim().toLowerCase() ?? null;
-    this.q("INSERT INTO guest_message_log (handle, campaign_key, at_ms) VALUES (?, ?, ?)").run(
-      normalizeHandle(handle),
-      key,
-      nowMs,
-    );
-    if (key) {
+    const logged = this.q(
+      "INSERT OR IGNORE INTO guest_message_log (handle, campaign_key, at_ms, msg_guid) VALUES (?, ?, ?, ?)",
+    ).run(normalizeHandle(handle), key, nowMs, msgGuid || null);
+    if (key && logged.changes > 0) {
       this.q(
         `INSERT INTO campaign_daily (day, campaign_key, messages) VALUES (?, ?, 1)
          ON CONFLICT(day, campaign_key) DO UPDATE SET messages = messages + 1`,
@@ -226,6 +241,15 @@ export class GuestStore {
       "SELECT COUNT(*) AS n FROM guest_message_log WHERE handle = ? AND at_ms >= ?",
     ).get(normalizeHandle(handle), sinceMs) as { n: number };
     return row.n;
+  }
+
+  /** How many of these messages were already counted, at or after `sinceMs`. */
+  countedAmong(handle: string, msgGuids: readonly string[], sinceMs: number): number {
+    const norm = normalizeHandle(handle);
+    const seen = this.q(
+      "SELECT 1 FROM guest_message_log WHERE handle = ? AND msg_guid = ? AND at_ms >= ?",
+    );
+    return new Set(msgGuids.filter((guid) => guid && seen.get(norm, guid, sinceMs))).size;
   }
 
   /** Messages processed for a campaign on a given local day. */

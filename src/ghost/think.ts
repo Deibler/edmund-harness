@@ -1845,5 +1845,20 @@ function dayOfWeekName(dow: string): string {
   );
 }
 
+/**
+ * Say in the chat's decision log that a yes was never queued. Without it the
+ * log ends on the ACT, and the next look takes it for a message sent (a ghost
+ * once skipped a real hook because of that phantom fire). Everything that
+ * queues what the ghost decided calls this when the queue refuses.
+ */
+export function noteEnqueueFailed(sessionKey: SessionKey, why: string): void {
+  writeDecision(sessionKey, {
+    act: false,
+    reason: `prior ACT was NOT delivered — enqueue failed: ${why}. The hook is still live if it hasn't expired.`,
+    tickAtMs: Date.now(),
+    note: "enqueue-failed",
+  });
+}
+
 // Re-export for tests + observer.
 export { parseGhostOutput, readRecentDecisions, writeDecision as recordDecisionNote };

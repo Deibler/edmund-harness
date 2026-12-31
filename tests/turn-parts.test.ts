@@ -13,6 +13,7 @@ import { type TurnOpts, handleBatch } from "../src/channels/turn.ts";
 import type { RunInput } from "../src/claude/runner.ts";
 import { ConfigSchema } from "../src/config/config.ts";
 import { CronStore } from "../src/cron/store.ts";
+import { GUEST_RATE_LIMIT } from "../src/guests/access.ts";
 import { GuestStore } from "../src/guests/store.ts";
 import type { InboundMessage } from "../src/imessage/types.ts";
 import type { SessionKey } from "../src/sessions/key.ts";
@@ -125,6 +126,32 @@ describe("a turn", () => {
     });
     expect(seen).toHaveLength(1);
     expect(state.listInboundAcks()).toEqual([]);
+    guests.close();
+  });
+
+  test("of a guest that waited behind a queued reply is counted once, and is let in at the limit", async () => {
+    const guests = new GuestStore(dataDir);
+    guests.recordVouches([HANDLE], "any;+;group");
+    // This message is the last one the window has room for.
+    for (let i = 1; i < GUEST_RATE_LIMIT; i++)
+      guests.recordGuestMessage(HANDLE, null, "2026-12-31", Date.now(), `earlier-${i}`);
+    state.putOutbox({
+      sessionKey: KEY,
+      replyText: "The one from before.",
+      chatGuid: `sms:${HANDLE}`,
+      isGroup: 0,
+      service: "SMS",
+      nowMs: Date.now() - 60_000,
+    });
+    const settings = { allowlist: { dm: ["+15550103012"] }, guest_access: { enabled: true } };
+    const deps = depsFor({ guests }, settings);
+    await handleBatch(KEY, [message({ fromHandle: HANDLE })], deps, { run: replying("Hello.") });
+    expect(sent).toEqual([["text", "The one from before."]]);
+    expect(queued).toHaveLength(1);
+
+    await handleBatch(KEY, queued.splice(0), deps, { run: replying("Hello.") });
+    expect(sent.map(([, text]) => text)).toEqual(["The one from before.", "Hello."]);
+    expect(guests.countRecentMessages(HANDLE, 0)).toBe(GUEST_RATE_LIMIT);
     guests.close();
   });
 

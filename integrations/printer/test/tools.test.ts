@@ -1,10 +1,11 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ToolContext } from "../../../src/mcp/context.ts";
 import type { ToolResult } from "../../../src/mcp/tools/types.ts";
 import { trayLabel } from "../src/describe.ts";
+import { jobDir } from "../src/settings.ts";
 import { PrinterStore } from "../src/store.ts";
 import { printerTools } from "../tools.ts";
 
@@ -333,6 +334,69 @@ describe("the tool surface", () => {
     expect(textOf(await kay.print_job!.handler({ action: "get", job_id: finished }))).toContain(
       "How it came out: Clean, but the letters are stringy.",
     );
+  });
+
+  test("a swapped file brings its own plate, picture and settings", async () => {
+    const KAY = "imessage:dm:+15555550101";
+    /** What the slicer writes for one plate, as far as a job reads it. */
+    const sliced = async (name: string, plate: number, over: { picture?: string } = {}) => {
+      const from = join(dir, `${name}-parts`);
+      mkdirSync(join(from, "Metadata"), { recursive: true });
+      writeFileSync(
+        join(from, "Metadata", "slice_info.config"),
+        `<config><plate><metadata key="index" value="${plate}"/><metadata key="prediction" value="${plate}00"/><metadata key="weight" value="${plate}"/><filament id="1" type="PLA" color="#FFFFFF" used_g="${plate}"/></plate></config>`,
+      );
+      writeFileSync(join(from, "Metadata", `plate_${plate}.gcode`), "G28\n");
+      if (over.picture) writeFileSync(join(from, "Metadata", `plate_${plate}.png`), over.picture);
+      const file = join(dir, `${name}.gcode.3mf`);
+      await Bun.$`cd ${from} && /usr/bin/zip -qr ${file} Metadata`;
+      // What print_slice leaves beside the file.
+      writeFileSync(join(dir, `${name}.slice.json`), JSON.stringify({ settings: { layer: name } }));
+      return file;
+    };
+    const kay = tools(KAY, NO_PRINTER);
+    await kay.print_worklog!.handler({
+      action: "submit",
+      title: "Two plates",
+      summary: "The second half goes on a plate of its own.",
+      filaments: [{ type: "PLA", color: "#ffffff" }],
+    });
+    const look = () => {
+      const s = new PrinterStore(dir);
+      const job = s.jobs({ limit: 50 }).find((j) => j.title === "Two plates")!;
+      s.close();
+      return job;
+    };
+    const first = await sliced("first", 1, { picture: "picture one" });
+    const made = await kay.print_job!.handler({
+      action: "create",
+      file: first,
+      title: "Two plates",
+    });
+    expect(textOf(made)).toContain("Two plates");
+    const job = look();
+    expect([job.plate, readFileSync(job.preview, "utf8")]).toEqual([1, "picture one"]);
+    // The 3D view its page built from the first file.
+    for (const name of ["viewer.json", "viewer.bin"])
+      writeFileSync(join(jobDir(dir, job.id), name), "of the first file");
+
+    const swap = async (file: string) =>
+      expect(
+        (await kay.print_job!.handler({ action: "update", job_id: job.id, file })).isError,
+      ).toBeFalsy();
+    await swap(await sliced("second", 2, { picture: "picture two" }));
+    const now = look();
+    expect(now).toMatchObject({
+      plate: 2,
+      estimateS: 200,
+      weightG: 2,
+      settings: { layer: "second" },
+    });
+    expect(readFileSync(now.preview, "utf8")).toBe("picture two");
+    expect(readdirSync(jobDir(dir, job.id))).toEqual(["plate.png"]);
+    // A file with no picture shows none, not the one before.
+    await swap(await sliced("third", 3));
+    expect(look()).toMatchObject({ plate: 3, preview: "" });
   });
 
   test("trays are named the way a person finds them", () => {

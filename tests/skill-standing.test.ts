@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { ConfigSchema } from "../src/config/config.ts";
 import { integrationToolSkills } from "../src/integrations/host.ts";
+import { getRegistry } from "../src/integrations/registry.ts";
 import { answerToolCall, assembleCoreTools, toolSkillsFor } from "../src/mcp/server.ts";
 import { skillAnnotator, standingReader } from "../src/mcp/skill-standing.ts";
 import { skillTools } from "../src/mcp/tools/skills.ts";
@@ -508,6 +509,42 @@ describe("which skills go with which tools", () => {
     const missing = [...named].filter((s) => !real.has(s));
     // radaromega-fastpath is declared by its manifest and ships separately.
     expect(missing.filter((s) => s !== "radaromega-fastpath")).toEqual([]);
+  });
+
+  test("a manifest with a skill names every tool of its own, or says why not", async () => {
+    // The mirror's named 14 of 22, so a conversation that had lost the skill
+    // was never told so by the other eight.
+    const left: Record<string, string[]> = {
+      // Putting the mirror away takes nothing from the skill, and the line
+      // would come as the conversation ends.
+      mirror: ["Close"],
+    };
+    const c = config();
+    const checked: string[] = [];
+    for (const { manifest } of getRegistry().enabled()) {
+      if (!manifest.instructions.skills?.length || manifest.tools.length === 0) continue;
+      const settings = c as Record<string, unknown>;
+      const key = manifest.config_key ?? manifest.name;
+      settings[key] = { ...(settings[key] as object), enabled: true };
+      const mod = await getRegistry().importModule(manifest.name, "tools.ts");
+      const ctx = {
+        config: c,
+        contacts: { displayName: () => null },
+        sessionKey: `${manifest.session_namespace ?? "imessage:dm"}:+15555550141`,
+        chatGuids: [],
+        sandboxPath: root,
+        dataDir: data,
+      };
+      for (const group of manifest.tools) {
+        const make = mod?.[group.export_name] as (ctx: unknown) => { name: string }[];
+        const real = make(ctx).map((t) => t.name);
+        const declared = [...group.provides, ...(left[manifest.name] ?? [])];
+        expect({ [manifest.name]: declared.sort() }).toEqual({ [manifest.name]: real.sort() });
+      }
+      checked.push(manifest.name);
+    }
+    expect(checked).toContain("mirror");
+    expect(checked).toContain("printer");
   });
 
   test("the catalog finds the skills from its own place in the checkout", () => {

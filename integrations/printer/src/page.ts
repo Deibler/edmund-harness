@@ -387,7 +387,7 @@ h1{font-size:20px;line-height:1.25;font-weight:600;margin:0;letter-spacing:-.01e
       var info = await fetchViewer();
       if (info.error) throw new Error(info.error);
       modelNote("Loading the model");
-      var res = await Promise.all([import("three"), import("three/addons/controls/OrbitControls.js"), fetch("viewer.bin").then(function(r){ if (!r.ok) throw new Error("no data"); return r.arrayBuffer(); })]);
+      var res = await Promise.all([import("three"), import("three/addons/controls/OrbitControls.js"), fetch("viewer.bin?" + (info.builtMs || "")).then(function(r){ if (!r.ok) throw new Error("no data"); return r.arrayBuffer(); })]);
       model = buildScene(res[0], res[1].OrbitControls, info, res[2]);
       modelNote("");
     } catch (e) {

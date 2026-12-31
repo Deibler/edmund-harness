@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { Config } from "../../../src/config/config.ts";
 import { operatorHandles } from "../../../src/security/policy.ts";
@@ -48,6 +48,12 @@ export function copyIntoJobDir(dataDir: string, jobId: number, src: string, name
   const dest = join(dir, name ?? basename(src));
   copyFileSync(src, dest);
   return dest;
+}
+
+/** Forget a job's built 3D view: it was made from a file the job no longer prints. */
+export function dropViewer(dataDir: string, jobId: number): void {
+  for (const name of ["viewer.json", "viewer.bin"])
+    rmSync(join(jobDir(dataDir, jobId), name), { force: true });
 }
 
 /** Where the daemon's printer runtime says it is listening. */
