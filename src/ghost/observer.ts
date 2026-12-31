@@ -97,7 +97,7 @@ export class GhostObserver {
       crons: CronStore;
       state: StateStore;
       /** Extra per-session exclusion (beyond the retired namespaces).
-       *  Wired by main.ts to keep guest/vouched DM handles out of proactive
+       *  Wired at boot to keep guest/vouched DM handles out of proactive
        *  outreach entirely — they are never ghost targets, never enrolled. */
       isExcludedSession?: (sessionKey: SessionKey) => boolean;
       /** SMS transcript reader for runGhostTick (see GhostDeps.sms). */

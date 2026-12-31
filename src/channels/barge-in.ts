@@ -1,6 +1,6 @@
 /**
  * Barge-in detection: does a message parked behind an in-flight turn ask
- * to STOP or REDIRECT that turn? If yes, main.ts aborts the session's
+ * to STOP or REDIRECT that turn? If yes, the pipeline aborts the session's
  * AbortController — the turn dies, its batch is disposed (ack-covered),
  * and the parked message is re-enqueued as its own fresh turn by
  * handleBatch's finally block, so the model answers the cancel/pivot in

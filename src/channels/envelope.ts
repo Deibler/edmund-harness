@@ -17,7 +17,7 @@ import { websiteNote } from "../webchat/note.ts";
 import { isWebInbound } from "../webchat/session.ts";
 
 /**
- * What kind of moment is this invocation? Computed in main.ts from the
+ * What kind of moment is this invocation? Computed by the turn from the
  * envelope's history window + the inbound batch; rendered as a single
  * descriptor line at the top of group turns so the model knows whether
  * it's being pulled into an active multi-voice thread, addressed
@@ -59,7 +59,7 @@ export type EnvelopeContext = {
    *  very top of the envelope reminding the model to call `catch_me_up`
    *  before composing. Fires when N+ messages have accumulated since the
    *  model last replied (configurable). The string is the rendered nudge
-   *  line; main.ts builds it from the candidate count. */
+   *  line; the turn builds it from the candidate count. */
   catchUpNudge?: string;
   /** Pre-formatted lines describing recent tapbacks on the bot's own messages. */
   reactionLines?: string[];
@@ -79,7 +79,7 @@ export type EnvelopeContext = {
   linkContext?: PrefetchEntry[];
   /**
    * Count of attachments the user sent that did NOT finish downloading
-   * from iMessage before the wait window expired. Set by main.ts after
+   * from iMessage before the wait window expired. Set by the turn after
    * `copyReceivedAttachments`. Surfaced in the envelope header so the
    * model knows the user *tried* to send something — and so it doesn't
    * say "your image didn't come through" while a phantom `/var/folders/...`

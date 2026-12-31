@@ -400,7 +400,7 @@ warm.
 | `src/grok/server.ts` | the HTTP listener: auth, limits, stateless MCP |
 | `src/grok/mcp.ts` | the four tools and their (routing) descriptions, progress ticks |
 | `src/grok/relay.ts` | turn in (`ask`/`tell`/`report`), reply out, timeout |
-| `src/grok/channel.ts` | wiring for `main.ts`, `handleReport` |
+| `src/grok/channel.ts` | wiring for `src/boot/wire-grok.ts`, `handleReport` |
 | `src/grok/pending.ts` | tasks handed to a Bot and not yet reported (24 h) |
 | `src/grok/webhook.ts` | the POST to a Bot's webhook, fixed error sentences |
 | `src/grok/status.ts` | `check_edmund`: what is read, no model turn |
@@ -411,6 +411,6 @@ warm.
 | `src/grok/reply-text.ts` | trims a reply for the voice |
 | `src/grok/session.ts` | `isGrokInbound`/`isGrokAsyncInbound`, the row id, `grokTurnOf` (the per-turn decision) |
 
-Hooks elsewhere: `channels/turn.ts` (builds the per-turn decision, passes it to
-`deliverReply`), `channels/deliver.ts` (`DeliverArgs.grok`, `setGrokDeliverer`),
+Hooks elsewhere: `channels/turn.ts` (builds the per-turn decision, which
+`channels/turn/delivery.ts` passes to `deliverReply`), `channels/deliver.ts` (`DeliverArgs.grok`, `setGrokDeliverer`),
 `channels/envelope.ts` (the block), `channels/pipeline.ts` (the debounce window).

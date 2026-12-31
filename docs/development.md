@@ -125,7 +125,7 @@ harvests names automatically.
 
 ## Adding a config key
 
-Add it to the zod schema in `src/config/config.ts` with a default and a
+Add it to its section in `src/config/schema/` with a default and a
 doc comment, then to `config.example.toml` with a comment, then to
 [configuration.md](configuration.md). The example file has drifted from the
 schema before; keep them in step.

@@ -48,7 +48,11 @@ flowchart LR
 `main()` runs top to bottom. The order matters in a few places, and those are
 the ones worth knowing.
 
-1. Config is loaded and validated (`src/config/config.ts`). The integration
+`main()` holds the order; each part it starts is wired in a file of its own
+under `src/boot/` (`wire-sms.ts`, `wire-triggers.ts`, `monitors.ts` and so on).
+
+1. Config is loaded and validated (`src/config/config.ts`, one file for each
+   subject under `src/config/schema/`). The integration
    registry is built from `[integrations]`.
 2. A log sink writes every log line to `logs/daemon.log` and to its channel
    under `logs/`, and hooks this process's outbound requests, child
@@ -124,7 +128,7 @@ messages are surfaced into the next envelope instead.
 
 ### Accept
 
-`shouldAccept` (`src/channels/turn.ts`) drops the bot's own messages and
+`shouldAccept` (`src/channels/turn/admission.ts`) drops the bot's own messages and
 echoes, then `gateInbound` (`src/gating/allowlist.ts`) applies the allowlist.
 DMs need to be on `allowlist.dm` (an empty list admits everyone) or arrive
 through guest access. Groups need to be on `allowlist.groups` and mention one
@@ -224,11 +228,11 @@ compaction threshold, a compaction is deferred until after delivery.
 
 | Directory | What lives there |
 |---|---|
-| `src/main.ts`, `src/boot/` | Boot order, recall wiring, catch-up, resource governor |
+| `src/main.ts`, `src/boot/` | `main.ts` is the order things start in; `boot/` wires each of them, and has catch-up, the resource governor and the recall process |
 | `src/imessage/` | chat.db reader, watcher, decode, bridge host and control socket, send, verify, reactions |
 | `src/gating/` | Allowlist, mention detection, guest admission |
 | `src/sessions/` | Session keys, `state.db`, locks, contacts, which conversations are on a call |
-| `src/channels/` | Pipeline, turn, envelope, history, deliver, coalesce, barge-in, the queue of messages parked behind a turn |
+| `src/channels/` | Pipeline, turn (`turn.ts` is its course, `turn/` its parts: admission, lookups, envelope, delivery, a failed run), envelope, history, deliver, coalesce, barge-in, the queue of messages parked behind a turn |
 | `src/model/`, `src/claude/`, `src/codex/` | One module in three folders. `model/` holds the contract, the dispatcher and what both backends share: system prompt, persona loader, MCP config, the worker ledger, failure classes. `claude/` and `codex/` are the backends, each with its runner and its own healers |
 | `src/mcp/` | The MCP server and every tool the model can call |
 | `src/memory/` | Vector store, indexer, auto-recall, embedding providers, and both ends of the talk with the recall process (`src/boot/recall-process.ts`) |

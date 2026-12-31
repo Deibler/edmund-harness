@@ -18,7 +18,7 @@ import { keepQuietVeto, markdownToPlaintext, sanitizeOutbound } from "./sanitize
  *  `MirrorDelivery` in integrations/mirror/src/bridge.ts. */
 type MirrorDelivery = { delivered: boolean; suppressed?: boolean; error?: string };
 /**
- * Mirror channel deliverer — registered by main.ts when [mirror] is enabled.
+ * Mirror channel deliverer — registered at boot when [mirror] is enabled.
  * The mirror is a delivery medium like iMessage: any reply
  * addressed to a `mirror:*` chat id (inbound voice turns, cron briefs,
  * recovery fires) routes here instead of the iMessage send paths.

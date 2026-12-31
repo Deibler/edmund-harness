@@ -88,6 +88,16 @@ eight scored 0.44 against the usual 0.73 (its clips are fixtures now).
 flap under load; none failed in four parallel runs that day, which is too
 few to call them fixed. **Compare the failing set, never the count.**
 
+## A check that reads source goes blind when the code moves
+Many tests read a source file as text, and some of them say that something is
+*not* there: no file builds a pause command, one place opens the
+camera, the daemon does not load the recall index. When `tools.ts` was split
+on 2026-12-31 those looked at a file with nothing left in it and passed. A
+check for something present fails when its code moves; a check for something
+absent goes quiet. Four had, found by breaking each rule in the file the code
+had moved to. So when a file is split, search the tests for its name, give an
+absence check the folder and not the file, and see it fail once.
+
 ## `sandbox/` and `persona/sessions/` may be symlinks to another disk
 Keeping the old paths as symlinks keeps every absolute path in cron jobs,
 venvs, worktrees and the databases valid. Two things depend on it.

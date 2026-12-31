@@ -547,7 +547,7 @@ export async function autoRecall(
 
   const searchMs = Date.now() - searchStart;
   // Per-turn recall summary is folded into the unified [inbound] context
-  // line in main.ts (sender/recent/deep counts + embed+search timing). The
+  // line in channels/turn/envelope.ts (sender/recent/deep counts + embed+search timing). The
   // standalone log line used to fire here is redundant — kept only in DEBUG.
   if (process.env.DEBUG) {
     const total = senderInChat.length + recent.length + deep.length;

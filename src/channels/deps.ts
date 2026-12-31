@@ -79,8 +79,8 @@ export type Deps = {
    *  to settle, then may build a page for a recurring interest. Present only
    *  when [ideation] is enabled. */
   ideationObserver?: IdeationObserver;
-  /** SMS channel (Twilio) — transcript + group roster provider. Wired by
-   *  main.ts when [sms] is enabled; absent = feature off. Closures rather
+  /** SMS channel (Twilio) — transcript + group roster provider. Wired at
+   *  boot when [sms] is enabled; absent = feature off. Closures rather
    *  than the SmsStore itself, so channels/ takes no import of src/sms/ and
    *  test fixtures can stub two functions instead of a database. */
   sms?: {
@@ -95,7 +95,7 @@ export type Deps = {
   };
   /**
    * Auto-recall: optional closure that returns top-N similar past
-   *  messages for the given inbound text + chat. main.ts wires the
+   *  messages for the given inbound text + chat. The boot wires the
    *  closure when memory_recall is enabled; absent = feature off.
    *  Result is split into a recency-boosted "recent" block and an
    *  older "deep memory" block; envelope renders them separately.

@@ -1,9 +1,9 @@
 /**
  * Assembles the call system for the daemon: the providers (FaceTime, and the
  * voice lab when it is on), Edmund's voice, the policy, the takeover, and the
- * manager that holds them together. main.ts hands over the few daemon
+ * manager that holds them together. The boot hands over the few daemon
  * capabilities a call needs and gets back something to stop; nothing else in
- * main knows calls exist.
+ * it knows calls exist.
  */
 
 import { existsSync } from "node:fs";

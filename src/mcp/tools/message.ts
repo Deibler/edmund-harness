@@ -229,8 +229,8 @@ function describeTarget(hit: ResolvedMessage): string {
  *
  * Needed because this server is its own process. `channels/deliver.ts` picks
  * the SMS channel off a `sms:`-prefixed chat guid, but the deliverer it
- * consults is a module-level variable registered by main.ts — which does not
- * exist here. Without this branch `send_message` fell through to the
+ * consults is a module-level variable the daemon registers at boot, so it does
+ * not exist here. Without this branch `send_message` fell through to the
  * iMessage path and handed a Twilio Conversation SID to chat.db, which
  * answered `chat_not_found`: the model believed it had spoken and the room
  * heard nothing.

@@ -4,7 +4,7 @@
  * Two consumers:
  *   - `src/mcp/server.ts` calls `collectIntegrationTools()` to splice plugin
  *     tools into the MCP tool list, already access-filtered.
- *   - `src/main.ts` calls `startIntegrationRuntimes()` to boot watchers,
+ *   - `src/boot/wire-integrations.ts` calls `startIntegrationRuntimes()` to boot watchers,
  *     bridges, and refreshers, and stops them on shutdown.
  *
  * Both go through the registry, so neither file names a specific integration.

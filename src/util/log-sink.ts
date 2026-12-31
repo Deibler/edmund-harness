@@ -9,7 +9,7 @@
  * across all of them (`edmund logs trace`). Channel-only records, such as
  * every outbound request, go to their channel and not to the operational log.
  *
- * Installed by main.ts at boot, and by each subprocess the daemon starts (MCP
+ * Installed at boot (boot/prepare.ts), and by each subprocess the daemon starts (MCP
  * servers, agent and background runners), which are told the logs folder in
  * EDMUND_LOGS_DIR and append to the same files. Hooks `console.*` directly: Bun's console bypasses
  * `process.stdout.write`, so stream-level hooks miss it.
