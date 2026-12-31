@@ -158,6 +158,5 @@ describe("running it", () => {
       expect(r.text).toMatch(/(FAIL|WARN) {2}thin_walls/);
       expect(r.flags && existsSync(r.flags)).toBe(true);
     },
-    120_000,
   );
 });

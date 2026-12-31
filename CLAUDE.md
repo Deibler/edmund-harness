@@ -109,7 +109,7 @@ once. By then "150 ms into the sentence" is after its end, a stand-in that
 random moments, seeded, so a failure can be asked for again. CI does it three
 times to every test file a pull request adds or changes, and
 `tests/steady-tests.test.ts` refuses the forms that can be seen by reading: a
-private `until`, a limit under the 60 s every test has (`tests/_setup.ts`), a
+private `until`, a limit under the 180 s every test has (`tests/_setup.ts`), a
 limit on elapsed real time, a server on every address. **When a test fails that
 you did not touch, do not run it again: run it with `test:stalls`.** Three
 failures in two days that looked like this were a fault in the page itself

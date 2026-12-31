@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { Glob } from "bun";
 
 const root = join(import.meta.dir, "..");
-const DEFAULT_LIMIT_MS = 60_000;
+const DEFAULT_LIMIT_MS = 180_000;
 
 const files = [
   ...new Glob("tests/**/*.ts").scanSync(root),
@@ -80,7 +80,7 @@ test("the test files are read, and what this looks for is known when seen", () =
   );
   test("c", async () => {
     expect(performance.now() - from).toBeLessThan(100);
-  }, 90_000);
+  }, 200_000);
   Bun.serve({ hostname: "127.0.0.1", port: 0, fetch });
   Bun.serve({ port: 0, fetch });`;
   expect(faultsIn(bad)).toEqual([

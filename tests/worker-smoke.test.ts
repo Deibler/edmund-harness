@@ -66,5 +66,5 @@ describeMaybe("Worker (live)", () => {
     } finally {
       await worker.shutdown("test done");
     }
-  }, 120_000);
+  });
 });

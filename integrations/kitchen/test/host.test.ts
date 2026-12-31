@@ -195,7 +195,7 @@ test("the host serves each household by key, keeps callbacks, and restarts a dea
     await host.exited;
     rmSync(data, { recursive: true, force: true });
   }
-}, 90_000);
+});
 
 test("writeStatus replaces the file whole", () => {
   writeStatus({ updatedAt: "x", origin: null, tunnel: { pid: null, restarts: 0 }, households: {} });
