@@ -133,8 +133,12 @@ describe("quick voice", () => {
     const q = await open();
     await q.k.call("Edmund, read me the steps");
     const first = await q.asked();
-    first.say("First warm the pan. Then add the butter and wait for it to foam. ");
-    await until(() => heard(q.k, "warm the pan"));
+    first.tool();
+    q.tools().respond({
+      kind: "detail",
+      text: "First warm the pan. Then add the butter and wait for it to foam. ",
+    });
+    expect(await until(() => heard(q.k, "warm the pan"))).toBe(true);
     await q.k.call("Edmund, what time is it");
     first.say("After that the onions.");
     first.done();
@@ -208,6 +212,58 @@ describe("quick voice", () => {
     ask.done();
     await Bun.sleep(600);
     expect(q.k.turns).toEqual([]);
+  });
+
+  test("a checked reply plays once before the tool's model turn ends", async () => {
+    const q = await open();
+    await handOver(q);
+    expect(await until(() => heard(q.k, "work that out"))).toBe(true);
+    await Bun.sleep(200);
+    q.k.followup("That wasn't the plan.");
+    const next = await q.asked(2);
+    next.tool();
+    q.tools().respond({ kind: "status", mistake: true });
+    expect(await until(() => heard(q.k, "passed on"))).toBe(true);
+    next.say("All right then.");
+    next.done();
+    await Bun.sleep(250);
+    expect(q.k.said().filter((line) => line.includes("passed on"))).toHaveLength(1);
+    expect(heard(q.k, "All right then")).toBe(false);
+  });
+
+  test("a dismissal selected by the model closes without a follow-up prompt", async () => {
+    const q = await open();
+    await handOver(q);
+    expect(await until(() => heard(q.k, "work that out"))).toBe(true);
+    await Bun.sleep(200);
+    const count = q.k.said().length;
+    q.k.followup("Let's leave this for another day.");
+    const next = await q.asked(2);
+    next.say("Of course.");
+    next.tool();
+    q.tools().respond({ kind: "dismiss" });
+    next.done();
+    expect(await until(() => q.k.logs.some((line) => line.includes("conversation closed")))).toBe(
+      true,
+    );
+    expect(q.k.said()).toHaveLength(count);
+  });
+
+  test("a screen removal produces no streamed speech or missing-answer prompt", async () => {
+    const q = await open();
+    await handOver(q);
+    expect(await until(() => heard(q.k, "work that out"))).toBe(true);
+    await Bun.sleep(200);
+    const count = q.k.said().length;
+    q.k.followup("Please remove the screen.");
+    const next = await q.asked(2);
+    next.say("Here you go. I can take care of that.");
+    next.tool();
+    const result = await q.tools().take_down({ what: "screen" });
+    next.done();
+    expect(result.ok).toBe(true);
+    expect(await until(() => q.k.logs.some((line) => line.includes("reply=glass")))).toBe(true);
+    expect(q.k.said()).toHaveLength(count);
   });
 
   test("a follow-up nobody meant for it is not answered aloud", async () => {
@@ -334,7 +390,7 @@ describe("quick voice", () => {
     ask.tool();
     await q.tools().timer({ minutes: 1, name: "pasta" });
     await q.tools().timer({ minutes: 0.02, name: "oven" });
-    await q.tools().take_down({ what: "pasta timer" });
+    await q.tools().timer({ action: "clear", id: "t1" });
     ask.say("Done.");
     ask.done();
     expect(await until(() => heard(q.k, "oven timer is done"), 2_000)).toBe(true);

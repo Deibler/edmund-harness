@@ -168,9 +168,12 @@ describe("the bridge", () => {
 
   test("says it takes unsure wakes only when the setting is on", async () => {
     const off = await connect(false);
-    expect(off.frames.find((frame) => frame.type === "snapshot")).not.toHaveProperty("features");
+    expect(off.frames.find((frame) => frame.type === "snapshot")?.features).toEqual(["interrupt"]);
     const on = await connect(true);
-    expect(on.frames.find((frame) => frame.type === "snapshot")?.features).toEqual(["unsure"]);
+    expect(on.frames.find((frame) => frame.type === "snapshot")?.features).toEqual([
+      "interrupt",
+      "unsure",
+    ]);
   });
 
   test("answers a recording at once and passes on what the screen reported", async () => {

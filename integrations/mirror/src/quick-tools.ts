@@ -1,5 +1,5 @@
 /**
- * The quick voice's five tools, served to its model process by the daemon
+ * The quick voice's tools, served to its model process by the daemon
  * itself: a loopback listener with a key of its own, so a call is a function
  * call here and answers from what is already stored.
  */
@@ -14,39 +14,86 @@ import { z } from "zod";
 /** `say` is set when the person has to be told something the model did not know. */
 export type ToolReply = { ok: boolean; text: string };
 
+export type ReplyChoice = {
+  kind: "status" | "correction" | "detail" | "dismiss";
+  text?: string;
+  mistake?: boolean;
+  id?: string;
+};
+
 export type QuickToolHandlers = {
+  respond(input: ReplyChoice): ToolReply;
   show_screen(input: { name: string }): ToolReply;
   take_down(input: { what: string }): ToolReply;
-  timer(input: { minutes: number; name: string }): ToolReply;
-  look_up(input: { topic: string }): ToolReply;
-  hand_to_edmund(input: { task: string; topic?: string }): ToolReply;
+  timer(input: {
+    minutes?: number;
+    name?: string;
+    id?: string;
+    by?: "choice" | "all";
+    action?: "start" | "clear" | "show" | "restore";
+  }): ToolReply;
+  look_up(input: { id: string }): ToolReply;
+  hand_to_edmund(input: { task: string; topic?: string; detail?: boolean }): ToolReply;
 };
 
 export type QuickToolName = keyof QuickToolHandlers;
 
 const TOOLS: Record<QuickToolName, { description: string; input: z.ZodRawShape }> = {
+  respond: {
+    description:
+      "Read only, ends the turn. correction answers a challenged fact from displayed notes. status checks the last action or a timer by id without changing anything. detail only for an explicit request for more. dismiss closes quietly.",
+    input: {
+      kind: z.enum(["status", "correction", "detail", "dismiss"]),
+      text: z
+        .string()
+        .max(4000)
+        .optional()
+        .describe("Only for correction (one short current fact) or detail (the complete answer)."),
+      id: z.string().optional().describe("For a timer status, copy the id from the current list."),
+      mistake: z
+        .boolean()
+        .optional()
+        .describe("True for our mistake. The tool adds the apology, omit it from text."),
+    },
+  },
   show_screen: {
     description: "Put one of the ready screens on the glass, by name.",
     input: { name: z.string().min(1).max(60) },
   },
   take_down: {
-    description:
-      'Take something off the glass: a screen by name, a timer as "<name> timer", "all timers", or "all".',
+    description: "Remove a screen or card by name. For timers use timer instead.",
     input: { what: z.string().min(1) },
   },
   timer: {
-    description: "Start a kitchen timer. It shows on the glass and rings by itself.",
-    input: { minutes: z.coerce.number(), name: z.string() },
+    description:
+      "Start a new timer with minutes and optional name. Show makes a running timer large and confirms time left. Restore a removed timer at its original deadline. Clear only a specific timer the user identified. One id per call. On a tie first call clear with a tied id and omit by to request a choice.",
+    input: {
+      action: z.enum(["start", "clear", "show", "restore"]),
+      id: z
+        .string()
+        .optional()
+        .describe("Required for clear, show and restore. Copy from the latest timer list."),
+      by: z
+        .enum(["choice", "all"])
+        .optional()
+        .describe(
+          "Only for a tie. Use choice after they answer the tool’s question, or all when they explicitly want every timer cleared.",
+        ),
+      minutes: z.coerce.number().optional(),
+      name: z.string().optional().describe("Only for start, if they named it."),
+    },
   },
   look_up: {
-    description: "Read more of what the mirror already holds on a topic than the message shows.",
-    input: { topic: z.string().min(1).max(60) },
+    description:
+      "Only for card details beyond the notes. If the answer is in the notes, answer directly without this tool. Otherwise use the short card id, list for titles, missing for an absent card.",
+    input: { id: z.string().min(1).max(60) },
   },
   hand_to_edmund: {
     description:
       "Give a task to the full Edmund, who works on it behind you. Returns at once, with no answer yet.",
     input: {
       task: z.string().min(1).max(1500),
+      detail: z.boolean().optional().describe("They explicitly asked for a detailed answer."),
       topic: z
         .string()
         .optional()

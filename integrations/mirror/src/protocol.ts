@@ -490,6 +490,12 @@ const DatePropsSchema = z.object({
 const TimerPropsSchema = z.object({
   label: shortText,
   endsAtMs: z.number().int().positive(),
+  /** The quick voice still needs the id after the alarm has been heard. */
+  timerId: shortText.optional(),
+  /** The original length, even if the card was restored partway through. */
+  durationMs: z.number().int().positive().optional(),
+  /** The alarm was acknowledged by the screen. */
+  heard: z.boolean().optional(),
   /** Shown under the count while it runs — "then rest 10 minutes". */
   detail: optionalShortText,
 });

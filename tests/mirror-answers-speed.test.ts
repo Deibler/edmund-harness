@@ -361,6 +361,14 @@ describe("closings", () => {
     expect(h.overlays.at(-1)?.phase).toBe("idle");
   });
 
+  test("a short reply ending in a farewell closes the listening window", async () => {
+    const h = harness(["Just making tea. Bye!"]);
+    await h.say("one", false);
+    expect(h.enqueued).toHaveLength(0);
+    expect(h.followups).toBe(0);
+    expect(h.overlays.at(-1)?.phase).toBe("idle");
+  });
+
   test("a request that only sounds polite is still a request", () => {
     for (const words of [
       "It's good. What time is it?",
@@ -368,6 +376,10 @@ describe("closings", () => {
       "Thanks. Turn the lights off.",
       "that's great",
       "7:30, thanks.",
+      "Tell the group bye",
+      "Start a timer called bye bye",
+      "Say this. Goodbye.",
+      "How late is it? Bye.",
       "2 + 2? Thanks.",
     ])
       expect(isClosing(words)).toBe(false);

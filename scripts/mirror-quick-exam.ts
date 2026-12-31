@@ -10,14 +10,14 @@
  *   --identity runs four speaker checks, ten times by default. Only totals
  *   leave the process, never answers, names or tool arguments.
  *
- * Both models get the same instructions, notes and five tools, through the same
+ * Both models get the same instructions, notes and six tools, through the same
  * quick layer the mirror runs, in a made-up household. Everything is checked in
  * code except whether it sounds like the character, which a third model judges
  * without being told whose answer is whose. --persona takes the character from
  * a real persona folder (never its home facts). Nothing is spoken or shown.
  */
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -39,6 +39,7 @@ import {
   PUBLIC_QUESTIONS,
   QUESTIONS,
   type Question,
+  RICE,
   SCREENS,
   buildHouse,
 } from "./mirror-quick-house.ts";
@@ -133,6 +134,7 @@ function seat(name: "deepseek" | "haiku") {
       return (layer!.tools()[tool] as (i: never) => { ok: boolean; text: string })(input);
     };
   const tools = serveQuickTools({
+    respond: through("respond"),
     show_screen: through("show_screen"),
     take_down: through("take_down"),
     timer: through("timer"),
@@ -145,6 +147,10 @@ function seat(name: "deepseek" | "haiku") {
       : new ClaudeQuickModel(values.haiku!, instructions, tools);
 
   async function ask(question: Question, run: number): Promise<Answer> {
+    // Every question starts with the same armed timer and matching card.
+    const dir = join(house.data, "mirror");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "timers.json"), JSON.stringify([RICE]));
     const cards = new Map(CARDS.map((c) => [c.id, c]));
     let firstMs: number | null = null;
     let totalMs = 0;
@@ -230,6 +236,7 @@ function seat(name: "deepseek" | "haiku") {
     await Bun.sleep(name === "haiku" ? 1_200 : 100);
     if (question.before) await turn(question.before);
     await turn(question.q);
+    layer.close();
     const answer: Answer = {
       model: name,
       run,

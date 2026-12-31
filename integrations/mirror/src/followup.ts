@@ -93,6 +93,15 @@ const PARTING =
 
 /** "It's good. I'll talk to you later.": a goodbye said in more than one piece. */
 export function isClosing(transcript: string): boolean {
+  // A short answer can end in a separate farewell. A quoted word in
+  // a request ("call it goodbye") is not a farewell.
+  const last = transcript.trim().match(/^([^.!?]+)[.!]+\s*((?:good)?bye(?:[ -]bye)?)[.!]*$/i);
+  if (
+    last &&
+    last[1]!.split(/\s+/).length <= 6 &&
+    !/\d|\b(?:tell|say|call|called|name|named|set|text|send|repeat|write|play)\b/i.test(last[1]!)
+  )
+    return true;
   let parting = false;
   for (const raw of transcript.split(/[.!?,;]+/)) {
     // "7:30, thanks" is an answer: a number is never part of a goodbye.

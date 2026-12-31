@@ -172,6 +172,7 @@ describe("MirrorOrchestrator channel policy", () => {
 
 function makeHarness(transcript: string | string[] = "Hey Edmund, show me the weather") {
   const transcripts = Array.isArray(transcript) ? [...transcript] : [transcript];
+  const local: Array<string | null> = [];
   const enqueued: Array<{ key: SessionKey; message: InboundMessage }> = [];
   const overlays: Array<Record<string, unknown>> = [];
   const audio: Array<{ id: string; text?: string; messageId?: string }> = [];
@@ -246,12 +247,14 @@ function makeHarness(transcript: string | string[] = "Hey Edmund, show me the we
     },
     voice: {
       transcribe: async () => transcripts.shift() ?? "",
+      transcribeLocal: async () => local.shift() ?? null,
       synthesize: async () => ({ base64: "YXVkaW8=", format: "wav" }),
     },
   });
   return {
     orchestrator,
     transcripts,
+    local,
     enqueued,
     overlays,
     audio,
@@ -817,6 +820,135 @@ describe("MirrorOrchestrator self-echo rejection", () => {
     // Nothing should throw once the volley is gone; the guard is stateless
     // beyond its own time window.
     expect(harness.enqueued).toHaveLength(1);
+  });
+});
+
+describe("interrupting a spoken answer", () => {
+  async function playing() {
+    const h = makeHarness(["Describe the sky", "wrong recognizer"]);
+    const m = h.orchestrator;
+    await m.onUtterance("wav", "utterance:first");
+    m.onTurnStarted("turn:sky");
+    await m.deliver("The clouds are moving east.", "turn:sky");
+    let id = 0;
+    async function interrupt(text: string | null, closed = "interrupt") {
+      h.local.push(text);
+      m.onWake({ label: "interrupt" });
+      await m.onUtterance("wav", `utterance:over:${++id}`, { closed });
+      await tick();
+      expect(h.transcripts).toEqual(["wrong recognizer"]);
+    }
+    return { h, m, interrupt };
+  }
+
+  for (const words of [
+    "stop",
+    "wait",
+    "no",
+    "okay",
+    "Okay, okay!",
+    "that's enough",
+    "never mind",
+  ]) {
+    test(`ends quietly for ${words}`, async () => {
+      const { h, interrupt } = await playing();
+      await interrupt(words, "overlap");
+      expect(h.enqueued).toHaveLength(1);
+      expect(h.stops).toHaveLength(1);
+      expect(h.audio).toHaveLength(1);
+      expect(h.overlays.at(-1)?.phase).toBe("idle");
+    });
+  }
+
+  for (const words of [
+    null,
+    "",
+    "Mhm.",
+    "Uh-huh",
+    "Yeah!",
+    "moving east",
+    "The clouds are moving east.",
+  ]) {
+    test(`replays once for ${words}`, async () => {
+      const { h, interrupt } = await playing();
+      const before = h.resumes;
+      await interrupt(words);
+      expect(h.resumes).toBe(before + 1);
+      expect(h.stops).toHaveLength(0);
+      await interrupt("");
+      expect(h.stops).toHaveLength(1);
+      expect(h.enqueued).toHaveLength(1);
+    });
+  }
+
+  test("changes direction without a name and discards parked speech and late output", async () => {
+    const { h, m } = await playing();
+    m.onWake({ label: "interrupt" });
+    await m.speak("More details.");
+    h.local.push("Yeah, make it shorter.");
+    await m.onUtterance("wav", "utterance:change", { closed: "interrupt" });
+    expect(h.stops).toHaveLength(1);
+    expect(h.enqueued.at(-1)?.message.text).toBe("Yeah, make it shorter.");
+    expect((await m.deliver("Old ending.", "turn:sky")).suppressed).toBe(true);
+    expect(h.audio).toHaveLength(1);
+  });
+
+  test("a low name hit alone hands over the floor", async () => {
+    const { h, m } = await playing();
+    m.onWake({ label: "interrupt", score: 0.31 });
+    h.local.push("Hey Edmund.");
+    await m.onUtterance("wav", "utterance:called", { closed: "called" });
+    expect(h.stops).toHaveLength(1);
+    expect(h.followups).toBe(1);
+    expect(h.enqueued).toHaveLength(1);
+  });
+
+  test("a name score without words over the speaker is reversible", async () => {
+    const { h, interrupt } = await playing();
+    await interrupt("", "called");
+    expect(h.stops).toHaveLength(0);
+    expect(h.followups).toBe(0);
+    expect(h.enqueued).toHaveLength(1);
+  });
+
+  test("unclear sustained speech gets one more local window, then silence replays", async () => {
+    const { h, m, interrupt } = await playing();
+    const before = h.resumes;
+    await interrupt("", "sustained");
+    expect(h.followups).toBe(1);
+    expect(h.resumes).toBe(before);
+    m.onListenTimeout();
+    expect(h.resumes).toBe(before + 1);
+    await interrupt("", "sustained");
+    expect(h.stops).toHaveLength(1);
+    expect(h.followups).toBe(1);
+  });
+
+  for (const text of ["", "Turn it blue."]) {
+    test(`more speech after an unclear interruption ends the reply (${text || "unclear"})`, async () => {
+      const { h, m, interrupt } = await playing();
+      await interrupt("", "sustained");
+      h.local.push(text);
+      await m.onUtterance("wav", "utterance:more", { closed: "continued" });
+      expect(h.stops).toHaveLength(1);
+      expect(h.followups).toBe(1);
+      expect(h.transcripts).toEqual(["wrong recognizer"]);
+      expect(h.enqueued).toHaveLength(text ? 2 : 1);
+      if (text) expect(h.enqueued.at(-1)?.message.text).toBe(text);
+    });
+  }
+
+  test("a recognized acknowledgment needs no extra window", async () => {
+    const { h, interrupt } = await playing();
+    await interrupt("Yeah.", "sustained");
+    expect(h.followups).toBe(0);
+    expect(h.stops).toHaveLength(0);
+  });
+
+  test("a lost wake cannot send overlap to hosted transcription", async () => {
+    const { h, m } = await playing();
+    await m.onUtterance("wav", "utterance:lost", { closed: "overlap" });
+    expect(h.transcripts).toEqual(["wrong recognizer"]);
   });
 });
 

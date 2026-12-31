@@ -148,6 +148,7 @@ describe.skipIf(!findOpencode())("the model through opencode", () => {
   test("does not say the same words again after a look-up", async () => {
     const ok = () => ({ ok: true, text: "Bins go out Tuesday night." });
     const tools = serveQuickTools({
+      respond: ok,
       show_screen: ok,
       take_down: ok,
       look_up: ok,
@@ -156,7 +157,7 @@ describe.skipIf(!findOpencode())("the model through opencode", () => {
     });
     const stand = router((n) =>
       n === 1
-        ? [{ content: "Tuesday night." }, call("mirror_look_up", { topic: "bins" })]
+        ? [{ content: "Tuesday night." }, call("mirror_look_up", { id: "c1" })]
         : [{ content: "Tuesday " }, { content: "night." }, { content: " Recycling too." }],
     );
     const model = new OpencodeQuickModel({
@@ -180,10 +181,11 @@ describe.skipIf(!findOpencode())("the model through opencode", () => {
     }
   }, 30_000);
 
-  test("offers only the five tools, asks only private hosts, and says it once", async () => {
+  test("offers only the six tools, asks only private hosts, and says it once", async () => {
     const timers: unknown[] = [];
     const ok = () => ({ ok: true, text: "Done. Add nothing." });
     const tools = serveQuickTools({
+      respond: ok,
       show_screen: ok,
       take_down: ok,
       look_up: ok,
@@ -195,7 +197,10 @@ describe.skipIf(!findOpencode())("the model through opencode", () => {
     });
     const stand = router((n) =>
       n === 1
-        ? [{ content: "Ten minutes." }, call("mirror_timer", { minutes: 10, name: "eggs" })]
+        ? [
+            { content: "Ten minutes." },
+            call("mirror_timer", { action: "start", minutes: 10, name: "eggs" }),
+          ]
         : [{ content: "Ten minutes." }],
     );
     const model = new OpencodeQuickModel({
@@ -219,12 +224,12 @@ describe.skipIf(!findOpencode())("the model through opencode", () => {
       expect(said).toBe("Ten minutes.");
       expect(heard).toBe("Ten minutes.");
       expect(started).toBe(1);
-      expect(timers).toEqual([{ minutes: 10, name: "eggs" }]);
+      expect(timers).toEqual([{ action: "start", minutes: 10, name: "eggs" }]);
       // The sentence and the call said everything: no second step was paid for.
       expect(stand.requests.length).toBeLessThanOrEqual(2);
       const sent = stand.requests[0];
       expect(sent.tools.map((t: any) => t.function.name).sort()).toEqual(
-        ["hand_to_edmund", "look_up", "show_screen", "take_down", "timer"].map(
+        ["hand_to_edmund", "look_up", "respond", "show_screen", "take_down", "timer"].map(
           (n) => `mirror_${n}`,
         ),
       );
@@ -246,6 +251,7 @@ describe.skipIf(!findOpencode())("the model through opencode", () => {
   test("fails when the model says nothing, so the backup can answer", async () => {
     const ok = () => ({ ok: true, text: "Done." });
     const tools = serveQuickTools({
+      respond: ok,
       show_screen: ok,
       take_down: ok,
       look_up: ok,

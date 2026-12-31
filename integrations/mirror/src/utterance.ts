@@ -376,7 +376,11 @@ export function conversationIntent(transcript: string): "bye" | "stop" | "messag
     .replace(/\s+(?:please\s+)?(?:edmunds|edmonds|edmont|edmund|edmond|edman|admund)$/, "")
     .replace(/\s+please$/, "")
     .trim();
-  const bare = normalized.replace(AROUND_A_STOP, " ").replace(/\s+/g, " ").trim();
+  const bare = normalized
+    .replace(AROUND_A_STOP, " ")
+    .replace(/^\s*(?:eh|uh|um|hmm)\b/, "")
+    .replace(/\s+/g, " ")
+    .trim();
   if (HARD_STOP.test(bare)) return "stop";
   if (CONVERSATION_EXITS.has(normalized) || isFarewell(normalized)) return "bye";
   return "message";

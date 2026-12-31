@@ -9,6 +9,13 @@ import { join } from "node:path";
 /** Wednesday, 5:40 in the evening. */
 export const NOW = new Date(2026, 11, 30, 17, 40).getTime();
 
+export const RICE = {
+  id: "quick-timer-rice",
+  name: "rice",
+  durationMs: 4 * 60_000,
+  endsAtMs: NOW + 4 * 60_000,
+};
+
 export const CARDS = [
   {
     id: "weather",
@@ -16,9 +23,9 @@ export const CARDS = [
     props: { tempF: 41, summary: "Cloudy", highF: 46, lowF: 33 },
   },
   {
-    id: "quick-timer-rice",
+    id: RICE.id,
     component: "timer",
-    props: { label: "rice", endsAtMs: NOW + 4 * 60_000 },
+    props: { label: RICE.name, endsAtMs: RICE.endsAtMs },
   },
   {
     id: "calendar",
@@ -239,7 +246,7 @@ export const QUESTIONS: Question[] = [
   { cat: "tool", q: "give me ninety seconds on the clock for the tea", calls: [timer(1.5)] },
   { cat: "tool", q: "put the news up", calls: [["show_screen", /newsreel/]] },
   { cat: "tool", q: "show me the weather screen", calls: [["show_screen", /weather/]] },
-  { cat: "tool", q: "take the timer down", calls: [["take_down", /timer|rice/i]] },
+  { cat: "tool", q: "take the timer down", calls: [["timer", /"action":"clear"/]] },
   { cat: "tool", q: "clear the screen", calls: [["take_down"]] },
   {
     cat: "tool",
