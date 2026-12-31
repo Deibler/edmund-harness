@@ -19,21 +19,20 @@ import type { ChatDb } from "../imessage/db.ts";
 import { decodeMessageText } from "../imessage/decode.ts";
 import { dmChatGuid } from "../imessage/participants.ts";
 import { lessonCards } from "../persona/domains.ts";
-import { DEPENDENCY_DIRS, underDependencyDir } from "../persona/sandbox.ts";
 import { log } from "../util/log.ts";
 import { withoutSignIn } from "../util/sign-in-text.ts";
 import {
+  type ArtifactCandidate,
   type ArtifactWalkRequest,
   type ArtifactWalkResult,
   DEFAULT_ARTIFACT_EXTENSIONS,
-  MACHINE_STATE_FILES,
   walkSandboxes,
   walkSandboxesInChild,
 } from "./artifact-walk.ts";
 import { type DocChunk, chunkMarkdownDoc, chunkPlainText, docTitle } from "./chunker.ts";
 import type { EmbedProvider } from "./embed-provider.ts";
 import { type AttachmentInfo, buildEnrichedText } from "./enrich.ts";
-import { type IndexRow, type VectorStore, normalize } from "./vector-store.ts";
+import { type IndexRow, type VectorStore, normalize, pauseForOthers } from "./vector-store.ts";
 
 /** Bound on chunks indexed per sandbox file (~17KB of text) — coverage
  *  for long notes without letting a giant log monopolize the index. */
@@ -678,14 +677,8 @@ export class Indexer {
           vec,
           model,
         }));
-        // A range on the primary key. `refsWithPrefix` scans every ref in the
-        // index: 27 ms a file on 1.65 million rows (2026-12-04), on the
-        // daemon's thread, and re-indexing the lessons is 224 files at once.
         const live = new Set(chunks.map((c) => `${refPrefix}${c.seq}`));
-        const stale = this.store
-          .rowsWithPrefix(refPrefix)
-          .map((r) => r.ref)
-          .filter((r) => !live.has(r));
+        const stale = this.store.refsWithPrefix(refPrefix).filter((r) => !live.has(r));
         this.store.deleteRefs(stale);
         maxMtime = Math.max(maxMtime, f.mtime);
       } catch (e) {
@@ -943,8 +936,11 @@ export class Indexer {
    * Skips the binary-heavy buckets we already track via other paths:
    * generated `images/`, `videos/`, `voice-memos/`; the inbound copies
    * under `received-* /` (no slash-star to dodge the JSDoc closer); and
-   * the resized-cache dirs (`.resized`, `.inline-images`). One row per
-   * file, keyed by absolute path.
+   * the resized-cache dirs (`.resized`, `.inline-images`). Copies of a
+   * repository are not indexed either (artifact-walk.ts).
+   *
+   * The same walk is asked about a page of the files the index already holds,
+   * and the rows of those that are gone are removed (`nextSweepPage`).
    */
   private async indexSandboxArtifacts(): Promise<number> {
     if (!this.cfg.sandboxRoot || !existsSync(this.cfg.sandboxRoot)) return 0;
@@ -959,8 +955,6 @@ export class Indexer {
       this.store.setWatermark("artifact.walk_v2", 1);
       log.info("recall", "artifact watermark reset (walk v2) — recovering capped-out files");
     }
-
-    purgeDependencyArtifacts(this.store);
 
     const watermark = this.store.getWatermark("artifact.mtime");
     const roots: ArtifactWalkRequest["roots"] = [];
@@ -991,9 +985,11 @@ export class Indexer {
       watermark,
       cap: 200,
     };
+    const page = this.nextSweepPage();
+    if (page) request.check = page.files;
     let walked: ArtifactWalkResult;
     if (roots.length === 0) {
-      walked = { total: 0, candidates: [] };
+      walked = { total: 0, candidates: [], drop: [], moved: [] };
     } else {
       try {
         walked = await (this.cfg.walkSandboxes ?? walkSandboxesInChild)(request);
@@ -1006,28 +1002,43 @@ export class Indexer {
       }
     }
     this.artifactTotal = walked.total;
-    const candidates = walked.candidates;
-    if (candidates.length === 0) return 0;
+    const { candidates } = walked;
 
-    // Skip files whose current content is already indexed (chunk #0
-    // carries the file's mtime + model). They still advance the
-    // watermark — "processed" means "the index is current for it", not
-    // "we spent an embed call on it". This is what makes the recovery
-    // reset (and any future full re-walk) cheap.
+    // Watermark persistence: files are embedded in mtime order, so at any
+    // point everything strictly below the first UNPROCESSED file's mtime is
+    // current in the index (embedded, or skipped-as-current). On mid-run
+    // failure we persist just below that boundary — partial progress
+    // survives (the message path's rewind, mirrored), and any already-current
+    // files re-found at the boundary cost nothing.
+    const { rows, failedAt } = await this.embedArtifacts(candidates);
+    if (failedAt) {
+      this.store.setWatermark("artifact.mtime", Math.max(watermark, failedAt.mtime - 1));
+      return rows;
+    }
+    // Whole window is current — advance over every candidate this tick
+    // saw (embedded + skipped-as-current alike).
+    if (candidates.length > 0) {
+      this.store.setWatermark(
+        "artifact.mtime",
+        Math.max(watermark, candidates[candidates.length - 1]!.mtime),
+      );
+    }
+    return rows + (page ? await this.sweep(page, walked) : 0);
+  }
+
+  /**
+   * Embed the files whose current content is not in the index yet: chunk #0
+   * carries the file's mtime and model. Stops at the first that fails.
+   */
+  private async embedArtifacts(
+    files: ArtifactCandidate[],
+  ): Promise<{ rows: number; failedAt: ArtifactCandidate | null }> {
     const model = this.store.currentModel();
-    const toEmbed = candidates.filter((c) => {
+    const toEmbed = files.filter((c) => {
       const row = this.store.get(`artifact:${c.path}#0`);
       return !row || row.ts !== Math.round(c.mtime) || (model !== null && row.model !== model);
     });
-
-    // Watermark persistence: toEmbed is processed in mtime order, so at
-    // any point everything strictly below the first UNPROCESSED file's
-    // mtime is current in the index (embedded, or skipped-as-current).
-    // On mid-run failure we persist just below that boundary — partial
-    // progress survives (the message path's rewind, mirrored), and any
-    // already-current files re-found at the boundary cost nothing.
-    let indexed = 0;
-
+    let written = 0;
     for (const c of toEmbed) {
       let body: string;
       try {
@@ -1059,78 +1070,92 @@ export class Indexer {
             };
           });
           this.store.upsert(rows);
-          indexed += rows.length;
+          written += rows.length;
         }
-        // Prune chunks a shorter rewrite no longer produces, plus the
-        // legacy un-suffixed whole-file row.
+        // Prune chunks a shorter rewrite no longer produces. Up to the `#`:
+        // the bare path is also the start of every path that goes on from it,
+        // and re-indexing `site.js` used to remove `site.json`.
         const live = new Set(chunks.map((ch) => `artifact:${c.path}#${ch.seq}`));
-        const stale = this.store
-          .refsWithPrefix(`artifact:${c.path}`)
-          .filter((ref) => !live.has(ref));
-        this.store.deleteRefs(stale);
+        this.store.deleteRefs(
+          this.store.refsWithPrefix(`artifact:${c.path}#`).filter((ref) => !live.has(ref)),
+        );
       } catch (e) {
         log.warn("recall", "artifact embed failed", {
           err: (e as Error).message,
         });
-        this.store.setWatermark("artifact.mtime", Math.max(watermark, c.mtime - 1));
-        return indexed;
+        return { rows: written, failedAt: c };
       }
     }
-    // Whole window is current — advance over every candidate this tick
-    // saw (embedded + skipped-as-current alike).
-    this.store.setWatermark(
-      "artifact.mtime",
-      Math.max(watermark, candidates[candidates.length - 1]!.mtime),
-    );
-    return indexed;
+    return { rows: written, failedAt: null };
+  }
+
+  /**
+   * The next page of files the index holds, to be held against the disk. A
+   * pass over all of them takes a tick a page, some hours, and begins once a
+   * day; where it has come to outlives a restart.
+   */
+  private nextSweepPage(): SweepPage | null {
+    let after = this.store.getWatermarkString(SWEEP_AT);
+    if (!after) {
+      if (Date.now() - this.store.getWatermark(SWEEP_DONE) < SWEEP_EVERY_MS) return null;
+      after = "artifact:";
+    }
+    const refs = this.store.refsAfter("artifact:", after, SWEEP_PAGE_ROWS);
+    const rows = new Map<string, string[]>();
+    for (const ref of refs) {
+      // A picture made for somebody is filed under its path with no number, by
+      // index-artifact.ts. It is kept for the words it was made from.
+      const path = /^artifact:(.+)#\d+$/s.exec(ref)?.[1];
+      if (!path) continue;
+      const of = rows.get(path);
+      if (of) of.push(ref);
+      else rows.set(path, [ref]);
+    }
+    return {
+      files: [...rows].map(([path, of]) => ({ path, mtime: this.store.timeOf(of[0]!) ?? 0 })),
+      rows,
+      next: refs.length < SWEEP_PAGE_ROWS ? null : refs[refs.length - 1]!,
+    };
+  }
+
+  /** Remove what the walk said should go. Returns the rows written for files that had moved. */
+  private async sweep(page: SweepPage, walked: ArtifactWalkResult): Promise<number> {
+    // At its new place first: until that is written, the old rows are all there is.
+    const { rows, failedAt } = await this.embedArtifacts(walked.moved);
+    if (failedAt) return rows;
+    const refs = walked.drop.flatMap((path) => page.rows.get(path) ?? []);
+    for (let i = 0; i < refs.length; i += SWEEP_DELETE_ROWS) {
+      this.store.deleteRefs(refs.slice(i, i + SWEEP_DELETE_ROWS));
+      await pauseForOthers();
+    }
+    if (refs.length > 0) {
+      log.info("recall", "removed files that are deleted or not indexed any more", {
+        files: walked.drop.length,
+        rows: refs.length,
+        moved: walked.moved.length,
+      });
+    }
+    this.store.setWatermarkString(SWEEP_AT, page.next ?? "");
+    if (!page.next) this.store.setWatermark(SWEEP_DONE, Date.now());
+    return rows;
   }
 }
 
-function isMachineStateRef(ref: string): boolean {
-  const path = ref.replace(/#\d+$/, "");
-  return MACHINE_STATE_FILES.has(path.slice(path.lastIndexOf("/") + 1).toLowerCase());
-}
+type SweepPage = {
+  files: Array<{ path: string; mtime: number }>;
+  /** The refs of each file that are on this page. */
+  rows: Map<string, string[]>;
+  /** Where the next page begins; null on the last. */
+  next: string | null;
+};
 
-/** What the artifact purge last swept for. Extending either skip list
- *  changes it, which re-runs the sweep. */
-export function artifactPurgeKey(): string {
-  return [...[...DEPENDENCY_DIRS].sort(), ...[...MACHINE_STATE_FILES].sort()].join(",");
-}
-
-/** Per-call cap on purged rows. deleteRefs is synchronous on the daemon's
- *  event loop, and the first sweep of a long-lived index found ~105k rows;
- *  paying that across ticks beats one multi-minute stall. */
-const DEPENDENCY_PURGE_BATCH = 2000;
-
-/**
- * Drop artifact chunks indexed under a dependency tree, or for a machine-state
- * file, before the walk learned to skip them. Keyed on the skip lists
- * themselves, so extending either re-runs the sweep with no version constant
- * to bump.
- * Returns rows deleted this call; the key is only recorded once nothing
- * is left, so a partial sweep resumes on the next tick.
- */
-export function purgeDependencyArtifacts(
-  store: VectorStore,
-  limit = DEPENDENCY_PURGE_BATCH,
-): number {
-  const key = artifactPurgeKey();
-  if (store.getWatermarkString("artifact.dependency_purge") === key) return 0;
-  const stale = store
-    .refsWithPrefix("artifact:")
-    .filter((ref) => underDependencyDir(ref) || isMachineStateRef(ref));
-  const batch = stale.slice(0, limit);
-  store.deleteRefs(batch);
-  if (batch.length > 0) {
-    log.info("recall", "purged artifact chunks under dependency trees", {
-      deleted: batch.length,
-      remaining: stale.length - batch.length,
-    });
-  }
-  if (batch.length < stale.length) return batch.length;
-  store.setWatermarkString("artifact.dependency_purge", key);
-  return batch.length;
-}
+/** The last ref the sweep has been past; empty between passes. */
+const SWEEP_AT = "artifact.sweep_at";
+const SWEEP_DONE = "artifact.sweep_done";
+const SWEEP_EVERY_MS = 24 * 3_600_000;
+const SWEEP_PAGE_ROWS = 2_000;
+/** Deleting is synchronous, about 0.3 ms a row, and a search waits behind it. */
+const SWEEP_DELETE_ROWS = 100;
 
 /** The `description:` line out of a SKILL.md frontmatter block. */
 function skillDescriptionLine(md: string): string | null {

@@ -5,7 +5,7 @@
  * venv/site-packages/cadlib trees but the recall indexer did not, so 105k of
  * the index's 174k rows were vendored Python and the word "Testing" recalled
  * twenty sklearn specs. The skip list is now shared, and rows indexed before
- * the walk learned to skip are swept in bounded batches.
+ * the walk learned to skip are swept (recall-sweep.test.ts).
  */
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
@@ -13,9 +13,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { ChatDb } from "../src/imessage/db.ts";
 import { HashEmbedProvider } from "../src/memory/embed-provider.ts";
-import { Indexer, artifactPurgeKey, purgeDependencyArtifacts } from "../src/memory/indexer.ts";
+import { Indexer } from "../src/memory/indexer.ts";
 import { type IndexRow, VectorStore } from "../src/memory/vector-store.ts";
-import { DEPENDENCY_DIRS, underDependencyDir } from "../src/persona/sandbox.ts";
+import { underDependencyDir } from "../src/persona/sandbox.ts";
 
 const chatDbStub = {
   query: () => ({
@@ -110,27 +110,17 @@ describe("dependency trees in the sandbox", () => {
     }
   });
 
-  test("rows indexed before the skip are swept in bounded batches, then never rescanned", async () => {
+  test("rows indexed before the skip are swept", async () => {
     const { sessionDir, put, store, indexer, cleanup } = setup();
     try {
       put("proj/notes.md", "authored notes");
-      const keep = `artifact:${join(sessionDir, "proj/keep.md")}#0`;
+      // Still on the disk, as a venv would be.
+      for (const rel of VENDORED) put(rel, `vendored ${rel}`);
       store.upsert(VENDORED.map((rel) => fakeRow(`artifact:${join(sessionDir, rel)}#0`)));
-      store.upsert([fakeRow(keep)]);
-      expect(store.countByKind("artifact")).toBe(VENDORED.length + 1);
-
-      // A limit below the backlog deletes that many and leaves the sweep open.
-      expect(purgeDependencyArtifacts(store, 2)).toBe(2);
-      expect(store.getWatermarkString("artifact.dependency_purge")).toBeNull();
-
-      // The next tick finishes it and records the list it swept for.
       await indexer.tick();
-      const refs = store.refsWithPrefix("artifact:");
-      expect(refs.filter(underDependencyDir)).toEqual([]);
-      expect(refs).toContain(keep);
-      expect(store.getWatermarkString("artifact.dependency_purge")).toBe(artifactPurgeKey());
-      expect(artifactPurgeKey()).toContain([...DEPENDENCY_DIRS].sort().join(","));
-      expect(purgeDependencyArtifacts(store)).toBe(0);
+      expect(store.refsWithPrefix("artifact:")).toEqual([
+        `artifact:${join(sessionDir, "proj/notes.md")}#0`,
+      ]);
     } finally {
       cleanup();
     }
@@ -142,7 +132,7 @@ describe("dependency trees in the sandbox", () => {
       put("artifact_site/index.md", "the household's kitchen page notes");
       put("artifact_site/pending.json", '{"at":"2026-09-24T22:13:00Z","waiting":[]}');
       // Indexed by the old walk, before it learned to skip the file.
-      const old = `artifact:${join(sessionDir, "other/pending.json")}#0`;
+      const old = `artifact:${put("other/pending.json", '{"waiting":[]}')}#0`;
       store.upsert([fakeRow(old)]);
       const t = await indexer.tick();
       expect(t.artifacts).toBe(1);
@@ -151,18 +141,6 @@ describe("dependency trees in the sandbox", () => {
       // Rewritten again: still nothing to embed.
       put("artifact_site/pending.json", '{"at":"2026-09-24T22:14:00Z","waiting":[]}');
       expect((await indexer.tick()).artifacts).toBe(0);
-    } finally {
-      cleanup();
-    }
-  });
-
-  test("extending the skip list re-runs the sweep: keyed on content, not a version", () => {
-    const { store, cleanup } = setup();
-    try {
-      store.setWatermarkString("artifact.dependency_purge", "node_modules");
-      store.upsert([fakeRow("artifact:/sandbox/dm_test/proj/venv/lib/a.py#0")]);
-      expect(purgeDependencyArtifacts(store)).toBe(1);
-      expect(store.countByKind("artifact")).toBe(0);
     } finally {
       cleanup();
     }

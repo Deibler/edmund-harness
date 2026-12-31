@@ -221,7 +221,7 @@ const MISFILED_SAMPLE = 256;
  *  0.003 over 50 real messages against the live index (2026-12-25). */
 const ROUNDING = 0.01;
 
-const pauseForOthers = () => new Promise<void>((r) => setTimeout(r, 0));
+export const pauseForOthers = () => new Promise<void>((r) => setTimeout(r, 0));
 
 /** Where the FTS shadow and its map disagree with `rows`. */
 export type ShadowDrift = { rows: number; fts: number; mapped: number; misfiled: number };
@@ -1009,6 +1009,25 @@ export class VectorStore {
       .prepare<{ ref: string }, [string, string]>(`SELECT ref FROM rows WHERE ref >= ? AND ref < ?`)
       .all(...prefixRange(prefix))
       .map((r) => r.ref);
+  }
+
+  /** The next refs under a prefix, in order, after one of them: for going through all in pages. */
+  refsAfter(prefix: string, after: string, limit: number): string[] {
+    const [from, to] = prefixRange(prefix);
+    return this.db
+      .prepare<{ ref: string }, [string, string, string, number]>(
+        `SELECT ref FROM rows WHERE ref >= ? AND ref > ? AND ref < ? ORDER BY ref LIMIT ?`,
+      )
+      .all(from, after, to, limit)
+      .map((r) => r.ref);
+  }
+
+  /** When a row's document was last changed, without reading its text or vector. */
+  timeOf(ref: string): number | null {
+    return (
+      this.db.prepare<{ ts: number }, [string]>(`SELECT ts FROM rows WHERE ref = ?`).get(ref)?.ts ??
+      null
+    );
   }
 
   /**

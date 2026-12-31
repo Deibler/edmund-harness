@@ -118,8 +118,9 @@ function start(mode: string, over: Over = {}) {
   const record = (): Entry[] =>
     existsSync(recordFile)
       ? readFileSync(recordFile, "utf8")
-          .trim()
           .split("\n")
+          // What follows the last newline is a line still being written.
+          .slice(0, -1)
           .map((l) => JSON.parse(l))
       : [];
   const told = () => record().flatMap((e) => (e.told ? [e.told] : []));
