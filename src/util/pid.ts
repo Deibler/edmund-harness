@@ -23,3 +23,20 @@ export function pidAlive(pid: number | null | undefined): boolean {
     return (err as NodeJS.ErrnoException).code === "EPERM";
   }
 }
+
+/**
+ * Signal a process that was started detached, and everything it started. Such
+ * a process leads a group whose id is its own pid, and only the group is
+ * signaled: once the group is gone (ESRCH) so is the process, and the bare
+ * pid may belong to a stranger by now. A pid that is not positive is never
+ * signaled, because `kill(-0)` is the caller's own group. `0` only asks.
+ * True when there was a group to signal.
+ */
+export function signalGroup(pid: number | null | undefined, signal: NodeJS.Signals | 0): boolean {
+  if (!pid || pid <= 0) return false;
+  try {
+    return process.kill(-pid, signal);
+  } catch {
+    return false;
+  }
+}

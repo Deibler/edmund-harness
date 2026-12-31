@@ -11,7 +11,7 @@ import { checkOutstandingFire, decayMultiplier } from "../src/ghost/budget.ts";
 import { ENGAGED_WINDOW_MS, IGNORE_AFTER_MS, classifyOutcome } from "../src/ghost/outcomes.ts";
 import { type FireRecord, GhostPrefsStore } from "../src/ghost/prefs.ts";
 import { describeRhythm } from "../src/ghost/think.ts";
-import type { HistoryLine } from "../src/imessage/history.ts";
+import type { HistoryLine } from "../src/imessage/types.ts";
 
 const NOW = 1_750_000_000_000;
 

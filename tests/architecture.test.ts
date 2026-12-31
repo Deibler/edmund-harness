@@ -99,16 +99,10 @@ const EXCEPTIONS: { from: string; to: string; why: string }[] = [
   },
 ];
 
-/** File-level import cycles that exist today. New ones fail; these should be untangled. */
-const KNOWN_FILE_CYCLES: string[][] = [
-  ["src/claude/healers.ts", "src/claude/runner.ts"],
-  ["integrations/mirror/refresh.ts", "integrations/mirror/tools.ts"],
-];
-
 type Edge = { from: string; to: string; typeOnly: boolean; dynamic: boolean };
 
 const IMPORT_RE =
-  /(?:^|[\s;])(import|export)\s+(type\s+)?(?:[^'"`;]*?\s+from\s+)?["']([^"']+)["']|import\(\s*["']([^"']+)["']\s*\)|require\(\s*["']([^"']+)["']\s*\)/g;
+  /(?:^|[\s;])(import|export)\s+(type\s+)?(?:[^'"`;]*?\s+from\s+)?["']([^"']+)["']|import\(\s*["']([^"']+)["']\s*\)\.[A-Z]|import\(\s*["']([^"']+)["']\s*\)|require\(\s*["']([^"']+)["']\s*\)/g;
 
 function sourceFiles(): string[] {
   const out: string[] = [];
@@ -130,7 +124,7 @@ function importEdges(files: string[]): Edge[] {
       .replace(/\/\*[\s\S]*?\*\//g, "")
       .replace(/^\s*\/\/.*$/gm, "");
     for (const m of code.matchAll(IMPORT_RE)) {
-      const spec = m[3] ?? m[4] ?? m[5];
+      const spec = m[3] ?? m[4] ?? m[5] ?? m[6];
       if (!spec?.startsWith(".")) continue;
       const base = normalize(join(dirname(f), spec));
       const to = [base, `${base}.ts`, join(base, "index.ts")].find((c) => known.has(c));
@@ -138,8 +132,8 @@ function importEdges(files: string[]): Edge[] {
       edges.push({
         from: f,
         to,
-        typeOnly: Boolean(m[2]) && Boolean(m[3]),
-        dynamic: Boolean(m[4] ?? m[5]),
+        typeOnly: (Boolean(m[2]) && Boolean(m[3])) || Boolean(m[4]),
+        dynamic: Boolean(m[5] ?? m[6]),
       });
     }
   }
@@ -214,10 +208,16 @@ describe("module layering", () => {
 });
 
 describe("import cycles between files", () => {
-  test("there are no new ones", () => {
+  /**
+   * Types are counted here, unlike in the layering. Every one of the thirteen
+   * cycles found on 2026-12-31 was a type that lived in the file that used it
+   * last, not in the one that made it, and two of them had grown an import
+   * that runs. A file loaded on demand (`await import`) is not counted.
+   */
+  test("there are none, types included", () => {
     const adj = new Map<string, string[]>();
     for (const e of EDGES) {
-      if (e.typeOnly || e.dynamic) continue;
+      if (e.dynamic) continue;
       if (!adj.has(e.from)) adj.set(e.from, []);
       adj.get(e.from)!.push(e.to);
     }
@@ -250,11 +250,40 @@ describe("import cycles between files", () => {
       if (group.length > 1) cycles.push(group.sort());
     };
     for (const f of FILES) if (!index.has(f)) visit(f);
-    const known = new Set(KNOWN_FILE_CYCLES.map((c) => [...c].sort().join(" <-> ")));
-    const found = cycles.map((c) => c.join(" <-> ")).sort();
-    expect(found.filter((c) => !known.has(c))).toEqual([]);
-    // A known cycle that has been untangled comes off the list.
-    expect([...known].filter((c) => !found.includes(c))).toEqual([]);
+    expect(cycles.map((c) => c.join(" <-> ")).sort()).toEqual([]);
+  });
+});
+
+describe("integrations", () => {
+  test("none imports another: each can be left out of an installation", () => {
+    const owner = (file: string) => (file.startsWith("integrations/") ? file.split("/")[1] : null);
+    const across = EDGES.filter((e) => {
+      const from = owner(e.from);
+      const to = owner(e.to);
+      return from && to && from !== to;
+    });
+    // `integrationExport` (src/integrations/optional.ts) asks for one by name instead.
+    expect(across.map((e) => `${e.from} -> ${e.to}`)).toEqual([]);
+  });
+
+  test("a tool server does not load what only the daemon runs", () => {
+    // Every conversation's worker loads the tools, so what they import is paid
+    // for at each start. The printer's took its whole watch loop along for one
+    // function that copies a file.
+    const runs = new Map<string, string[]>();
+    for (const e of EDGES)
+      if (!e.typeOnly && !e.dynamic) runs.set(e.from, [...(runs.get(e.from) ?? []), e.to]);
+    const starts = FILES.filter((f) => /^integrations\/[^/]+\/tools\.ts$/.test(f));
+    expect(starts).toContain("integrations/printer/tools.ts");
+    const loaded: string[] = [];
+    for (const start of starts) {
+      const seen = new Set([start]);
+      for (const file of seen) for (const to of runs.get(file) ?? []) seen.add(to);
+      for (const file of seen)
+        if (/^integrations\/[^/]+\/src\/(runtime|orchestrator)\.ts$/.test(file))
+          loaded.push(`${start} loads ${file}`);
+    }
+    expect(loaded).toEqual([]);
   });
 });
 

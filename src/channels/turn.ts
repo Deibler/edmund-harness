@@ -3,7 +3,7 @@ import { watchPlanAllowance } from "../alerts/plan-allowance.ts";
 import { watchSearchAllowance } from "../alerts/search-allowance.ts";
 import { type Offer, confirmDelivery, pickOffer } from "../announce/offer.ts";
 import { takeSeenMidTurn } from "../claude/mid-turn.ts";
-import { injectIntoRunningTurn } from "../claude/runner.ts";
+import { injectIntoRunningTurn } from "../claude/warm-pool.ts";
 import { readCodexMeter } from "../codex/meter.ts";
 import type { Config } from "../config/config.ts";
 import { freshFireBlock } from "../cron/fresh-notes.ts";

@@ -4,8 +4,17 @@ import {
   getDefaultEnvironment,
 } from "@modelcontextprotocol/sdk/client/stdio.js";
 import type { Config } from "../config/config.ts";
-import type { Remote } from "./remote.ts";
 import type { Connection, ConnectionStore } from "./store.ts";
+
+/** A server that is open, however it was reached. */
+export type Remote = {
+  client: Client;
+  transport: "http" | "sse" | "stdio";
+  instructions: string | null;
+  /** Tools the server has that are not offered. */
+  hidden?: Set<string>;
+  close: () => Promise<void>;
+};
 
 /**
  * Connections made with an API key a person texts in, for services whose

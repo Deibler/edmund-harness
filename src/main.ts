@@ -57,14 +57,6 @@ import { toPendingEntry, writePending } from "./channels/session-queue.ts";
 import { handleBatch, queryTextAhead, shouldAccept } from "./channels/turn.ts";
 import { startCliWatch } from "./claude/cli-canary.ts";
 import { showToRunningTurn } from "./claude/mid-turn.ts";
-import {
-  evictIdleWorkerForMemory,
-  flushWorkerPool,
-  getWorkerPoolStats,
-  injectIntoRunningTurn,
-  injectIntoRunningTurnAndConfirm,
-  shutdownWorkerPool,
-} from "./claude/runner.ts";
 import { loadConfig } from "./config/config.ts";
 import { startCreditsMaintenance } from "./credits/maintenance.ts";
 import { CronStore } from "./cron/store.ts";
@@ -142,6 +134,14 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const execAsync = promisify(exec);
 import { stopInOrder } from "./boot/shutdown.ts";
 import { clearAbandonedTurnSends } from "./channels/turn-sends.ts";
+import {
+  evictIdleWorkerForMemory,
+  flushWorkerPool,
+  getWorkerPoolStats,
+  injectIntoRunningTurn,
+  injectIntoRunningTurnAndConfirm,
+  shutdownWorkerPool,
+} from "./claude/warm-pool.ts";
 import { startIntegrationRuntimes, stopIntegrationRuntimes } from "./integrations/host.ts";
 import { integrationExport } from "./integrations/optional.ts";
 import { initRegistryFromConfig } from "./integrations/registry.ts";

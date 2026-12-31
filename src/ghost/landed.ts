@@ -1,11 +1,16 @@
 import type { ChatDb } from "../imessage/db.ts";
-import { type HistoryLine, getMessagesBefore } from "../imessage/history.ts";
+import { getMessagesBefore } from "../imessage/history.ts";
+import type { HistoryLine } from "../imessage/types.ts";
 import type { ContactBook } from "../sessions/contacts.ts";
 import { type SessionKey, chatIdFromKey, isSmsSession } from "../sessions/key.ts";
 import { chatGuidsForSession } from "../sessions/session-scope.ts";
 import { isContact } from "./budget.ts";
 import type { FireRecord } from "./prefs.ts";
-import type { GhostSmsHistory } from "./think.ts";
+
+/** Where an SMS conversation's messages are read: chat.db has none of them. */
+export type GhostSmsHistory = {
+  history: (conversationId: string, limit: number) => HistoryLine[];
+};
 
 /**
  * How long after a fire is recorded its message can still land: the main

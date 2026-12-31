@@ -12,8 +12,8 @@
  * It has happened: `integrations/kitchen/src/notesync.ts` was deleted while
  * sandbox scripts still imported `withNoteLock` from it.
  *
- * This list was measured on 2026-11-25 by searching every sandbox for an
- * import of a path under this checkout. Every entry below is imported by at
+ * This list was measured on 2026-11-25, and again on 2026-12-31, by searching
+ * every sandbox for an import of a path under this checkout. Every entry below is imported by at
  * least one such script. The imports are static on purpose: a missing file
  * or a missing export fails this whole file at load, naming what is gone,
  * and knip counts each name as used.
@@ -32,11 +32,15 @@ import { mirrorConfig } from "../integrations/mirror/config.ts";
 import { publishMirrorAsset } from "../integrations/mirror/src/assets.ts";
 import { summarizeContent } from "../integrations/mirror/src/protocol.ts";
 import { MirrorStore } from "../integrations/mirror/src/store.ts";
-import { toContentInput } from "../integrations/mirror/tools.ts";
+import { UpdateInput, toContentInput } from "../integrations/mirror/tools.ts";
 import { FEATURES, parseGcode } from "../integrations/printer/src/gcode.ts";
 import { render } from "../integrations/printer/src/preview.ts";
+import { slice } from "../integrations/printer/src/slicer.ts";
 import { readSliced, zipEntry } from "../integrations/printer/src/threemf.ts";
 import { loadConfig } from "../src/config/config.ts";
+import { beginCharge } from "../src/credits/billing.ts";
+import { createKey, keySelfStatus, updateKey } from "../src/credits/openrouter-keys.ts";
+import { CreditStore } from "../src/credits/store.ts";
 import { CronStore } from "../src/cron/store.ts";
 import { judgeSample, sampleTranscripts } from "../src/evals/judge.ts";
 import { ADDRESS_QUESTIONS_VERSION, addressQuestions } from "../src/gating/address-check.ts";
@@ -56,12 +60,17 @@ import { loadToolContext } from "../src/mcp/context.ts";
 import { assembleCoreTools } from "../src/mcp/server.ts";
 import { transcribeMediaFile } from "../src/media/transcribe.ts";
 import { embedQuery, makeProvider } from "../src/memory/embed-provider.ts";
+import { WordSearch } from "../src/memory/word-search.ts";
 import { RefreshScriptStore } from "../src/refresh/store.ts";
+import { ContactBook } from "../src/sessions/contacts.ts";
 import { dmKeyFor } from "../src/sessions/key.ts";
+import { relatedChatGuids } from "../src/sessions/session-scope.ts";
 import { StateStore } from "../src/sessions/store.ts";
 import { resolveTwilioCreds } from "../src/sms/creds.ts";
+import { toGsm7 } from "../src/sms/segment.ts";
 import { createSmsSender } from "../src/sms/sender.ts";
 import { smsChatGuidFor } from "../src/sms/session.ts";
+import { Chrome } from "../src/util/chrome.ts";
 
 const SANDBOX_API: Record<string, Record<string, unknown>> = {
   // Imported by relative path, which the 2026-11-25 search for absolute paths
@@ -75,11 +84,15 @@ const SANDBOX_API: Record<string, Record<string, unknown>> = {
   "integrations/mirror/src/assets.ts": { publishMirrorAsset },
   "integrations/mirror/src/protocol.ts": { summarizeContent },
   "integrations/mirror/src/store.ts": { MirrorStore },
-  "integrations/mirror/tools.ts": { toContentInput },
+  "integrations/mirror/tools.ts": { UpdateInput, toContentInput },
   "integrations/printer/src/gcode.ts": { FEATURES, parseGcode },
   "integrations/printer/src/preview.ts": { render },
+  "integrations/printer/src/slicer.ts": { slice },
   "integrations/printer/src/threemf.ts": { readSliced, zipEntry },
   "src/config/config.ts": { loadConfig },
+  "src/credits/billing.ts": { beginCharge },
+  "src/credits/openrouter-keys.ts": { createKey, keySelfStatus, updateKey },
+  "src/credits/store.ts": { CreditStore },
   "src/cron/store.ts": { CronStore },
   "src/evals/judge.ts": { judgeSample, sampleTranscripts },
   "src/gating/address-check.ts": { ADDRESS_QUESTIONS_VERSION, addressQuestions },
@@ -99,12 +112,17 @@ const SANDBOX_API: Record<string, Record<string, unknown>> = {
   "src/mcp/server.ts": { assembleCoreTools },
   "src/media/transcribe.ts": { transcribeMediaFile },
   "src/memory/embed-provider.ts": { embedQuery, makeProvider },
+  "src/memory/word-search.ts": { WordSearch },
   "src/refresh/store.ts": { RefreshScriptStore },
+  "src/sessions/contacts.ts": { ContactBook },
   "src/sessions/key.ts": { dmKeyFor },
+  "src/sessions/session-scope.ts": { relatedChatGuids },
   "src/sessions/store.ts": { StateStore },
   "src/sms/creds.ts": { resolveTwilioCreds },
+  "src/sms/segment.ts": { toGsm7 },
   "src/sms/sender.ts": { createSmsSender },
   "src/sms/session.ts": { smsChatGuidFor },
+  "src/util/chrome.ts": { Chrome },
 };
 
 test("every name a sandbox script imports is still exported from the same path", () => {
@@ -119,5 +137,5 @@ test("every name a sandbox script imports is still exported from the same path",
 
 test("the list is not empty by accident", () => {
   const count = Object.values(SANDBOX_API).reduce((n, names) => n + Object.keys(names).length, 0);
-  expect(count).toBe(57);
+  expect(count).toBe(69);
 });

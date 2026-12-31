@@ -23,11 +23,16 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { openPlans } from "../../kitchen/src/store.ts";
-import type { KitchenEvent } from "../../kitchen/src/types.ts";
 
 export type Source = "home" | "said" | "kitchen";
 export type Snippet = { source: Source; text: string };
+
+/** The kitchen's own reading of its log: the dinners planned and not yet had. */
+export type OpenPlans = (
+  account: string,
+  // biome-ignore lint/suspicious/noExplicitAny: a row of the kitchen's log, which only the kitchen reads into.
+  events: any[],
+) => Record<string, { meal: string; when?: string | null }>;
 
 /** Never said aloud from memory, whatever it was written in. */
 const NOT_FOR_THE_ROOM =
@@ -78,6 +83,8 @@ export type MemoryPlaces = {
   kitchenDir: string;
   /** The household whose kitchen is this room's. Blank reads no kitchen. */
   kitchenAccount: string;
+  /** Null when no kitchen is installed: its dinners are then not remembered. */
+  openPlans: OpenPlans | null;
 };
 
 /** Text to vectors, on this machine. */
@@ -138,7 +145,11 @@ function homeSnippets(markdown: string): string[] {
   return out;
 }
 
-function kitchenSnippets(listJson: string | null, events: string | null): string[] {
+function kitchenSnippets(
+  listJson: string | null,
+  events: string | null,
+  openPlans: OpenPlans | null,
+): string[] {
   const out: string[] = [];
   const parse = <T>(text: string): T | null => {
     try {
@@ -155,11 +166,11 @@ function kitchenSnippets(listJson: string | null, events: string | null): string
       .map((e) => (e.amount ? `${e.name} (${e.amount})` : e.name));
     if (items.length) out.push(`Shopping list: ${items.join(", ")}`.slice(0, 600));
   }
-  if (events) {
+  if (events && openPlans) {
     const rows = events
       .split("\n")
-      .map((line) => (line ? parse<KitchenEvent>(line) : null))
-      .filter((row): row is KitchenEvent => !!row);
+      .map((line) => (line ? parse<object>(line) : null))
+      .filter((row) => !!row);
     for (const plan of Object.values(openPlans("", rows))) {
       out.push(
         `Dinner planned${plan.when ? ` for ${plan.when}` : ""}: ${plan.meal}`.slice(
@@ -202,7 +213,7 @@ export class QuickMemory {
       }
     }
     all.push(
-      ...kitchenSnippets(kitchen.list, kitchen.events).map((text) => ({
+      ...kitchenSnippets(kitchen.list, kitchen.events, this.places.openPlans).map((text) => ({
         source: "kitchen" as const,
         text,
       })),

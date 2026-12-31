@@ -1,3 +1,4 @@
+import type { PageReader } from "./page-reader.ts";
 /**
  * DuckDuckGo, opened in this Mac's own hidden browser: a search that needs
  * no key, no plan and no other service.
@@ -10,7 +11,6 @@
  * reader is let through in 2.7 s. When it is shown a challenge as well, that
  * is the answer: nothing here solves one.
  */
-import type { PageReader } from "./fetch.ts";
 import { safariReader } from "./safari-reader.ts";
 import {
   type SearchAnswer,

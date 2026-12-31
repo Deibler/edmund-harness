@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { openDb } from "../db/open.ts";
-import type { HistoryLine } from "../imessage/history.ts";
+import type { HistoryLine } from "../imessage/types.ts";
 import { normalizeHandle } from "../sessions/key.ts";
 
 /**

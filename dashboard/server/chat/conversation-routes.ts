@@ -2,10 +2,11 @@ import { Hono } from "hono";
 import { PAGE } from "./answers.ts";
 import { ChangeClock } from "./clock.ts";
 import { conversationOf } from "./conversation.ts";
-import type { ChatEnv, ChatParts } from "./deps.ts";
+import type { ChatEnv } from "./deps.ts";
 import { limit, numberIn } from "./guard.ts";
 import { type LiveParts, openLive } from "./live.ts";
 import { OpenPages } from "./open-pages.ts";
+import type { ChatParts } from "./parts.ts";
 import { searchesInTurn } from "./searches.ts";
 
 /** Reading the conversation of whoever is signed in. */

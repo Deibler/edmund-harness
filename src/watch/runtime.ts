@@ -11,7 +11,7 @@
 import { copyFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import type { OperatorAlert } from "../alerts/operator-alert.ts";
-import { evictWarmWorker, flushWorkerPool } from "../claude/runner.ts";
+import { evictWarmWorker, flushWorkerPool } from "../claude/warm-pool.ts";
 import type { Config } from "../config/config.ts";
 import type { ChatDb } from "../imessage/db.ts";
 import {

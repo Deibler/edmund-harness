@@ -1,3 +1,4 @@
+import { log } from "./src/util/log.ts";
 # edmund-harness — working notes for agents
 
 Read this before changing anything. Everything here was verified in the repo or
@@ -281,8 +282,8 @@ values explicitly; do not change those defaults to match it.
 
 ## Sandbox scripts import this checkout's source by path
 The assistant writes scripts in its sandboxes, and some import harness source
-by absolute path. Measured 2026-11-25 by searching every sandbox: 50 scripts
-importing 54 names from 38 modules. Nothing in the repository can see them.
+by absolute path. Measured 2026-12-31 by searching every sandbox: 79 scripts
+importing 68 names from 49 modules (50, 54 and 38 on 2026-11-25). Nothing in the repository can see them.
 Knip reported `listPath` as unused while a sandbox script imported it, and
 `integrations/kitchen/src/notesync.ts` was deleted with two scripts still
 importing it. `tests/sandbox-api.test.ts` pins every module and name they

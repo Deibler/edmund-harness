@@ -16,7 +16,7 @@ import { watchPlanAllowance } from "../alerts/plan-allowance.ts";
 import { compactionWanted, startIfWanted, turnBegan } from "../channels/compaction.ts";
 import { deliverReply } from "../channels/deliver.ts";
 import { newsOfTasks } from "../channels/turn.ts";
-import { injectIntoRunningTurnAndConfirm } from "../claude/runner.ts";
+import { injectIntoRunningTurnAndConfirm } from "../claude/warm-pool.ts";
 import { readCodexMeter } from "../codex/meter.ts";
 import type { Config } from "../config/config.ts";
 import { freshFireBlock } from "../cron/fresh-notes.ts";
@@ -36,6 +36,7 @@ import { isBrownNoseEvent } from "../ghost/queue.ts";
 import { IDEATION_READY_HEAD, pageStillToGive } from "../ideation/settle.ts";
 import type { ChatDb } from "../imessage/db.ts";
 import { isPermanentSendError } from "../imessage/send.ts";
+import type { HistoryLine } from "../imessage/types.ts";
 import { planModelName } from "../model/roles.ts";
 import { compactConfigFor, reanchorCodexIfNeeded, runModel } from "../model/runner.ts";
 import { ensureSandbox } from "../persona/sandbox.ts";
@@ -382,10 +383,7 @@ export function agentNotStartedNote(engine: string, why: string): string {
   return `(This was set to run as a ${engine} agent, which could not start: ${why}. Do it yourself now, or tell the person it could not run.)`;
 }
 
-type SmsHistory = (
-  conversation: string,
-  limit: number,
-) => import("../imessage/history.ts").HistoryLine[];
+type SmsHistory = (conversation: string, limit: number) => HistoryLine[];
 
 /** What a fresh fire actually sent, read back from the relevant transport. */
 function noteFreshFire(

@@ -5,6 +5,10 @@ import { parse as parseToml } from "smol-toml";
 import { z } from "zod";
 import { AudiencesSchema, PromptSectionsSchema, checkPromptSections } from "./audiences.ts";
 
+/** How hard a model may be asked to think, least first. */
+export const MODEL_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+export type ModelEffort = (typeof MODEL_EFFORTS)[number];
+
 const ContactSchema = z.object({
   name: z.string().optional(),
   handles: z.array(z.string()).min(1),
@@ -157,7 +161,7 @@ export const ConfigSchema = z.object({
        * quality default. Drop to `medium` (skips thinking on trivial turns)
        * if iMessage latency matters more than depth for your deployment.
        */
-      effort: z.enum(["low", "medium", "high", "xhigh", "max"]).default("high"),
+      effort: z.enum(MODEL_EFFORTS).default("high"),
       /** Legacy Claude setting. Codex uses its own context_window_tokens. */
       context_window_tokens: z.number().int().positive().optional(),
       /**
@@ -175,7 +179,7 @@ export const ConfigSchema = z.object({
        */
       agent_model: z.string().default("claude-sonnet-5"),
       /** Detached-agent effort. Omitted = inherit the main effort. */
-      agent_effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
+      agent_effort: z.enum(MODEL_EFFORTS).optional(),
       /** Sub-agents running at once, over all conversations; the rest wait
        *  their turn (src/agents/capacity.ts). */
       agent_max_running: z.number().int().positive().default(8),
@@ -195,7 +199,7 @@ export const ConfigSchema = z.object({
        * Haiku note pass thought about twice as long, averaged 41 s instead of
        * 11 s, and hit its 90 s timeout on 24 of 106 calls.
        */
-      background_effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
+      background_effort: z.enum(MODEL_EFFORTS).optional(),
       /**
        * Claude-only resident worker pool. When enabled, the daemon keeps `claude -p
        * --input-format stream-json` subprocesses warm per session and reuses
@@ -263,7 +267,7 @@ export const ConfigSchema = z.object({
   codex: z
     .object({
       /** Reasoning effort for codex turns. Unset = inherit `[claude] effort`. */
-      effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
+      effort: z.enum(MODEL_EFFORTS).optional(),
       /**
        * `model_context_window` for codex turns. Unset — the default, and the
        * recommended setting — passes nothing, so Codex uses its own per-model
@@ -576,7 +580,7 @@ export const ConfigSchema = z.object({
       /** Reasoning effort while a call is live: a spoken reply waits on the
        *  model's thinking, and slow work goes to background agents anyway
        *  (model/call-loadout.ts). The model stays the conversation's own. */
-      effort: z.enum(["low", "medium", "high", "xhigh", "max"]).default("low"),
+      effort: z.enum(MODEL_EFFORTS).default("low"),
       /** Model while a call is live. Opus took 3-8 s to start each spoken
        *  reply; Sonnet starts in under a second. Empty keeps the
        *  conversation's own model. */

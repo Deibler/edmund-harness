@@ -1,9 +1,8 @@
-import type { Config } from "../config/config.ts";
+import type { Config, ModelEffort } from "../config/config.ts";
 import * as intSettings from "../integrations/settings.ts";
 import type { SessionKey } from "../sessions/key.ts";
 import { callLoadout } from "./call-loadout.ts";
 
-export type ModelEffort = "low" | "medium" | "high" | "xhigh" | "max";
 export type ModelProfile = { model: string; effort: ModelEffort };
 
 /** Resolve the effective model after session-specific overrides. A session on

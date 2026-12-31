@@ -9,9 +9,10 @@ import { promisify } from "node:util";
 import type { Config } from "../../../src/config/config.ts";
 import { integrationExport } from "../../../src/integrations/optional.ts";
 import { log } from "../../../src/util/log.ts";
+import { writeJsonState } from "../../../src/util/state-file.ts";
 import { mirrorConfig } from "../config.ts";
 import { publishMirrorAsset } from "./assets.ts";
-import { type Look, visionLook, writeAtomic } from "./reel.ts";
+import { type Look, visionLook } from "./reel.ts";
 import type { MirrorStore } from "./store.ts";
 
 const run = promisify(execFile);
@@ -152,7 +153,7 @@ export async function prepareDinner(
   const before = read(deps.dir, "dinner");
   const tonight = await deps.tonight();
   const save = (saved: Omit<Saved, "day">) =>
-    writeAtomic(join(deps.dir, "dinner.json"), { day: dayOf(now), ...saved });
+    writeJsonState(join(deps.dir, "dinner.json"), { day: dayOf(now), ...saved });
   if (!tonight)
     return save({ props: null, none: "Nothing is planned for dinner tonight.", pictures: {} });
 
@@ -346,7 +347,7 @@ export async function prepareGame(deps: GameDeps): Promise<number> {
   // Offline: what was prepared stands, until the day turns.
   if (found === "unreachable") return 2 * 60_000;
   const save = (saved: Omit<Saved, "day">) =>
-    writeAtomic(join(deps.dir, "game.json"), { day: dayOf(now), ...saved });
+    writeJsonState(join(deps.dir, "game.json"), { day: dayOf(now), ...saved });
   if (!found) {
     const none = deps.teams.length
       ? "Your teams have no game today or tomorrow."
@@ -499,7 +500,7 @@ export async function prepareShopping(
   const before = read(deps.dir, "shopping");
   const items = await deps.items();
   const save = (saved: Omit<Saved, "day">) =>
-    writeAtomic(join(deps.dir, "shopping.json"), { day: dayOf(now), ...saved });
+    writeJsonState(join(deps.dir, "shopping.json"), { day: dayOf(now), ...saved });
   if (!items?.length) {
     const none = items ? "The shopping list is empty." : "I can't reach the shopping list.";
     return save({ props: null, none, pictures: {}, painted: before?.painted });

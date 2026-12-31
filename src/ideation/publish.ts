@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { atomicWriteFileSync } from "../util/atomic-write.ts";
 import type { PageCheck } from "./page-check.ts";
 import { type IdeationStore, ideationsDir } from "./store.ts";
 
@@ -72,11 +73,8 @@ export function withPreviewTags(
     : `${tags}\n${html}`;
 }
 
-function writeAtomic(path: string, body: string | Uint8Array): void {
-  const tmp = `${path}.tmp-${process.pid}`;
-  writeFileSync(tmp, body);
-  renameSync(tmp, path);
-}
+/** A page and its pictures may be larger than a text file is allowed to get. */
+const WHOLE_PAGE = { maxBytes: Number.POSITIVE_INFINITY };
 
 export async function publishIdeation(
   deps: PublishDeps,
@@ -129,9 +127,9 @@ export async function publishIdeation(
   const dir = join(ideationsDir(deps.dataDir), id);
   mkdirSync(dir, { recursive: true });
   const image = deps.card?.image ?? check.screenshot;
-  if (image) writeAtomic(join(dir, "thumb.jpg"), image);
-  if (deps.card) writeAtomic(join(dir, "icon.png"), deps.card.icon);
-  writeAtomic(join(dir, "index.html"), html);
+  if (image) atomicWriteFileSync(join(dir, "thumb.jpg"), image, WHOLE_PAGE);
+  if (deps.card) atomicWriteFileSync(join(dir, "icon.png"), deps.card.icon, WHOLE_PAGE);
+  atomicWriteFileSync(join(dir, "index.html"), html, WHOLE_PAGE);
   if (!deps.store.markReady(id, nowMs, url)) {
     return { ok: false, problems: [`ideation ${id} stopped waiting while it was checked.`] };
   }

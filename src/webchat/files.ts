@@ -1,6 +1,5 @@
 import { constants, copyFileSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import type { StoredFile } from "./store.ts";
 
 /**
  * The files of a conversation's website side.
@@ -9,6 +8,8 @@ import type { StoredFile } from "./store.ts";
  * what it was when the original is edited, tidied away or written over. On one
  * volume a copy is a clone and costs nothing until either side changes.
  */
+
+export type StoredFile = { path: string; name: string; bytes: number };
 
 /** An upload is sent within minutes or not at all. */
 const UNSENT_MS = 24 * 3_600_000;

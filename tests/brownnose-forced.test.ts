@@ -35,7 +35,7 @@ import {
   runGhostTick,
 } from "../src/ghost/think.ts";
 import { ChatDb } from "../src/imessage/db.ts";
-import type { HistoryLine } from "../src/imessage/history.ts";
+import type { HistoryLine } from "../src/imessage/types.ts";
 import type { runModelOneShot } from "../src/model/one-shot.ts";
 import { AddressBook } from "../src/sessions/address-book.ts";
 import { ContactBook } from "../src/sessions/contacts.ts";

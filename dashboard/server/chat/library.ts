@@ -2,7 +2,7 @@ import { portalIdeas } from "../../../src/ideation/portal.ts";
 import { kindOf } from "../services/fileTypes.ts";
 import { attachmentUrl } from "./attachments.ts";
 import type { Conversation } from "./conversation.ts";
-import type { ChatParts } from "./deps.ts";
+import type { ChatParts } from "./parts.ts";
 import { websiteFileUrl } from "./timeline.ts";
 import type { LibraryItem } from "./types.ts";
 

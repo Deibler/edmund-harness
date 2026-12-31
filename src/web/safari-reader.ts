@@ -31,7 +31,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { PageReader } from "./fetch.ts";
+import type { PageReader } from "./page-reader.ts";
 import { assertPublicUrl } from "./ssrf.ts";
 
 const SOURCE = join(import.meta.dir, "native", "page-reader.swift");

@@ -27,9 +27,9 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { loadConfig } from "../../../src/config/config.ts";
 import { mirrorConfig } from "../config.ts";
+import { UpdateInput, toContentInput } from "../src/content-input.ts";
 import { summarizeContent } from "../src/protocol.ts";
 import { MirrorStore } from "../src/store.ts";
-import { UpdateInput, toContentInput } from "../tools.ts";
 
 const DATA_DIR = process.env.EDMUND_DATA_DIR ?? "./data";
 

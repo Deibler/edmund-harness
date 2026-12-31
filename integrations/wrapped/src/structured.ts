@@ -1,6 +1,8 @@
 import { z } from "zod";
 
 export type Output = { label: string; schema: z.ZodType; allowSkip?: boolean };
+/** Asks a model for one piece of the page. */
+export type Writer = (instruction: string, source: unknown, format: Output) => Promise<unknown>;
 
 // Both model CLIs enforce this subset. Cardinality, string limits and
 // cross-field checks remain mandatory in the application after generation.

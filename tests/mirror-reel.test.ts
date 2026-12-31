@@ -20,10 +20,10 @@ import {
   prepareReel,
   readReel,
   sameSubject,
-  writeAtomic,
 } from "../integrations/mirror/src/reel.ts";
 import { MirrorStore } from "../integrations/mirror/src/store.ts";
 import type { Config } from "../src/config/config.ts";
+import { writeJsonState } from "../src/util/state-file.ts";
 import { hasFfmpeg, samplePhoto } from "./helpers/photo.ts";
 
 const NOW = Date.parse("2026-03-04T15:00:00Z");
@@ -273,7 +273,7 @@ describe("showing", () => {
     const config = configAt(name);
     const store = new MirrorStore(config.paths.data_dir);
     mkdirSync(readyDir(config), { recursive: true });
-    writeAtomic(join(readyDir(config), "newsreel.json"), {
+    writeJsonState(join(readyDir(config), "newsreel.json"), {
       preparedAtMs,
       stories: TITLES.map(story),
     });

@@ -1,4 +1,4 @@
-import type { HistoryLine } from "./history.ts";
+import type { HistoryLine } from "./types.ts";
 
 /**
  * Conversation segmentation for the group-chat envelope.

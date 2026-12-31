@@ -1,4 +1,4 @@
-import type { HistoryLine } from "./history.ts";
+import type { HistoryLine } from "./types.ts";
 
 /**
  * The part of a conversation that did not go through Messages.

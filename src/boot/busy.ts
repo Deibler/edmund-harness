@@ -15,7 +15,7 @@
  * and cut off two scheduled jobs mid-work on 2026-12-29.
  */
 
-import { isWorkerPoolBusy } from "../claude/runner.ts";
+import { isWorkerPoolBusy } from "../claude/warm-pool.ts";
 import { anyVoiceLive } from "../sessions/call-binding.ts";
 import type { SessionLocks } from "../sessions/locks.ts";
 

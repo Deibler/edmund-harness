@@ -4,8 +4,7 @@ import { buildEnvelope } from "../src/channels/envelope.ts";
 import { buildHistoryBundle } from "../src/channels/history.ts";
 import { ConfigSchema } from "../src/config/config.ts";
 import type { ChatDb } from "../src/imessage/db.ts";
-import type { HistoryLine } from "../src/imessage/history.ts";
-import type { InboundMessage } from "../src/imessage/types.ts";
+import type { HistoryLine, InboundMessage } from "../src/imessage/types.ts";
 import type { ContactBook } from "../src/sessions/contacts.ts";
 import type { SessionKey } from "../src/sessions/key.ts";
 

@@ -8,7 +8,7 @@ import type { StateStore } from "../sessions/store.ts";
 import { getSpendLedger, localDay } from "../spend/ledger.ts";
 import { log } from "../util/log.ts";
 import { resolveIntensity } from "./intensity.ts";
-import { contactFires } from "./landed.ts";
+import { type GhostSmsHistory, contactFires } from "./landed.ts";
 import {
   type SessionActivity,
   type TickReason,
@@ -19,7 +19,6 @@ import { type GhostPrefsStore, enrollmentDefaults } from "./prefs.ts";
 import { enqueueBrownNoseFire } from "./queue.ts";
 import {
   type GhostDecision,
-  type GhostSmsHistory,
   lastMessageAtMs,
   lastTickTimes,
   recordDecisionNote,

@@ -25,7 +25,8 @@ import {
 import { chatGuidsForSession } from "../../../src/sessions/session-scope.ts";
 import { smsKeyFor } from "../../../src/sms/session.ts";
 import { easternDate, homeWallClockMs } from "../../../src/util/clock.ts";
-import { type Line, type Year, directDays, safeExcerpt } from "./story.ts";
+import type { Line } from "./stats.ts";
+import { type Year, directDays, safeExcerpt } from "./story.ts";
 
 const DAY = 86_400_000;
 type Thresholds = Pick<

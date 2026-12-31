@@ -235,7 +235,7 @@ async function startQuick(
       tools,
       new ClaudeQuickModel(mirrorConfig(config).quick_model, prompt, tools),
     ),
-    memory: quickMemory(config),
+    memory: await quickMemory(config),
     screens: {
       list: () => ready.readyScreens().map((screen) => screen.name),
       show: (name) => ready.showReadyScreen({ store, config }, name),

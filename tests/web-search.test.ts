@@ -13,7 +13,8 @@ import { join } from "node:path";
 import { searchAlert, watchSearchAllowance } from "../src/alerts/search-allowance.ts";
 import type { ToolContext } from "../src/mcp/context.ts";
 import { searchFailedText, searchText, webTools } from "../src/mcp/tools/web.ts";
-import { type PageReader, pageHeader, webFetch } from "../src/web/fetch.ts";
+import { pageHeader, webFetch } from "../src/web/fetch.ts";
+import type { PageReader } from "../src/web/page-reader.ts";
 import {
   Pace,
   SearchError,

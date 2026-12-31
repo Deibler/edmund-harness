@@ -1,10 +1,17 @@
 /**
- * bun test preload (wired via bunfig.toml). Redirects sandbox writes to a
- * temp dir so unit tests never pollute the real sandbox/ tree — ghost
- * tests once wrote 543 fake decision rows into production telemetry.
+ * bun test preload (wired via bunfig.toml). Points what a test writes at a
+ * temp folder: sandboxes, because ghost tests once wrote 543 fake decision
+ * rows into production telemetry, and logs, because the runners that tests
+ * start took the live folder for theirs, and a failure made up for a test
+ * stood in the live error log (2026-12-31).
  */
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-process.env.EDMUND_SANDBOX_ROOT = mkdtempSync(join(tmpdir(), "edmund-test-sandbox-"));
+const scratch = mkdtempSync(join(tmpdir(), "edmund-test-"));
+process.env.EDMUND_SANDBOX_ROOT = join(scratch, "sandbox");
+process.env.EDMUND_LOGS_DIR = join(scratch, "logs");
+mkdirSync(process.env.EDMUND_SANDBOX_ROOT);
+mkdirSync(process.env.EDMUND_LOGS_DIR);
+process.on("exit", () => rmSync(scratch, { recursive: true, force: true }));

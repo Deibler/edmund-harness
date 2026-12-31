@@ -16,7 +16,7 @@ import { takePosts } from "../src/agents/feed.ts";
 import { JobStore } from "../src/agents/job-store.ts";
 import { AgentStore } from "../src/agents/store.ts";
 import { takeSeenMidTurn } from "../src/claude/mid-turn.ts";
-import { injectIntoRunningTurn, injectIntoRunningTurnAndConfirm } from "../src/claude/runner.ts";
+import { injectIntoRunningTurn, injectIntoRunningTurnAndConfirm } from "../src/claude/warm-pool.ts";
 import { injectIntoCodexTurn, openCodexTurn, takeForCodexTurn } from "../src/codex/mid-turn.ts";
 import { HOOK_TIMEOUT_SECONDS, codexWatchHookArgs } from "../src/security/watch/address.ts";
 import { hookAnswerer } from "../src/watch/server.ts";

@@ -1,5 +1,6 @@
 import { ChatDb } from "../imessage/db.ts";
-import { type HistoryLine, getMessagesBefore } from "../imessage/history.ts";
+import { getMessagesBefore } from "../imessage/history.ts";
+import type { HistoryLine } from "../imessage/types.ts";
 import { log } from "../util/log.ts";
 import { matchNamed } from "../util/name-match.ts";
 import { SORT_PROMPT, SORT_SCHEMA, readSorted, sortInput } from "./sort.ts";

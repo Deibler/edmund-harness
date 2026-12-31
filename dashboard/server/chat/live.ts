@@ -1,9 +1,9 @@
 import type { ChangeClock } from "./clock.ts";
 import { type Conversation, conversationOf } from "./conversation.ts";
-import type { ChatParts } from "./deps.ts";
 import { stillAdmitted } from "./guard.ts";
 import { TaskFeed } from "./live-tasks.ts";
 import { type OpenPages, WATCHED } from "./open-pages.ts";
+import type { ChatParts } from "./parts.ts";
 import { couldNot, safely } from "./safely.ts";
 import { tasksOf } from "./task-list.ts";
 import { topicsOf } from "./topic-list.ts";

@@ -1,7 +1,7 @@
 import { LEFT_ALONE, wasBlockedWhen } from "../sessions/blocked-before.ts";
 import type { ContactBook } from "../sessions/contacts.ts";
 import { historyStamp } from "../util/clock.ts";
-import type { HistoryLine } from "./history.ts";
+import type { HistoryLine } from "./types.ts";
 
 /**
  * Render recent messages for the envelope header.

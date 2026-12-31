@@ -1,11 +1,11 @@
 import type { WakeThread } from "../cron/wake-thread.ts";
 import { formatHistoryLines, formatParticipantList } from "../imessage/history-format.ts";
-import { type HistoryLine, getMessagesBefore, getRecentMessages } from "../imessage/history.ts";
+import { getMessagesBefore, getRecentMessages } from "../imessage/history.ts";
 import { getGroupParticipants } from "../imessage/participants.ts";
 import { recentReactionsToMe } from "../imessage/reactions.ts";
 import { lookupReplyContext } from "../imessage/reply-lookup.ts";
 import { findTopicShifts, pickActiveSegment, segmentByGaps } from "../imessage/segment.ts";
-import type { InboundMessage, ReplyContext } from "../imessage/types.ts";
+import type { HistoryLine, InboundMessage, ReplyContext } from "../imessage/types.ts";
 import { copyAttachments } from "../persona/copy-received.ts";
 import {
   chatIdFromKey,

@@ -649,7 +649,9 @@ describe("every path goes through the shared settle and kill", () => {
       const src = readFileSync(join(root, f), "utf8");
       expect(`${f}: ${/crons\.create\(/.test(src)}`).toBe(`${f}: false`);
       const kills = src.match(/process\.kill\(/g)?.length ?? 0;
-      expect(`${f}: ${kills}`).toBe(`${f}: ${f === "src/agents/spawn.ts" ? 1 : 0}`);
+      expect(`${f}: ${kills}`).toBe(`${f}: 0`);
+      const groups = src.match(/signalGroup\(/g)?.length ?? 0;
+      expect(`${f}: ${groups}`).toBe(`${f}: ${f === "src/agents/spawn.ts" ? 1 : 0}`);
       expect(`${f}: ${/\.finish\(/.test(src)}`).toBe(`${f}: false`);
     }
   });

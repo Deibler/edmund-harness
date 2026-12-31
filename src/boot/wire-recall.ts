@@ -5,7 +5,7 @@ import {
   type ThreadDeps,
   recentThreadWindow,
 } from "../channels/history.ts";
-import { hasResidentWorker } from "../claude/runner.ts";
+import { hasResidentWorker } from "../claude/warm-pool.ts";
 import type { Config } from "../config/config.ts";
 import type { ChatDb } from "../imessage/db.ts";
 import { unavailableIntegrationSkills } from "../integrations/host.ts";

@@ -21,6 +21,7 @@ import {
 } from "../src/ghost/budget.ts";
 import { excerptNotes, excerptPersonFile } from "../src/ghost/excerpt.ts";
 import { resolveIntensity } from "../src/ghost/intensity.ts";
+import type { GhostSmsHistory } from "../src/ghost/landed.ts";
 import { GhostObserver, SETTLE_MS, settleRemainingMs } from "../src/ghost/observer.ts";
 import {
   type BrownNosePrefs,
@@ -30,7 +31,6 @@ import {
 } from "../src/ghost/prefs.ts";
 import {
   GHOST_TOOLS,
-  type GhostSmsHistory,
   buildPreScreenSystem,
   buildPromptInput,
   ghostTickTail,

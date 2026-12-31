@@ -6,7 +6,7 @@ import { withAccessLog } from "../util/access-log.ts";
 import { atomicWriteFileSync } from "../util/atomic-write.ts";
 import { every } from "../util/every.ts";
 import { log } from "../util/log.ts";
-import type { StoredFile } from "./store.ts";
+import type { StoredFile } from "./files.ts";
 import type { About, LiveEvent } from "./wire.ts";
 
 /**

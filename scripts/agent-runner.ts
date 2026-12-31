@@ -82,7 +82,7 @@ import {
   codexTurnReply,
   parseCodexJsonLine,
 } from "../src/codex/runner.ts";
-import { type Config, loadConfig } from "../src/config/config.ts";
+import { type Config, type ModelEffort, loadConfig } from "../src/config/config.ts";
 import type { AgentEngineRun } from "../src/integrations/contracts.ts";
 import { loadEngine } from "../src/integrations/engines.ts";
 import { initRegistryFromConfig } from "../src/integrations/registry.ts";
@@ -94,7 +94,6 @@ import {
   workerSettings,
 } from "../src/model/direct-env.ts";
 import { helperMcpConfig } from "../src/model/mcp-config.ts";
-import type { ModelEffort } from "../src/model/profile.ts";
 import {
   type HostAccess,
   disallowedBuiltinTools,

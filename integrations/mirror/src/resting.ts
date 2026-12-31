@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import type { Config } from "../../../src/config/config.ts";
 import { log } from "../../../src/util/log.ts";
+import { writeJsonState } from "../../../src/util/state-file.ts";
 import { publishMirrorAsset } from "./assets.ts";
 import { measuredTreatment } from "./luminance.ts";
 import { ago, readyDir } from "./ready.ts";
@@ -23,7 +24,6 @@ import {
   keyOf,
   parseFeed,
   visionLook,
-  writeAtomic,
 } from "./reel.ts";
 import type { MirrorStore } from "./store.ts";
 
@@ -208,7 +208,7 @@ export async function prepareResting(deps: RestingDeps): Promise<"shown" | "none
           } as never,
           "ready.resting",
         );
-        writeAtomic(memory, [...seen, keyOf(story.link)].slice(-REMEMBERED));
+        writeJsonState(memory, [...seen, keyOf(story.link)].slice(-REMEMBERED));
         return "shown";
       } catch (error) {
         log.warn("mirror", `resting story skipped: ${String(error).slice(0, 120)}`);

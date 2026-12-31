@@ -12,8 +12,6 @@ import { shoppingList } from "../src/insights.ts";
 import { addNote, loadProfiles, toggleFavorite } from "../src/profile.ts";
 import { markHandled, pending, requestKey } from "../src/requests.ts";
 import {
-  type Dinner,
-  MEALS,
   carriedOver,
   composeText,
   describe,
@@ -24,6 +22,8 @@ import {
   recipeUrl,
   saveDinners,
 } from "../src/schedules.ts";
+import type { Dinner } from "../src/types.ts";
+import { MEALS } from "../src/types.ts";
 import { Acct, text, withAccount } from "./shared.ts";
 
 export function requestTools(ctx: ToolContext): ToolDef[] {

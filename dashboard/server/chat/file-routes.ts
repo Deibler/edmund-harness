@@ -2,8 +2,9 @@ import { basename } from "node:path";
 import { Hono } from "hono";
 import { conversationKey } from "../../../src/sessions/key.ts";
 import { conversationOf } from "./conversation.ts";
-import type { ChatEnv, ChatParts } from "./deps.ts";
+import type { ChatEnv } from "./deps.ts";
 import { numberIn } from "./guard.ts";
+import type { ChatParts } from "./parts.ts";
 import { serveFile, serveOptions } from "./serve-file.ts";
 
 /** The files in the conversation of whoever is signed in: from Messages, from here, and from their jobs. */

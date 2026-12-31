@@ -25,6 +25,7 @@ import type { StateStore } from "../../../src/sessions/store.ts";
 import { shelfRoot } from "../../../src/shelf/shelf.ts";
 import { TopicStore } from "../../../src/topics/store.ts";
 import { DataTriggerStore } from "../../../src/triggers/store.ts";
+import { signalGroup } from "../../../src/util/pid.ts";
 import { eraseWebsite } from "../../../src/webchat/erase.ts";
 import { type IndexedAs, eraseFromIndex, indexedAs } from "./eraseIndex.ts";
 import { type WipeResult, countFiles } from "./portalData.ts";
@@ -194,17 +195,8 @@ export async function stop(
   const running = pids.filter((pid): pid is number => typeof pid === "number" && pid > 0);
   for (const pid of running) killAgentProcess(pid);
   const until = Date.now() + withinMs;
-  while (running.some((pid) => signal(pid, 0)) && Date.now() < until) await Bun.sleep(50);
-  for (const pid of running) signal(pid, "SIGKILL");
-}
-
-/** To the whole group; false once there is none. */
-function signal(pid: number, how: 0 | "SIGKILL"): boolean {
-  try {
-    return process.kill(-pid, how);
-  } catch {
-    return false;
-  }
+  while (running.some((pid) => signalGroup(pid, 0)) && Date.now() < until) await Bun.sleep(50);
+  for (const pid of running) signalGroup(pid, "SIGKILL");
 }
 
 /** An agent's folder is `agents/<its id>` in a workspace. Nothing else is removed on the word of a row. */

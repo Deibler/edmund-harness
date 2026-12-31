@@ -80,3 +80,20 @@ export type ReplyContext = {
 };
 
 export type SendResult = { ok: true } | { ok: false; error: string };
+
+/** One message of a conversation, as the model is shown it. */
+export type HistoryLine = {
+  /** Stable transport ID where a recorded transcript can be attached. */
+  msgGuid?: string;
+  rowId: number;
+  timestampMs: number;
+  fromHandle: string;
+  fromMe: boolean;
+  text: string;
+  /** A reaction (like/laugh/question/dislike) rather than a written message. */
+  isTapback: boolean;
+  /** True when the reaction was aimed at one of OUR messages. */
+  tapbackTargetIsMe: boolean;
+  /** Handle of whoever wrote the message the reaction was aimed at. */
+  tapbackTargetHandle: string;
+};

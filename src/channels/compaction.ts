@@ -21,7 +21,7 @@ import {
   contextTokens,
   shouldCompact,
 } from "../claude/auto-compact.ts";
-import { compactWarmSession } from "../claude/runner.ts";
+import { compactWarmSession } from "../claude/warm-pool.ts";
 import type { Config } from "../config/config.ts";
 import * as intSettings from "../integrations/settings.ts";
 import { type ModelRunResult, compactConfigFor, dropRefusedThread } from "../model/runner.ts";

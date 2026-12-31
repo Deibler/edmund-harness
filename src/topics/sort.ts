@@ -1,4 +1,4 @@
-import type { HistoryLine } from "../imessage/history.ts";
+import type { HistoryLine } from "../imessage/types.ts";
 import { historyStamp } from "../util/clock.ts";
 import { fitToSend } from "./outgoing.ts";
 import type { SortedTopic } from "./store.ts";

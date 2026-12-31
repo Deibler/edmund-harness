@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { MISSING, UNCLEAR } from "./answers.ts";
-import type { ChatEnv, ChatParts } from "./deps.ts";
+import type { ChatEnv } from "./deps.ts";
+import type { ChatParts } from "./parts.ts";
 
 /** Longer than this is a document, and goes in the conversation as a file. */
 const MOST_CHARS = 8_000;

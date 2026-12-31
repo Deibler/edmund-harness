@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
-  MIRROR_CLOSE_TOOL_NAME,
   MirrorLifespanInputSchema,
   UpdateInput,
   toContentInput,
-} from "../integrations/mirror/tools.ts";
+} from "../integrations/mirror/src/content-input.ts";
+import { MIRROR_CLOSE_TOOL_NAME } from "../integrations/mirror/tools.ts";
 
 /** Parse the way the tool handler does, then resolve placement. */
 const resolve = (input: unknown, ttl = 120) =>
