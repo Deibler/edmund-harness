@@ -41,6 +41,13 @@ tools:
       - speak_on_mirror
       - mirror_widget_state_get
       - mirror_widget_state_set
+      - set_mirror_rotation
+      - show_mirror_overlay
+      - push_mirror_asset
+      - set_refresh_script
+      - list_refresh_scripts
+      - cancel_refresh_script
+      - list_mirror_mutations
 
 instructions:
   # The playbook for putting things on the glass.

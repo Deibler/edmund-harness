@@ -8,8 +8,9 @@
  * switch's exact-parity guarantee, and the STRUCTURAL tool exclusion —
  * guest sessions must simply not have the excluded tools registered.
  */
+import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Config } from "../src/config/config.ts";
@@ -291,6 +292,49 @@ describe("caps", () => {
     expect(
       checkGuestCaps({ handle: GUEST, campaign, store, dataDir: dir, nowMs: tomorrow }).ok,
     ).toBe(true);
+  });
+
+  test("a message that comes back to a turn counts once and does not stand in its own way", () => {
+    const c = cfg({ campaigns: [{ max_messages_per_day: 3 }] });
+    const campaign = c.guest_campaigns[0]!;
+    const key = "opensesame2026";
+    const day = localDay(NOW);
+    const caps = (msgGuids: string[], nowMs = NOW) =>
+      checkGuestCaps({ handle: GUEST, campaign, store, dataDir: dir, nowMs, msgGuids }).ok;
+    for (const guid of ["a", "b", "c", "c", "c"])
+      store.recordGuestMessage(GUEST, key, day, NOW, guid);
+    expect(store.countRecentMessages(GUEST, NOW - 1)).toBe(3);
+    expect(store.countCampaignDay(key, day)).toBe(3);
+    // The third was let in; trying it again asks for nothing new. A fourth does.
+    expect(caps(["c"])).toBe(true);
+    expect(caps(["d"])).toBe(false);
+    expect(caps(["c", "d"])).toBe(true);
+    // Later the same day it is still the third, though the rate window is past.
+    expect(caps(["c"], NOW + GUEST_RATE_WINDOW_MS + 1)).toBe(true);
+    // Two people's messages are two messages.
+    store.recordGuestMessage("+15555550199", key, day, NOW, "a");
+    expect(store.countCampaignDay(key, day)).toBe(4);
+    // One with no guid cannot be known again, and counts every time.
+    store.recordGuestMessage(GUEST, null, day, NOW, "");
+    store.recordGuestMessage(GUEST, null, day, NOW);
+    expect(store.countRecentMessages(GUEST, NOW - 1)).toBe(5);
+  });
+
+  test("a store made before messages were named is brought up to date", () => {
+    const old = mkdtempSync(join(tmpdir(), "guests-old-"));
+    mkdirSync(join(old, "db"), { recursive: true });
+    const db = new Database(join(old, "db", "state.db"));
+    db.exec(`CREATE TABLE guest_message_log (id INTEGER PRIMARY KEY AUTOINCREMENT,
+      handle TEXT NOT NULL, campaign_key TEXT, at_ms INTEGER NOT NULL)`);
+    db.query("INSERT INTO guest_message_log (handle, at_ms) VALUES (?, ?)").run(GUEST, NOW);
+    db.close();
+    for (let open = 0; open < 2; open++) {
+      const upgraded = new GuestStore(old);
+      upgraded.recordGuestMessage(GUEST, null, localDay(NOW), NOW, "named");
+      expect(upgraded.countRecentMessages(GUEST, NOW - 1)).toBe(2);
+      upgraded.close();
+    }
+    rmSync(old, { recursive: true, force: true });
   });
 
   test("lifetime spend cap reads the ledger's guest:<campaign> subsystem", () => {

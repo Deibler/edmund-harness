@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Config } from "../../../src/config/config.ts";
@@ -8,7 +8,7 @@ import { mountFor } from "../../../src/web/mounts.ts";
 import { PrinterLink } from "../src/link.ts";
 import { type PrinterState, normalize } from "../src/report.ts";
 import { PrinterRuntime } from "../src/runtime.ts";
-import { readRuntimeInfo } from "../src/settings.ts";
+import { jobDir, readRuntimeInfo } from "../src/settings.ts";
 
 const root = join(import.meta.dir, "..");
 const read = (p: string) => readFileSync(join(root, p), "utf8");
@@ -502,6 +502,40 @@ describe("the runtime over its own HTTP surface", () => {
     forgot.amsLoaded = false;
     rt.noteAms(ams("F72323FF"));
     expect(changes()[0]).toBe("AMS 1 slot 1: green PLA to red PLA");
+  });
+
+  test("a 3D view built from a file that was swapped meanwhile is not kept", async () => {
+    // Nothing to draw in it, so what the build leaves is its error.
+    const file = join(dir, "empty.gcode.3mf");
+    writeFileSync(file, "not a zip");
+    const job = (title: string) =>
+      rt.store.createJob({
+        title,
+        requester: "Sam",
+        requesterHandle: "",
+        originSession: "imessage:dm:+15555550101",
+        originChat: "",
+        file,
+        source: "",
+        plate: 1,
+        plateType: "",
+        needs: [],
+        estimateS: 60,
+        weightG: 1,
+        settings: {},
+        preview: "",
+      });
+    const kept = job("Kept");
+    const swapped = job("Swapped");
+    expect([rt.ensureViewer(kept), rt.ensureViewer(swapped)]).toEqual(["building", "building"]);
+    rt.store.updateJob(swapped.id, { plate: 2 });
+    const builds = (rt as unknown as { viewerBuilds: Set<number> }).viewerBuilds;
+    while (builds.size > 0) await Bun.sleep(20);
+    const has = (id: number) => existsSync(join(jobDir(dir, id), "viewer.json"));
+    expect({ kept: has(kept.id), swapped: has(swapped.id) }).toEqual({
+      kept: true,
+      swapped: false,
+    });
   });
 });
 

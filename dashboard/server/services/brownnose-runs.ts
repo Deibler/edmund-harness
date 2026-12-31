@@ -20,8 +20,8 @@ import {
 } from "../../../src/ghost/queue.ts";
 import {
   type GhostDecision,
+  noteEnqueueFailed,
   readRecentDecisions,
-  recordDecisionNote,
   runGhostTick,
 } from "../../../src/ghost/think.ts";
 import type { ChatDb } from "../../../src/imessage/db.ts";
@@ -330,14 +330,7 @@ export function brownnoseRuns(deps: BrownnoseDeps) {
         noJitter: run.when === "now",
       });
       if (!run.enqueue.enqueued) {
-        // As the observer does: the log must not end on an ACT that was
-        // never queued, or the next look takes it for a message sent.
-        recordDecisionNote(key, {
-          act: false,
-          reason: `prior ACT was NOT delivered — enqueue failed: ${run.enqueue.reason}. The hook is still live if it hasn't expired.`,
-          tickAtMs: Date.now(),
-          note: "enqueue-failed",
-        });
+        noteEnqueueFailed(key, run.enqueue.reason);
       }
     } catch (err) {
       run.error = err instanceof Error ? err.message : String(err);

@@ -6,10 +6,10 @@ import { chatIdFromKey, isGroupSession } from "../../../src/sessions/key.ts";
 import { assertPathSafe } from "../../../src/util/path-safety.ts";
 import { describeJob, describePlan } from "../src/describe.ts";
 import { planFilaments } from "../src/filament.ts";
-import { copyIntoJobDir, pageUrl } from "../src/settings.ts";
+import { copyIntoJobDir, dropViewer, pageUrl } from "../src/settings.ts";
 import { readSidecar } from "../src/slicer.ts";
 import type { Job } from "../src/store.ts";
-import { printablePlate, slicedBedType, zipEntry } from "../src/threemf.ts";
+import { type PlateInfo, printablePlate, slicedBedType, zipEntry } from "../src/threemf.ts";
 import { allTrays, describeTrays } from "../src/watches.ts";
 import { type PrinterKit, text } from "./kit.ts";
 
@@ -49,10 +49,37 @@ const JobInput = z.object({
     ),
 });
 
+/**
+ * Everything a job takes from its sliced file. A new job and a swapped file
+ * both read it here: an update that listed its own fields left out the plate,
+ * and the start then named a plate the new file did not have.
+ */
+function fromSliced(file: string, plate: PlateInfo) {
+  const side = readSidecar(file);
+  return {
+    file,
+    plate: plate.index,
+    plateType: side?.bedType || slicedBedType(file, plate.index),
+    needs: plate.needs,
+    estimateS: plate.predictionS,
+    weightG: plate.weightG,
+    settings: side?.settings ?? {},
+  };
+}
+
 /** The print job: the thing the approver says yes to. */
 export function jobTools(kit: PrinterKit): ToolDef[] {
   const { ctx, configured, notReady, access, workDir, withStore, chatHere, selfOf, filedUnder } =
     kit;
+  /** The slicer's picture of the plate, kept with the job. "" when the file has none. */
+  const platePicture = (jobId: number, file: string, plate: number): string => {
+    const png = zipEntry(file, `Metadata/plate_${plate}.png`);
+    if (!png) return "";
+    const tmp = join(workDir, `job-${jobId}-plate.png`);
+    mkdirSync(workDir, { recursive: true });
+    writeFileSync(tmp, png);
+    return copyIntoJobDir(ctx.dataDir, jobId, tmp, "plate.png");
+  };
   return [
     {
       name: "print_job",
@@ -84,7 +111,6 @@ export function jobTools(kit: PrinterKit): ToolDef[] {
           const filed = filedUnder(args.work_id);
           if ("error" in filed) return text(filed.error, true);
           const origin = chatHere();
-          const side = readSidecar(args.file);
           const job = withStore((s) => {
             const j = s.createJob({
               title:
@@ -96,25 +122,13 @@ export function jobTools(kit: PrinterKit): ToolDef[] {
               requesterHandle: handle,
               originSession: ctx.sessionKey,
               originChat: origin,
-              file: args.file!,
+              ...fromSliced(args.file!, plate),
               source: "",
-              plate: plate.index,
-              plateType: side?.bedType || slicedBedType(args.file!, plate.index),
-              needs: plate.needs,
-              estimateS: plate.predictionS,
-              weightG: plate.weightG,
-              settings: side?.settings ?? {},
               preview: "",
               workId: filed.work.id,
             });
             s.touchWork(filed.work.id);
-            const png = zipEntry(args.file!, `Metadata/plate_${plate.index}.png`);
-            if (png) {
-              const tmp = join(workDir, `job-${j.id}-plate.png`);
-              mkdirSync(workDir, { recursive: true });
-              writeFileSync(tmp, png);
-              s.updateJob(j.id, { preview: copyIntoJobDir(ctx.dataDir, j.id, tmp, "plate.png") });
-            }
+            s.updateJob(j.id, { preview: platePicture(j.id, args.file!, plate.index) });
             return s.job(j.id)!;
           });
           let planText = "";
@@ -193,12 +207,8 @@ export function jobTools(kit: PrinterKit): ToolDef[] {
           assertPathSafe(args.file);
           const plate = printablePlate(args.file);
           if (!plate) return text("That file is not sliced.", true);
-          Object.assign(patch, {
-            file: args.file,
-            needs: plate.needs,
-            estimateS: plate.predictionS,
-            weightG: plate.weightG,
-            plateType: readSidecar(args.file)?.bedType || slicedBedType(args.file, plate.index),
+          Object.assign(patch, fromSliced(args.file, plate), {
+            preview: platePicture(job.id, args.file, plate.index),
           });
           reset = true;
         }
@@ -212,6 +222,7 @@ export function jobTools(kit: PrinterKit): ToolDef[] {
             s.updateJob(job.id, { status: "draft" });
           }
         });
+        if (args.file) dropViewer(ctx.dataDir, job.id);
         const fresh = withStore((s) => s.job(job.id))!;
         return text(
           `${describeJob(fresh, null, "")}${reset && job.status !== "draft" ? "\nThe earlier approval no longer applies to the changed job; ask again." : ""}`,

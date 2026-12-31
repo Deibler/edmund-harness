@@ -3,6 +3,8 @@ import { deliverReply } from "../channels/deliver.ts";
 import type { Config } from "../config/config.ts";
 import { deliverySettles } from "../cron/retry-marker.ts";
 import { type RecentThread, wakeThreadBlock } from "../cron/wake-thread.ts";
+import { guestSpendSubsystem, resolveGuestTurn } from "../guests/access.ts";
+import { getGuestStore } from "../guests/store.ts";
 import type { ChatDb } from "../imessage/db.ts";
 import { decodeMessageText } from "../imessage/decode.ts";
 import { isPermanentSendError } from "../imessage/send.ts";
@@ -13,11 +15,17 @@ import { compactConfigFor, reanchorCodexIfNeeded, runModel } from "../model/runn
 import { ensureSandbox } from "../persona/sandbox.ts";
 import { wasBlockedWhen } from "../sessions/blocked-before.ts";
 import type { EchoCache } from "../sessions/echo-cache.ts";
-import { type SessionKey, chatIdFromKey, isGroupSession } from "../sessions/key.ts";
+import {
+  type SessionKey,
+  chatIdFromKey,
+  conversationKey,
+  isGroupSession,
+} from "../sessions/key.ts";
 import type { SessionLocks } from "../sessions/locks.ts";
 import { holdOutbox } from "../sessions/outbox-hold.ts";
 import type { StateStore } from "../sessions/store.ts";
 import { skillIndexFor } from "../skills/index-text.ts";
+import { recordSpend, resumedRunSpend } from "../spend/ledger.ts";
 import { aside, withoutReminderTags } from "../util/aside.ts";
 import { humanMs, log } from "../util/log.ts";
 
@@ -191,6 +199,11 @@ export async function runRecoveryTurn(
   const chatGuid = sess?.chatGuid ?? ctx.unanswered[0]!.chatGuid;
   const envelope = recoveryTurnEnvelope(sessionKey, chatGuid, ctx, deps);
 
+  const { data_dir: dataDir } = deps.config.paths;
+  const guest = isGroup
+    ? null
+    : resolveGuestTurn(chatIdFromKey(sessionKey), deps.config, getGuestStore(dataDir));
+
   const result = await deps.locks.withLock(sessionKey, async () => {
     const started = Date.now();
     turnBegan(sessionKey);
@@ -211,6 +224,17 @@ export async function runRecoveryTurn(
       deps.config,
       deps.state,
     );
+    // Unbooked, its cost was found on the conversation's next turn: the ledger
+    // books a turn as the rise since the last total it saw.
+    recordSpend(dataDir, {
+      sessionKey: conversationKey(sessionKey),
+      // A guest's answer counts against their campaign's budget, however it came.
+      subsystem:
+        guest?.kind === "guest" ? guestSpendSubsystem(guest.campaign?.key ?? null) : "recovery",
+      ...resumedRunSpend(run),
+      durMs: Date.now() - started,
+      contextTokens: run.ok ? (run.contextTokens ?? null) : null,
+    });
     log.info("recovery", "turn complete", {
       session: sessionKey,
       err_class: ctx.errorClass,

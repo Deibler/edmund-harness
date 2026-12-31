@@ -55,6 +55,7 @@ import { type PrinterState, isActive, isIdle } from "./report.ts";
 import {
   approverName,
   approvers,
+  dropViewer,
   framesDir,
   jobDir,
   liveTokensPath,
@@ -1662,6 +1663,10 @@ export class PrinterRuntime {
     });
     void proc.exited.then(async (code) => {
       this.viewerBuilds.delete(job.id);
+      // The file was swapped while this was built from the old one.
+      const now = this.store.job(job.id);
+      if (now && (now.file !== job.file || now.plate !== job.plate))
+        dropViewer(this.dataDir, job.id);
       if (code) {
         const err = (await new Response(proc.stderr).text()).slice(-300);
         log.warn("printer", "3D view build failed", { job: job.id, code, err });

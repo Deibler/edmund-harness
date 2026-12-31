@@ -157,11 +157,18 @@ export function checkGuestCaps(params: {
   store: GuestStore;
   dataDir: string;
   nowMs?: number;
+  /** The messages asking for this turn. One that comes back to a turn (a
+   *  queued reply went out ahead of it, a failed draft is tried again) was let
+   *  in and counted the first time, so it does not stand in its own way. */
+  msgGuids?: readonly string[];
 }): GuestCapVerdict {
-  const { handle, campaign, store, dataDir } = params;
+  const { handle, campaign, store, dataDir, msgGuids = [] } = params;
   const nowMs = params.nowMs ?? Date.now();
   const norm = normalizeHandle(handle);
-  const recent = store.countRecentMessages(handle, nowMs - GUEST_RATE_WINDOW_MS);
+  const windowStart = nowMs - GUEST_RATE_WINDOW_MS;
+  const recent =
+    store.countRecentMessages(handle, windowStart) -
+    store.countedAmong(handle, msgGuids, windowStart);
   if (recent >= GUEST_RATE_LIMIT) {
     return {
       ok: false,
@@ -172,7 +179,9 @@ export function checkGuestCaps(params: {
   }
   if (campaign?.max_messages_per_day != null) {
     const day = localDay(nowMs);
-    const used = store.countCampaignDay(campaign.key, day);
+    const used =
+      store.countCampaignDay(campaign.key, day) -
+      store.countedAmong(handle, msgGuids, new Date(nowMs).setHours(0, 0, 0, 0));
     if (used >= campaign.max_messages_per_day) {
       return {
         ok: false,

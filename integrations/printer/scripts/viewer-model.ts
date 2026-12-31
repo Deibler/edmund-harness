@@ -16,7 +16,7 @@ if (!file || !plate || !out) {
 try {
   const { info, bin } = await buildViewerModel(file, Number(plate));
   atomicWriteFileSync(join(out, "viewer.bin"), bin);
-  atomicWriteFileSync(join(out, "viewer.json"), JSON.stringify(info));
+  atomicWriteFileSync(join(out, "viewer.json"), JSON.stringify({ ...info, builtMs: Date.now() }));
 } catch (e) {
   atomicWriteFileSync(join(out, "viewer.json"), JSON.stringify({ error: (e as Error).message }));
   process.exit(1);

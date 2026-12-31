@@ -195,3 +195,20 @@ describe("no control word ever reaches a person", () => {
     for (const w of words) expect(CONTROL_SENTINELS as readonly string[]).toContain(w);
   });
 });
+
+describe("the mark that asks for a threaded reply", () => {
+  // A turn with a message to thread under reads it before delivery. Any other
+  // turn has none, and the word reached the person.
+  for (const mark of ["[thread]", "[Threaded]", " [reply] "]) {
+    test(`${JSON.stringify(mark)} is never sent`, () => {
+      expect(sanitizeOutbound(`${mark} Your table is at seven.`)).toBe("Your table is at seven.");
+    });
+  }
+  test("with a control word behind it is still a choice to say nothing", () => {
+    expect(sanitizeOutbound("[thread] KEEP_QUIET")).toBe("");
+  });
+  test("inside a message is the person's to read", () => {
+    const said = "Start it with [thread] and it goes under theirs.";
+    expect(sanitizeOutbound(said)).toBe(said);
+  });
+});

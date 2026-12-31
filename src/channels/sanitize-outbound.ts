@@ -48,7 +48,17 @@ export function sentinelAt(text: string, word: ControlSentinel): boolean {
 }
 const INTERNAL_SEP = /^###\+#.*$/gm;
 
-export function sanitizeOutbound(text: string): string {
+/**
+ * The model asks for a reply to be threaded under the message it answers by
+ * starting it with this. A turn that has such a message reads it first
+ * (channels/turn.ts). A scheduled, recovery or proactive turn has none, and
+ * the word used to reach the person: it is taken off here, where every text
+ * passes.
+ */
+export const THREAD_MARKER = /^\s*\[(?:thread(?:ed)?|reply)\]\s*/i;
+
+export function sanitizeOutbound(raw: string): string {
+  const text = raw.replace(THREAD_MARKER, "");
   // KEEP_QUIET is the model's explicit veto sentinel. The persona promises
   // it works in EVERY venue (see persona/VENUE_DM.md, VENUE_GROUP.md) — reply
   // with `KEEP_QUIET`, alone or as the first or last line, and the harness

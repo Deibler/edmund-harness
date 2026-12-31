@@ -114,6 +114,7 @@ export async function admitGuest(
       campaign: guest.campaign,
       store: deps.guests,
       dataDir: config.paths.data_dir,
+      msgGuids: batch.map((message) => message.msgGuid),
     });
     if (!verdict.ok) {
       // One polite decline per cap scope, then silence — and one operator
@@ -144,14 +145,12 @@ export async function admitGuest(
     // message time — a replayed backlog must not dodge the window.
     const processedAt = Date.now();
     for (const message of batch) {
-      // The first pass already counted the original batch. Parked
-      // follow-ups have not passed this point yet.
-      if (message.retryingDraft === "original") continue;
       deps.guests.recordGuestMessage(
         first.fromHandle,
         guest.campaign?.key ?? null,
         localDay(processedAt),
         processedAt,
+        message.msgGuid,
       );
     }
   }

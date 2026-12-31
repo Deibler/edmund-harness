@@ -21,7 +21,7 @@ import {
   type GhostDecision,
   lastMessageAtMs,
   lastTickTimes,
-  recordDecisionNote,
+  noteEnqueueFailed,
   runGhostTick,
 } from "./think.ts";
 
@@ -396,15 +396,7 @@ export class GhostObserver {
         session: sessionKey,
         reason: res.reason,
       });
-      // Write the failure into the decision log — without this, the next
-      // tick sees its prior ACT and assumes the fire was delivered (a
-      // ghost once skipped a real hook because of that phantom fire).
-      recordDecisionNote(sessionKey, {
-        act: false,
-        reason: `prior ACT was NOT delivered — enqueue failed: ${res.reason}. The hook is still live if it hasn't expired.`,
-        tickAtMs: Date.now(),
-        note: "enqueue-failed",
-      });
+      noteEnqueueFailed(sessionKey, res.reason);
     }
   }
 }

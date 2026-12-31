@@ -9,6 +9,7 @@ import { existsSync } from "node:fs";
 import type { loadConfig } from "../../src/config/config.ts";
 import { CronStore } from "../../src/cron/store.ts";
 import { resolveIntensity } from "../../src/ghost/intensity.ts";
+import { contactFires } from "../../src/ghost/landed.ts";
 import {
   type BrownNosePrefs,
   type FireRecord,
@@ -17,7 +18,7 @@ import {
   snoozeActive,
 } from "../../src/ghost/prefs.ts";
 import { enqueueBrownNoseFire } from "../../src/ghost/queue.ts";
-import { readRecentDecisions, runGhostTick } from "../../src/ghost/think.ts";
+import { noteEnqueueFailed, readRecentDecisions, runGhostTick } from "../../src/ghost/think.ts";
 import { ChatDb } from "../../src/imessage/db.ts";
 import { getChatDisplayName, getGroupParticipants } from "../../src/imessage/participants.ts";
 import { sandboxDir } from "../../src/persona/sandbox.ts";
@@ -67,7 +68,7 @@ export async function runBrownNose(
         await bnReset(prefs, requireBnKey(p));
         return;
       case "invoke":
-        await bnInvoke(cfg, prefs, requireBnKey(p), {
+        await bnInvoke(cfg, prefs, chatDb, requireBnKey(p), {
           force: hasFlag(p, "force"),
           dryRun: hasFlag(p, "dry-run"),
           fireNow: hasFlag(p, "fire-now"),
@@ -379,6 +380,7 @@ async function bnReset(prefs: GhostPrefsStore, sessionKey: SessionKey): Promise<
 async function bnInvoke(
   cfg: ReturnType<typeof loadConfig>,
   prefs: GhostPrefsStore,
+  chatDb: ChatDb,
   sessionKey: SessionKey,
   opts: {
     force: boolean;
@@ -400,43 +402,6 @@ async function bnInvoke(
   if (opts.brief) flags.push(`brief override (skip ghost)`);
   if (flags.length > 0) info(flags.join(" · "));
 
-  // --brief path: skip the ghost entirely and inject an operator-
-  // supplied act:true decision. Used for manual "fire one now" testing
-  // when the ghost is correctly declining and you want to exercise the
-  // downstream fire path.
-  if (opts.brief) {
-    const decision = {
-      act: true as const,
-      tickAtMs: Date.now(),
-      fireAtMs: opts.fireNow ? Date.now() + 500 : Date.now() + 30_000,
-      brief: opts.brief,
-      tags: ["operator-injected"],
-      expiresAtMs: Date.now() + 60 * 60_000,
-      confidence: "medium" as const,
-    };
-    ok("operator-injected decision: ACT");
-    kv("fire at", new Date(decision.fireAtMs).toISOString());
-    kv("brief", opts.brief);
-    const crons = new CronStore(cfg.paths.data_dir);
-    const res = enqueueBrownNoseFire({
-      sessionKey,
-      decision,
-      config: cfg,
-      crons,
-      prefsStore: prefs,
-      noJitter: opts.fireNow,
-    });
-    print("");
-    if (res.enqueued) {
-      ok(`enqueued cron ${color.cyan(res.jobId)}`);
-      info(`fires at ${color.dim(new Date(res.jitteredFireAtMs).toISOString())}`);
-    } else {
-      fail(`enqueue declined: ${res.reason}`);
-    }
-    return;
-  }
-
-  const chatDb = new ChatDb(cfg.paths.chat_db);
   const contacts = new ContactBook(cfg.contacts, new AddressBook());
   // A text-message chat is read from the line's own store: chat.db holds
   // nothing for it, and the ghost was shown an empty conversation.
@@ -444,58 +409,105 @@ async function bnInvoke(
     cfg.sms.enabled && isSmsSession(sessionKey) ? new SmsStore(cfg.paths.data_dir) : null;
   const sms = smsStore
     ? { history: (id: string, limit: number) => smsStore.recentLines(id, limit) }
-    : null;
-  // A forced one needs a prefs row to be forced on; an ordinary invoke
-  // reports "not enrolled" as it always has.
-  if (opts.yes && !prefs.get(sessionKey)) {
-    prefs.upsert(sessionKey, { defaultsIfNew: bnDefaultsFromConfig(cfg, sessionKey) });
-  }
-  const decision = await runGhostTick(
-    {
-      sessionKey,
-      bypassActiveHours: true,
-      bypassBudgets: opts.force,
-      dryRun: opts.dryRun,
-      trigger: "operator",
-      ...(opts.yes ? { forced: { nudge: opts.nudge, asap: opts.fireNow } } : {}),
-    },
-    { config: cfg, chatDb, contacts, prefs, ...(sms ? { sms } : {}) },
-  );
-  smsStore?.close();
-
-  print("");
-  if (decision.act) {
-    ok("ghost decision: ACT");
-    kv("fire at", new Date(decision.fireAtMs).toISOString());
-    kv("expires at", new Date(decision.expiresAtMs).toISOString());
-    kv("confidence", decision.confidence);
-    kv("tags", decision.tags.join(", ") || color.dim("—"));
-    print("");
-    info("brief:");
-    print(`  ${decision.brief}`);
-
-    const crons = new CronStore(cfg.paths.data_dir);
-    const enqDecision = opts.fireNow ? { ...decision, fireAtMs: Date.now() + 500 } : decision;
-    const res = enqueueBrownNoseFire({
-      sessionKey,
-      decision: enqDecision,
-      config: cfg,
-      crons,
-      sessionPrefs: prefs.get(sessionKey),
-      prefsStore: prefs,
-      noJitter: opts.fireNow,
-    });
-    print("");
-    if (res.enqueued) {
-      ok(`enqueued cron ${color.cyan(res.jobId)}`);
-      info(`fires at ${color.dim(new Date(res.jitteredFireAtMs).toISOString())}`);
-      if (res.replaced?.length) info(`took the place of ${res.replaced.join(", ")}`);
-    } else {
-      fail(`enqueue declined: ${res.reason}`);
+    : undefined;
+  // Spacing counts from the last message that reached them, as it does for the
+  // observer and the dashboard. Handed every fire, the queue held a chat two
+  // days for a message the main model had vetoed.
+  const spacing = {
+    recentFires: (key: SessionKey, limit: number) =>
+      contactFires(prefs, key, { chatDb, contacts, sms }, limit),
+  };
+  try {
+    // --brief path: skip the ghost entirely and inject an operator-
+    // supplied act:true decision. Used for manual "fire one now" testing
+    // when the ghost is correctly declining and you want to exercise the
+    // downstream fire path.
+    if (opts.brief) {
+      const decision = {
+        act: true as const,
+        tickAtMs: Date.now(),
+        fireAtMs: opts.fireNow ? Date.now() + 500 : Date.now() + 30_000,
+        brief: opts.brief,
+        tags: ["operator-injected"],
+        expiresAtMs: Date.now() + 60 * 60_000,
+        confidence: "medium" as const,
+      };
+      ok("operator-injected decision: ACT");
+      kv("fire at", new Date(decision.fireAtMs).toISOString());
+      kv("brief", opts.brief);
+      const crons = new CronStore(cfg.paths.data_dir);
+      const res = enqueueBrownNoseFire({
+        sessionKey,
+        decision,
+        config: cfg,
+        crons,
+        prefsStore: spacing,
+        noJitter: opts.fireNow,
+      });
+      print("");
+      if (res.enqueued) {
+        ok(`enqueued cron ${color.cyan(res.jobId)}`);
+        info(`fires at ${color.dim(new Date(res.jitteredFireAtMs).toISOString())}`);
+      } else {
+        fail(`enqueue declined: ${res.reason}`);
+      }
+      return;
     }
-  } else {
-    info(`ghost decision: ${color.yellow("NO")}`);
-    print(`  reason: ${color.dim(decision.reason)}`);
+
+    // A forced one needs a prefs row to be forced on; an ordinary invoke
+    // reports "not enrolled" as it always has.
+    if (opts.yes && !prefs.get(sessionKey)) {
+      prefs.upsert(sessionKey, { defaultsIfNew: bnDefaultsFromConfig(cfg, sessionKey) });
+    }
+    const decision = await runGhostTick(
+      {
+        sessionKey,
+        bypassActiveHours: true,
+        bypassBudgets: opts.force,
+        dryRun: opts.dryRun,
+        trigger: "operator",
+        ...(opts.yes ? { forced: { nudge: opts.nudge, asap: opts.fireNow } } : {}),
+      },
+      { config: cfg, chatDb, contacts, prefs, ...(sms ? { sms } : {}) },
+    );
+
+    print("");
+    if (decision.act) {
+      ok("ghost decision: ACT");
+      kv("fire at", new Date(decision.fireAtMs).toISOString());
+      kv("expires at", new Date(decision.expiresAtMs).toISOString());
+      kv("confidence", decision.confidence);
+      kv("tags", decision.tags.join(", ") || color.dim("—"));
+      print("");
+      info("brief:");
+      print(`  ${decision.brief}`);
+
+      const crons = new CronStore(cfg.paths.data_dir);
+      const enqDecision = opts.fireNow ? { ...decision, fireAtMs: Date.now() + 500 } : decision;
+      const res = enqueueBrownNoseFire({
+        sessionKey,
+        decision: enqDecision,
+        config: cfg,
+        crons,
+        sessionPrefs: prefs.get(sessionKey),
+        prefsStore: spacing,
+        noJitter: opts.fireNow,
+      });
+      print("");
+      if (res.enqueued) {
+        ok(`enqueued cron ${color.cyan(res.jobId)}`);
+        info(`fires at ${color.dim(new Date(res.jitteredFireAtMs).toISOString())}`);
+        if (res.replaced?.length) info(`took the place of ${res.replaced.join(", ")}`);
+      } else {
+        noteEnqueueFailed(sessionKey, res.reason);
+        fail(`enqueue declined: ${res.reason}`);
+      }
+    } else {
+      info(`ghost decision: ${color.yellow("NO")}`);
+      print(`  reason: ${color.dim(decision.reason)}`);
+    }
+  } finally {
+    smsStore?.close();
   }
 }
 

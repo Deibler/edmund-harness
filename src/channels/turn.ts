@@ -34,7 +34,7 @@ import { log, shortSession } from "../util/log.ts";
 import { joinWebTurn, webTurnOf } from "../webchat/session.ts";
 import { type CompactionWanted, compactionWanted, startIfWanted, turnBegan } from "./compaction.ts";
 import type { Deps } from "./deps.ts";
-import { sentinelAt } from "./sanitize-outbound.ts";
+import { THREAD_MARKER, sentinelAt } from "./sanitize-outbound.ts";
 import {
   type PendingEntry,
   clearPending,
@@ -190,13 +190,6 @@ type CompactPlan = { wanted: CompactionWanted | null; reanchor: boolean };
 /** How many times one turn can be re-run to fold in messages that arrived
  * while it was running before we stop coalescing and deliver. */
 const MAX_COALESCE_ITERS = 3;
-
-/** Opt-IN sentinel: replies go out as plain messages by default; a reply
- *  starting with `[thread]` (or `[threaded]`, `[reply]`) is instead threaded
- *  natively under the message that triggered the turn. The marker is stripped
- *  before sending. (Group-only, and only when config.behavior.reply_threading
- *  is on — that flag is the master enable for native threading.) */
-const THREAD_OPT_IN_RE = /^\s*\[(?:thread(?:ed)?|reply)\]\s*/i;
 
 async function handleBatchInner(
   key: SessionKey,
@@ -578,8 +571,8 @@ async function handleBatchInner(
     // under the message that triggered the turn.
     let replyText = result.reply;
     let threadAnchor: string | null = null;
-    if (THREAD_OPT_IN_RE.test(replyText)) {
-      replyText = replyText.replace(THREAD_OPT_IN_RE, "");
+    if (THREAD_MARKER.test(replyText)) {
+      replyText = replyText.replace(THREAD_MARKER, "");
       threadAnchor = replyAnchor || null;
     }
 
