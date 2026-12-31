@@ -27,7 +27,6 @@ import { type Verdict, answer as answerSession, applySession, ensureSession } fr
 import { type MakeRequest, markHandled, pending, requestKey } from "./requests.ts";
 import { setDisposition, skip, unskip } from "./restock.ts";
 import {
-  type Dinner,
   carriedOver,
   describe,
   dinnersOf,
@@ -38,7 +37,7 @@ import {
 } from "./schedules.ts";
 import { settleAfterPurchase, shopping, tripCount } from "./shopping.ts";
 import { append, droppedBatches, fold, live, openPlans, readLog } from "./store.ts";
-import type { KitchenEvent } from "./types.ts";
+import type { Dinner, KitchenEvent } from "./types.ts";
 import { contained, positive, safeId } from "./util.ts";
 
 /** Kinds this module may settle. Some settle only for certain inputs; see `needsPerson`. */

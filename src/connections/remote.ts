@@ -1,7 +1,7 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { type KeyedSpec, openKeyed } from "./keyed.ts";
+import { type KeyedSpec, type Remote, openKeyed } from "./keyed.ts";
 import { type FetchLike, type Net, checked } from "./net.ts";
 import { LoginExpired, accessToken } from "./oauth.ts";
 import type { Connection, ConnectionStore, RemoteTool } from "./store.ts";
@@ -61,15 +61,6 @@ export function authedFetch(deps: RemoteDeps, conn: Pick<Connection, "id" | "url
     throw new LoginExpired(why);
   };
 }
-
-export type Remote = {
-  client: Client;
-  transport: "http" | "sse" | "stdio";
-  instructions: string | null;
-  /** Tools the server has that are not offered. */
-  hidden?: Set<string>;
-  close: () => Promise<void>;
-};
 
 async function connectWith(
   kind: "http" | "sse",

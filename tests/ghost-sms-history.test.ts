@@ -3,10 +3,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ConfigSchema } from "../src/config/config.ts";
+import type { GhostSmsHistory } from "../src/ghost/landed.ts";
 import { GhostPrefsStore, autoEnrollSessions } from "../src/ghost/prefs.ts";
-import { type GhostSmsHistory, buildPromptInput } from "../src/ghost/think.ts";
+import { buildPromptInput } from "../src/ghost/think.ts";
 import type { ChatDb } from "../src/imessage/db.ts";
-import type { HistoryLine } from "../src/imessage/history.ts";
+import type { HistoryLine } from "../src/imessage/types.ts";
 import type { ContactBook } from "../src/sessions/contacts.ts";
 import type { SessionKey } from "../src/sessions/key.ts";
 

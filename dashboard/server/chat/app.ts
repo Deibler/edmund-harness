@@ -7,7 +7,7 @@ import { errorHandler } from "../middleware/error.ts";
 import { portalStaticRoutes } from "../routes/portalStatic.ts";
 import { Attachments } from "./attachments.ts";
 import { conversationRoutes } from "./conversation-routes.ts";
-import type { ChatDeps, ChatEnv, ChatParts } from "./deps.ts";
+import type { ChatDeps, ChatEnv } from "./deps.ts";
 import { fileRoutes } from "./file-routes.ts";
 import { groupRoutes } from "./group-routes.ts";
 import {
@@ -23,6 +23,7 @@ import { jobLinkRoutes } from "./job-link.ts";
 import { jobRoutes } from "./job-routes.ts";
 import { Jobs } from "./jobs.ts";
 import { ownRoutes } from "./own-routes.ts";
+import type { ChatParts } from "./parts.ts";
 import { Previews } from "./previews.ts";
 import { sideRoutes } from "./side-routes.ts";
 import { signInRoutes } from "./signin.ts";

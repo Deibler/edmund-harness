@@ -5,11 +5,11 @@ import type { OneShotResult } from "../claude/one-shot.ts";
 import type { Config } from "../config/config.ts";
 import type { ChatDb } from "../imessage/db.ts";
 import { formatHistoryLines } from "../imessage/history-format.ts";
-import type { HistoryLine } from "../imessage/history.ts";
 import { getRecentMessages } from "../imessage/history.ts";
 import { recentReactionsToMe } from "../imessage/reactions.ts";
 import { listAttachments } from "../imessage/search.ts";
 import { segmentByGaps } from "../imessage/segment.ts";
+import type { HistoryLine } from "../imessage/types.ts";
 import { runModelOneShot } from "../model/one-shot.ts";
 import { loadPersona } from "../model/persona.ts";
 import { ensureSandbox, sandboxDir } from "../persona/sandbox.ts";
@@ -31,7 +31,7 @@ import {
 } from "./budget.ts";
 import { excerptNotes, excerptPersonFile } from "./excerpt.ts";
 import { resolveIntensity } from "./intensity.ts";
-import { withLandingEvidence } from "./landed.ts";
+import { type GhostSmsHistory, withLandingEvidence } from "./landed.ts";
 import type { GhostPrefsStore } from "./prefs.ts";
 import { renderTagTrackRecord, tagTrackRecord } from "./tag-stats.ts";
 
@@ -171,10 +171,6 @@ export type GhostDeps = {
   sms?: GhostSmsHistory;
   /** The model call. A test's stand-in; the real one otherwise. */
   runOneShot?: typeof runModelOneShot;
-};
-
-export type GhostSmsHistory = {
-  history: (conversationId: string, limit: number) => HistoryLine[];
 };
 
 /**

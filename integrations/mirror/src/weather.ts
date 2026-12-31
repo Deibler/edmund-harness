@@ -8,7 +8,7 @@
  */
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { writeAtomic } from "./reel.ts";
+import { writeJsonState } from "../../../src/util/state-file.ts";
 import type { MirrorStore } from "./store.ts";
 
 export const WEATHER_ID = "ready:weather";
@@ -249,7 +249,7 @@ export function readForecast(dir: string): Forecast | null {
 
 export function saveForecast(dir: string, forecast: Forecast): void {
   mkdirSync(dir, { recursive: true });
-  writeAtomic(file(dir), forecast);
+  writeJsonState(file(dir), forecast);
 }
 
 export function putSky(store: MirrorStore, sky: Sky, now: number): void {

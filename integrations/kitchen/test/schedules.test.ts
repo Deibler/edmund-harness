@@ -13,7 +13,6 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Recipe } from "../src/recipes.ts";
 import {
-  type Dinner,
   GRACE_MIN,
   type Pick,
   clock,
@@ -26,7 +25,7 @@ import {
   owed,
   recipients,
 } from "../src/schedules.ts";
-import type { Account } from "../src/types.ts";
+import type { Account, Dinner } from "../src/types.ts";
 
 import { check, section } from "./harness.ts";
 

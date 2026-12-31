@@ -1,6 +1,6 @@
 import type { ChatDb } from "../../../src/imessage/db.ts";
 import { decodeMessageText } from "../../../src/imessage/decode.ts";
-import type { HistoryLine } from "../../../src/imessage/history.ts";
+import type { HistoryLine } from "../../../src/imessage/types.ts";
 import { isBlocked } from "../../../src/sessions/blocked.ts";
 import { normalizeHandle } from "../../../src/sessions/key.ts";
 import type { SmsStore } from "../../../src/sms/store.ts";

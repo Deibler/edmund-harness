@@ -7,9 +7,10 @@
  */
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { writeJsonState } from "../../../src/util/state-file.ts";
 import { measuredTreatment } from "./luminance.ts";
 
 const run = promisify(execFile);
@@ -315,13 +316,6 @@ export function readReel(dir: string): Reel | null {
   }
 }
 
-/** Whole or not at all: a reader never sees half a file. */
-export function writeAtomic(path: string, value: unknown): void {
-  const temp = `${path}.${process.pid}.tmp`;
-  writeFileSync(temp, JSON.stringify(value, null, 1));
-  renameSync(temp, path);
-}
-
 async function gather(deps: Deps, now: number): Promise<Candidate[]> {
   const get = deps.fetch ?? fetch;
   const feeds = await Promise.all(
@@ -428,7 +422,7 @@ export async function prepareReel(deps: Deps): Promise<Prepared> {
   }
   const reel = { preparedAtMs: now, stories };
   const before = readReel(deps.dir)?.stories ?? [];
-  writeAtomic(reelPath(deps.dir), reel);
+  writeJsonState(reelPath(deps.dir), reel);
   // Only once the new set is in place: its pictures and the last set's stay.
   if (deps.prune) {
     const names = [...stories, ...before].map((s) => s.image.slice(s.image.lastIndexOf("/") + 1));

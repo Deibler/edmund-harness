@@ -1,4 +1,4 @@
-import type { HistoryLine } from "../imessage/history.ts";
+import type { HistoryLine } from "../imessage/types.ts";
 import { type SessionKey, chatIdFromKey, isGroupSession, isSmsSession } from "../sessions/key.ts";
 import type { SmsStore } from "../sms/store.ts";
 import { easternDate } from "../util/clock.ts";

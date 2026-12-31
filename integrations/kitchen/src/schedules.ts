@@ -25,12 +25,8 @@ import { moodFor, moodScore, readWeather } from "./mood.ts";
 import { loadProfiles } from "./profile.ts";
 import { type Cookable, type Recipe, cookable, menu, methodOf } from "./recipes.ts";
 import { fold, live } from "./store.ts";
-import type { Account } from "./types.ts";
+import { type Account, type Dinner, MEALS, type MealKind } from "./types.ts";
 import { steerFrom } from "./variety.ts";
-
-/** Which meal a standing text is about. */
-export const MEALS = ["dinner", "lunch", "breakfast"] as const;
-export type MealKind = (typeof MEALS)[number];
 
 /**
  * Categories each meal may propose. Not `MEAL_CATS`, which answers a different
@@ -41,33 +37,6 @@ const CATS_FOR: Record<MealKind, Set<string>> = {
   dinner: new Set(["dinner", "compound"]),
   lunch: new Set(["lunch", "dinner", "compound"]),
   breakfast: new Set(["breakfast", "lighter"]),
-};
-
-export type Dinner = {
-  id: string;
-  /** "HH:MM", local. */
-  at: string;
-  /** 0=Sunday .. 6=Saturday. Empty means every day. */
-  days: number[];
-  /** Principals to text. Empty means everybody who eats here. */
-  to: string[];
-  meal: MealKind;
-  /** A standing steer, e.g. "something quick". Advisory, never a filter. */
-  note?: string | null;
-  on: boolean;
-  created: string;
-  /** Local YYYY-MM-DD this last fired, so a restart cannot re-send today's. */
-  fired?: string | null;
-  /**
-   * Who has received today's, as `YYYY-MM-DD|principal`. Per person because
-   * sends fail per person: a retry inside the grace window reaches only those
-   * still owed, and nobody gets a second copy.
-   */
-  sent?: string[];
-  /** ISO of the last send, for "last sent" on the page. */
-  last?: string | null;
-  /** What this schedule suggested recently, newest last, so it does not repeat itself. */
-  picks?: Array<{ day: string; recipe: string }>;
 };
 
 /** Days a suggested dish is held back from the same schedule. */

@@ -20,7 +20,22 @@
  */
 
 import { PERSISTENT_FAILURE_ALERT_AT } from "../src/triggers/thresholds.ts";
-import type { ParsedLine } from "./commands/logs.ts";
+
+/** One line of the log, taken apart. */
+export type ParsedLine = {
+  ts: string | null;
+  level: string | null;
+  scope: string | null;
+  session: string | null;
+  event: string;
+  fields: string;
+  /** True for timestamp-less continuation lines (stack frames etc.). */
+  continuation: boolean;
+  /** True when the line came from a subprocess sink (mcp[…]/agent[…]). */
+  subprocess: boolean;
+  /** The session as logged, before display truncation; the story view keys names on it. */
+  sessionKey?: string | null;
+};
 
 export type Story = {
   kind: string;

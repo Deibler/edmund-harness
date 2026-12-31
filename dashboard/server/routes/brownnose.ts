@@ -7,6 +7,7 @@ import type { CronJob } from "../../../src/cron/types.ts";
 import { resolveIntensity } from "../../../src/ghost/intensity.ts";
 import {
   FIRE_LANDING_WINDOW_MS,
+  type GhostSmsHistory,
   contactFires,
   unpromptedMessages,
   withLandingEvidence,
@@ -26,7 +27,6 @@ import {
 } from "../../../src/ghost/queue.ts";
 import {
   type GhostDecision,
-  type GhostSmsHistory,
   NUDGE_MAX_CHARS,
   readRecentDecisions,
   recordDecisionNote,

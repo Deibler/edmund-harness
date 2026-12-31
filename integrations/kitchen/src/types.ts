@@ -141,6 +141,38 @@ export type Item = {
   decided?: { src: string | null; at: string };
 };
 
+/** Which meal a standing text is about. */
+export const MEALS = ["dinner", "lunch", "breakfast"] as const;
+export type MealKind = (typeof MEALS)[number];
+
+/** One standing "text us what we are having" schedule (`schedules.ts`). */
+export type Dinner = {
+  id: string;
+  /** "HH:MM", local. */
+  at: string;
+  /** 0=Sunday .. 6=Saturday. Empty means every day. */
+  days: number[];
+  /** Principals to text. Empty means everybody who eats here. */
+  to: string[];
+  meal: MealKind;
+  /** A standing steer, e.g. "something quick". Advisory, never a filter. */
+  note?: string | null;
+  on: boolean;
+  created: string;
+  /** Local YYYY-MM-DD this last fired, so a restart cannot re-send today's. */
+  fired?: string | null;
+  /**
+   * Who has received today's, as `YYYY-MM-DD|principal`. Per person because
+   * sends fail per person: a retry inside the grace window reaches only those
+   * still owed, and nobody gets a second copy.
+   */
+  sent?: string[];
+  /** ISO of the last send, for "last sent" on the page. */
+  last?: string | null;
+  /** What this schedule suggested recently, newest last, so it does not repeat itself. */
+  picks?: Array<{ day: string; recipe: string }>;
+};
+
 /**
  * A household: one kitchen's food plus the people who share it (see
  * `accounts.ts`). Everything after `members` is optional with a working
@@ -182,7 +214,7 @@ export type Account = {
    * from `schedule`, which describes when the household eats. Every write goes
    * through `normalize`.
    */
-  dinners?: import("./schedules.ts").Dinner[];
+  dinners?: Dinner[];
   site?: {
     /** Directory the site is rendered into and served from. */
     artifact?: string | null;

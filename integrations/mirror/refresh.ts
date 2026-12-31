@@ -1,8 +1,8 @@
 import type { Config } from "../../src/config/config.ts";
 import { mirrorConfig } from "./config.ts";
+import { UpdateInput, toContentInput } from "./src/content-input.ts";
 import { summarizeContent } from "./src/protocol.ts";
 import { MirrorStore } from "./src/store.ts";
-import { UpdateInput, toContentInput } from "./tools.ts";
 
 /**
  * Apply target for deterministic refresh scripts (applyKind

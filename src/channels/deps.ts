@@ -5,6 +5,7 @@ import type { GhostObserver } from "../ghost/observer.ts";
 import type { GuestStore } from "../guests/store.ts";
 import type { IdeationObserver } from "../ideation/observer.ts";
 import type { ChatDb } from "../imessage/db.ts";
+import type { HistoryLine } from "../imessage/types.ts";
 import type { AutoRecallResult } from "../memory/auto-recall.ts";
 import type { PersonMaintainer } from "../persona/maintainer-observer.ts";
 import type { ContactBook } from "../sessions/contacts.ts";
@@ -94,10 +95,7 @@ export type Deps = {
    *  test fixtures can stub two functions instead of a database. */
   sms?: {
     /** Recent lines for one conversation (DM handle or CH… sid), oldest→newest. */
-    history: (
-      conversationId: string,
-      limit: number,
-    ) => import("../imessage/history.ts").HistoryLine[];
+    history: (conversationId: string, limit: number) => HistoryLine[];
     /** Roster + name for a group conversation, or null when unknown. */
     groupInfo: (
       conversationSid: string,

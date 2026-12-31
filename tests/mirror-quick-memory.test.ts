@@ -7,6 +7,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { openPlans } from "../integrations/kitchen/src/store.ts";
 import {
   MOST_INSTRUCTION_CHARS,
   MOST_NOTE_CHARS,
@@ -29,6 +30,7 @@ const places = {
   dataDir: house.data,
   kitchenDir: house.kitchen,
   kitchenAccount: house.account,
+  openPlans,
 };
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 

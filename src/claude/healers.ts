@@ -7,9 +7,9 @@ import type { FailureClass } from "../model/failure-class.ts";
 import type { SessionKey } from "../sessions/key.ts";
 import type { StateStore } from "../sessions/store.ts";
 import { log } from "../util/log.ts";
-import { evictWarmWorker } from "./runner.ts";
 import { REACTIVE_TARGET, compactSession, sessionFilePath } from "./session-compact.ts";
 import { repairSessionToolIds } from "./session-repair.ts";
+import { evictWarmWorker } from "./warm-pool.ts";
 
 /**
  * Structural fixes the harness can apply to known stuck-session classes

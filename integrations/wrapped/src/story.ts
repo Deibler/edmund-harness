@@ -1,9 +1,8 @@
 import { z } from "zod";
 import { isGroupSession, isSmsSession } from "../../../src/sessions/key.ts";
 import { easternDate } from "../../../src/util/clock.ts";
-import { activityStats } from "./stats.ts";
+import { type Line, activityStats } from "./stats.ts";
 
-export type Line = { id: number; at: number; text: string; fromMe: boolean };
 export type Year = {
   sessionKey: string;
   audience: string;

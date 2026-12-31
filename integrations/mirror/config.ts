@@ -11,6 +11,7 @@
  */
 
 import { z } from "zod";
+import { MODEL_EFFORTS } from "../../src/config/config.ts";
 import { defineSection } from "../../src/integrations/section.ts";
 
 export const Schema = z
@@ -39,7 +40,7 @@ export const Schema = z
      * over this size. A spoken answer is waiting on everything in front of it.
      */
     compact_at_tokens: z.number().int().min(20_000).default(80_000),
-    effort: z.enum(["low", "medium", "high", "xhigh", "max"]).default("medium"),
+    effort: z.enum(MODEL_EFFORTS).default("medium"),
     /** Pi host (IP or hostname). */
     host: z.string().trim().max(253).default(""),
     /** Mirror bridge port on the Pi (CONSTELLATION_MIRROR_PORT). */

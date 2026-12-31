@@ -6,9 +6,9 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprot
 import { installLogSinkFromEnv } from "../util/log-sink.ts";
 import { log } from "../util/log.ts";
 import { protectStdout } from "../util/stdio-safety.ts";
-import { type KeyedSpec, verifyKey } from "./keyed.ts";
+import { type KeyedSpec, type Remote, verifyKey } from "./keyed.ts";
 import { type Net, netFor } from "./net.ts";
-import { type Remote, listRemoteTools, openRemote, serverNameOf } from "./remote.ts";
+import { listRemoteTools, openRemote, serverNameOf } from "./remote.ts";
 import { type Connection, ConnectionStore, type RemoteTool } from "./store.ts";
 
 /**

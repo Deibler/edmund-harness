@@ -14,12 +14,16 @@ import { afterAll, afterEach, beforeEach, describe, expect, jest, spyOn, test } 
 import { ConfigSchema } from "../src/config/config.ts";
 import { isContact } from "../src/ghost/budget.ts";
 import { excerptNotes, excerptPersonFile } from "../src/ghost/excerpt.ts";
-import { FIRE_LANDING_WINDOW_MS, withLandingEvidence } from "../src/ghost/landed.ts";
+import {
+  FIRE_LANDING_WINDOW_MS,
+  type GhostSmsHistory,
+  withLandingEvidence,
+} from "../src/ghost/landed.ts";
 import { GhostObserver, SETTLE_MS } from "../src/ghost/observer.ts";
 import type { BrownNosePrefs, FireRecord, GhostPrefsStore } from "../src/ghost/prefs.ts";
-import { type GhostSmsHistory, buildPreScreenSystem } from "../src/ghost/think.ts";
+import { buildPreScreenSystem } from "../src/ghost/think.ts";
 import { ChatDb } from "../src/imessage/db.ts";
-import type { HistoryLine } from "../src/imessage/history.ts";
+import type { HistoryLine } from "../src/imessage/types.ts";
 import type { ContactBook } from "../src/sessions/contacts.ts";
 import type { SessionKey } from "../src/sessions/key.ts";
 import type { StateStore } from "../src/sessions/store.ts";

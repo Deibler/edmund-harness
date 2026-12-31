@@ -1,6 +1,5 @@
 import { randomBytes } from "node:crypto";
 import {
-  copyFileSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -9,7 +8,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Config } from "../../../src/config/config.ts";
 import { ChatDb } from "../../../src/imessage/db.ts";
@@ -1774,13 +1773,4 @@ export function startRuntime(
   const rt = new PrinterRuntime(config, cfg, dataDir, fire);
   rt.start();
   return rt;
-}
-
-export function copyIntoJobDir(dataDir: string, jobId: number, src: string, name?: string): string {
-  if (!src || !existsSync(src)) return "";
-  const dir = jobDir(dataDir, jobId);
-  mkdirSync(dir, { recursive: true });
-  const dest = join(dir, name ?? basename(src));
-  copyFileSync(src, dest);
-  return dest;
 }

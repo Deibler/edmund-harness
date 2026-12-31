@@ -1,5 +1,6 @@
 import type { ChatDb } from "../imessage/db.ts";
-import { type HistoryLine, getMessagesBefore } from "../imessage/history.ts";
+import { getMessagesBefore } from "../imessage/history.ts";
+import type { HistoryLine } from "../imessage/types.ts";
 import { findCalled, keyTerms, matchNamed } from "../util/name-match.ts";
 import type { Topic } from "./types.ts";
 

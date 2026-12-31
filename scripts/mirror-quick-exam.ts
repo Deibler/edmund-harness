@@ -21,6 +21,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } fro
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { openPlans } from "../integrations/kitchen/src/store.ts";
 import { persona, quickInstructions } from "../integrations/mirror/src/quick-brief.ts";
 import { QuickMemory } from "../integrations/mirror/src/quick-memory.ts";
 import { ClaudeQuickModel, type QuickModel } from "../integrations/mirror/src/quick-model.ts";
@@ -97,6 +98,7 @@ const memory = new QuickMemory(
     dataDir: house.data,
     kitchenDir: house.kitchen,
     kitchenAccount: house.account,
+    openPlans,
   },
   embed,
   () => NOW,

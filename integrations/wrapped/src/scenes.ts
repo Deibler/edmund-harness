@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { checkpoints } from "./checkpoint.ts";
-import type { modelWriter } from "./editor.ts";
 import { type Story, chapterOrder, references } from "./story.ts";
+import type { Writer } from "./structured.ts";
 
 // The illustrator supplies flat colored shapes. No script, URLs, SVG markup,
 // filters, text, free-form CSS or references from the model reach the browser.
@@ -120,7 +120,7 @@ export function checkScenes(story: Story, raw: unknown): Scene[] {
 
 export async function illustrate(
   story: Story,
-  write: ReturnType<typeof modelWriter>,
+  write: Writer,
   cache?: ReturnType<typeof checkpoints>,
 ) {
   const sections = chapters(story);

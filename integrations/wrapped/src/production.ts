@@ -11,7 +11,6 @@ import {
   compose,
   copyedit,
   critique,
-  type modelWriter,
   researchYear,
   reviewForDelivery,
   sessionAuthor,
@@ -23,9 +22,9 @@ import { originals } from "./research.ts";
 import { checkScenes, illustrate } from "./scenes.ts";
 import { Story, type Year, validate } from "./story.ts";
 import { OutputFailure } from "./structured.ts";
+import type { Writer } from "./structured.ts";
 import { meta, runWorkflow } from "./workflow.js";
 
-type Writer = ReturnType<typeof modelWriter>;
 type Plan = z.infer<typeof Study>["plan"];
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 

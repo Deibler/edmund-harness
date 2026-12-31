@@ -1,5 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import type { Config } from "../../../src/config/config.ts";
 import { operatorHandles } from "../../../src/security/policy.ts";
 import { normalizeHandle } from "../../../src/sessions/key.ts";
@@ -38,6 +38,16 @@ export function framesDir(dataDir: string): string {
 
 export function jobDir(dataDir: string, id: number): string {
   return join(printerDir(dataDir), "jobs", String(id));
+}
+
+/** Keep a copy with the job, so what was printed outlives the file it came from. "" when there is none. */
+export function copyIntoJobDir(dataDir: string, jobId: number, src: string, name?: string): string {
+  if (!src || !existsSync(src)) return "";
+  const dir = jobDir(dataDir, jobId);
+  mkdirSync(dir, { recursive: true });
+  const dest = join(dir, name ?? basename(src));
+  copyFileSync(src, dest);
+  return dest;
 }
 
 /** Where the daemon's printer runtime says it is listening. */

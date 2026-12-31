@@ -2,7 +2,7 @@ import { basename } from "node:path";
 import type { Config } from "../config/config.ts";
 import type { CronStore } from "../cron/store.ts";
 import type { ChatDb } from "../imessage/db.ts";
-import { type HistoryLine, getRecentMessages } from "../imessage/history.ts";
+import { getRecentMessages } from "../imessage/history.ts";
 import { getChatDisplayName } from "../imessage/participants.ts";
 import { mergeLines } from "../imessage/side-transcript.ts";
 import { runModelOneShot } from "../model/one-shot.ts";
@@ -33,6 +33,7 @@ import { readPersonFile, writePersonFile } from "./crud.ts";
 import { type GroupSection, appendGroupNote, readGroupFile, writeGroupFile } from "./groups.ts";
 import { type SettledInput, type SettledSubject, parseSettledInputs, settle } from "./settled.ts";
 import { type PersonSection, appendPersonNote } from "./write-note.ts";
+import type { HistoryLine } from "../imessage/types.ts";
 
 /**
  * Background pass that keeps `persona/people/<handle>.md` (for DMs) and

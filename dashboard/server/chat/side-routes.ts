@@ -5,10 +5,11 @@ import type { SessionKey } from "../../../src/sessions/key.ts";
 import { wordsForReminder } from "../../../src/webchat/plain/reminders.ts";
 import { MISSING, UNCLEAR } from "./answers.ts";
 import { conversationOf } from "./conversation.ts";
-import type { ChatEnv, ChatParts } from "./deps.ts";
+import type { ChatEnv } from "./deps.ts";
 import { numberIn } from "./guard.ts";
 import { listLibrary } from "./library.ts";
 import { notesAbout } from "./notes.ts";
+import type { ChatParts } from "./parts.ts";
 import type { AgentPage, Scheduled, TopicThread } from "./types.ts";
 
 /** Messages shown beside an agent, or in a topic's own thread. */

@@ -15,7 +15,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { atomicWriteFileSync } from "../util/atomic-write.ts";
 import { carriesSecret } from "../util/browse-log.ts";
-import type { PageReader } from "./fetch.ts";
+import type { PageReader } from "./page-reader.ts";
 
 const BASE = "https://api.search.brave.com/res/v1";
 const REQUEST_TIMEOUT_MS = 10_000;

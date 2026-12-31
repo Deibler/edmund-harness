@@ -267,10 +267,10 @@ nobody placed, and on a new import cycle between files.
 | The turn pipeline | `agents`, `channels`, `relay` |
 | The website | `webchat` |
 | What a turn recalls | `memory` |
-| What a turn reads and schedules | `cron`, `persona`, `skills` |
+| What a turn reads and schedules | `cron`, `persona`, `skills`, `topics` |
 | The model runtime | `model` (with `claude`, `codex`), `alerts`, `gating` |
 | Transports and registries | `imessage`, `sms`, `grok`, `integrations`, `guests`, `security`, `announce`, `triggers`, `connections` |
-| State and local services | `sessions`, `spend`, `media`, `voice`, `web`, `refresh`, `concierge`, `shelf` |
+| State and local services | `sessions`, `spend`, `media`, `voice`, `web`, `refresh`, `concierge`, `portal`, `shelf` |
 | Foundation | `util`, `db`, `config`, `tools`, `jev` |
 
 `import type` is not counted, because it is erased before anything runs.

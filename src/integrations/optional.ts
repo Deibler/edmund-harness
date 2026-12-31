@@ -1,5 +1,6 @@
 /**
- * Optional integration access for core code.
+ * Optional integration access, for core code and for one integration that
+ * can use another.
  *
  * A handful of core paths genuinely need something an integration provides:
  * the envelope builder must ask the mirror for its glass inventory. Importing

@@ -3,22 +3,7 @@ import { extractAppleTranscript } from "./apple-transcript.ts";
 import type { ChatDb } from "./db.ts";
 import { decodeMessageText } from "./decode.ts";
 import { mergeLines } from "./side-transcript.ts";
-
-export type HistoryLine = {
-  /** Stable transport ID where a recorded transcript can be attached. */
-  msgGuid?: string;
-  rowId: number;
-  timestampMs: number;
-  fromHandle: string;
-  fromMe: boolean;
-  text: string;
-  /** A reaction (like/laugh/question/dislike) rather than a written message. */
-  isTapback: boolean;
-  /** True when the reaction was aimed at one of OUR messages. */
-  tapbackTargetIsMe: boolean;
-  /** Handle of whoever wrote the message the reaction was aimed at. */
-  tapbackTargetHandle: string;
-};
+import type { HistoryLine } from "./types.ts";
 
 /**
  * `tapback_target_from_me` / `tapback_target_handle` resolve WHOSE message a

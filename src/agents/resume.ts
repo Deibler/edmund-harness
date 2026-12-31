@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync, statSync } from "node:fs";
+import { signalGroup } from "../util/pid.ts";
 import { isWaiting } from "./capacity.ts";
 import {
   type LaunchEnvFor,
@@ -221,12 +222,6 @@ export async function pauseAgents(
   while (left().length > 0 && Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 150));
   }
-  for (const pgid of left()) {
-    try {
-      process.kill(-pgid, "SIGKILL");
-    } catch {
-      // Gone between the look and the signal.
-    }
-  }
+  for (const pgid of left()) signalGroup(pgid, "SIGKILL");
   return running;
 }

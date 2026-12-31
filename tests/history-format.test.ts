@@ -6,7 +6,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { formatHistoryLines } from "../src/imessage/history-format.ts";
-import type { HistoryLine } from "../src/imessage/history.ts";
+import type { HistoryLine } from "../src/imessage/types.ts";
 import { AddressBook } from "../src/sessions/address-book.ts";
 import { ContactBook } from "../src/sessions/contacts.ts";
 import { historyStamp } from "../src/util/clock.ts";

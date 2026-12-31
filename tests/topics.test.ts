@@ -1,6 +1,6 @@
 /** Sorting a conversation into topics: what is asked, what is believed, and when. */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import type { HistoryLine } from "../src/imessage/history.ts";
+import type { HistoryLine } from "../src/imessage/types.ts";
 import { portalPath } from "../src/portal/token.ts";
 import { type AskSorter, TopicKeeper } from "../src/topics/keeper.ts";
 import { readSorted, sortInput } from "../src/topics/sort.ts";

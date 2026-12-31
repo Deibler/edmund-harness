@@ -3,7 +3,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { RunInput, RunResult, RunUsage } from "../claude/runner.ts";
 import { type ModelActivity, activityDetailForTool, textDeltaForBlock } from "../claude/worker.ts";
-import type { Config } from "../config/config.ts";
+import type { Config, ModelEffort } from "../config/config.ts";
 import { deriveGuestLoadout } from "../guests/access.ts";
 import { type CallLoadout, callLoadout } from "../model/call-loadout.ts";
 import { buildRunSystemPrompt, prepareSubject } from "../model/context.ts";
@@ -16,7 +16,7 @@ import {
   toolEnv,
 } from "../model/mcp-config.ts";
 import { codexPersonaChanged } from "../model/persona.ts";
-import { type ModelEffort, type ModelProfile, modelProfileForSession } from "../model/profile.ts";
+import { type ModelProfile, modelProfileForSession } from "../model/profile.ts";
 import { promptFingerprint } from "../model/prompt-sections.ts";
 import { trackTurnWorker } from "../model/turn-workers.ts";
 import { hostAccess, tierForSessionKey } from "../security/policy.ts";
@@ -26,6 +26,7 @@ import { NO_PLAN_TOKENS, type PlanTokens, planTokensSince } from "../spend/ledge
 import { asideShown } from "../util/aside.ts";
 import { recordBrowse } from "../util/browse-log.ts";
 import { humanCount, humanMs, log, snippet } from "../util/log.ts";
+import { signalGroup } from "../util/pid.ts";
 import { codexMcpConfigArgs, tomlValue } from "./config.ts";
 import { codexExecutable } from "./executable.ts";
 import { openCodexTurn } from "./mid-turn.ts";
@@ -666,13 +667,13 @@ function runCodexProcess(input: ProcessInput): Promise<RunResult> {
           log.warn("codex", "process did not exit after turn.completed — terminating", {
             session: input.sessionKey,
           });
-          terminateProcessTree(proc.pid, "SIGTERM");
+          signalGroup(proc.pid, "SIGTERM");
           settle(result);
         }, 5_000);
         flushTimer.unref?.();
         return;
       }
-      terminateProcessTree(proc.pid, "SIGTERM");
+      signalGroup(proc.pid, "SIGTERM");
       settle(result);
     };
     const settle = (result: RunResult) => {
@@ -1011,18 +1012,5 @@ function stringify(value: unknown): string {
     return JSON.stringify(value);
   } catch {
     return String(value);
-  }
-}
-
-function terminateProcessTree(pid: number | undefined, signal: NodeJS.Signals): void {
-  if (!pid) return;
-  try {
-    process.kill(-pid, signal);
-  } catch {
-    try {
-      process.kill(pid, signal);
-    } catch {
-      // Already exited.
-    }
   }
 }

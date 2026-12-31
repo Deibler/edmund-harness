@@ -11,10 +11,11 @@ import {
   codexTurnReply,
   parseCodexJsonLine,
 } from "../codex/runner.ts";
+import type { ModelEffort } from "../config/config.ts";
 import { log } from "../util/log.ts";
+import { signalGroup } from "../util/pid.ts";
 import { backendForModel } from "./backend.ts";
 import { directClaudeEnv } from "./direct-env.ts";
-import type { ModelEffort } from "./profile.ts";
 
 export type ModelOneShotInput = {
   /** Existing Claude-style args; common model/prompt/MCP flags are translated for Codex. */
@@ -268,8 +269,8 @@ function runCodexOneShot(
     child.stdin.end(opts.input);
 
     const killer = setTimeout(() => {
-      terminateProcessTree(child.pid, "SIGTERM");
-      setTimeout(() => terminateProcessTree(child.pid, "SIGKILL"), 2_000).unref?.();
+      signalGroup(child.pid, "SIGTERM");
+      setTimeout(() => signalGroup(child.pid, "SIGKILL"), 2_000).unref?.();
       settle(`timed out after ${Math.round(opts.timeoutMs / 1000)}s`, null);
     }, opts.timeoutMs);
   });
@@ -314,17 +315,4 @@ function failedResult(
     numTurns: null,
     durationMs: Date.now() - startedAt,
   };
-}
-
-function terminateProcessTree(pid: number | undefined, signal: NodeJS.Signals): void {
-  if (!pid) return;
-  try {
-    process.kill(-pid, signal);
-  } catch {
-    try {
-      process.kill(pid, signal);
-    } catch (err) {
-      log.debug("one-shot", "process already exited", { err: (err as Error).message });
-    }
-  }
 }

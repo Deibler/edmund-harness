@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { openDb } from "../db/open.ts";
 import { inThreads, taskOf, threadsOf } from "../sessions/key.ts";
-import { slotId } from "./files.ts";
+import { type StoredFile, slotId } from "./files.ts";
 import { chatIdOfGuid } from "./session.ts";
 import type { About } from "./wire.ts";
 
@@ -21,8 +21,6 @@ const IN_VIEW = "(instr(session_key, '#task:') = 0 OR session_key = ?)";
 
 /** `queued`: the person's message, not yet answered. `settled`: everything else. */
 type WebMessageState = "queued" | "settled";
-
-export type StoredFile = { path: string; name: string; bytes: number };
 
 export type WebMessage = {
   id: number;

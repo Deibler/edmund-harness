@@ -2,8 +2,8 @@
  * Pure unit tests for the conversation segmenter. No DB, no IO.
  */
 import { describe, expect, test } from "bun:test";
-import type { HistoryLine } from "../src/imessage/history.ts";
 import { findTopicShifts, pickActiveSegment, segmentByGaps } from "../src/imessage/segment.ts";
+import type { HistoryLine } from "../src/imessage/types.ts";
 
 function line(rowId: number, timestampMs: number, who = "alice"): HistoryLine {
   return { rowId, timestampMs, fromHandle: who, fromMe: false, text: `msg ${rowId}` };

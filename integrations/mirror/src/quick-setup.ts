@@ -1,11 +1,12 @@
 /** Puts the quick voice's model and memory together from the config. */
 import { join, resolve } from "node:path";
 import type { Config } from "../../../src/config/config.ts";
+import { integrationExport } from "../../../src/integrations/optional.ts";
 import { embedQuery, makeProvider } from "../../../src/memory/embed-provider.ts";
 import { PERSONA_DIR } from "../../../src/model/persona.ts";
 import { mirrorConfig } from "../config.ts";
 import { FallbackQuickModel } from "./quick-fallback.ts";
-import { type LocalEmbed, QuickMemory } from "./quick-memory.ts";
+import { type LocalEmbed, type OpenPlans, QuickMemory } from "./quick-memory.ts";
 import type { QuickModel, QuickToolAccess } from "./quick-model.ts";
 import { OpencodeQuickModel, findOpencode } from "./quick-opencode.ts";
 
@@ -40,7 +41,7 @@ export function localEmbed(config: Config): LocalEmbed | null {
   return async (texts) => (await embedQuery(provider, texts)).vectors;
 }
 
-export function quickMemory(config: Config, personaDir = PERSONA_DIR): QuickMemory {
+export async function quickMemory(config: Config, personaDir = PERSONA_DIR): Promise<QuickMemory> {
   const dataDir = resolve(config.paths.data_dir);
   return new QuickMemory(
     {
@@ -48,6 +49,7 @@ export function quickMemory(config: Config, personaDir = PERSONA_DIR): QuickMemo
       dataDir,
       kitchenDir: (config.kitchen as { dir?: string } | undefined)?.dir || join(dataDir, "kitchen"),
       kitchenAccount: mirrorConfig(config).quick_kitchen_account,
+      openPlans: await integrationExport<OpenPlans>("kitchen", "src/store.ts", "openPlans"),
     },
     localEmbed(config),
   );

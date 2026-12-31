@@ -9,6 +9,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Config } from "../../../src/config/config.ts";
 import { log } from "../../../src/util/log.ts";
+import { writeJsonState } from "../../../src/util/state-file.ts";
 import { mirrorConfig } from "../config.ts";
 import { AHEAD, aheadAbout, aheadPictures, isAhead, showAhead } from "./ahead.ts";
 import { keepNewsreelAssets, publishMirrorAsset } from "./assets.ts";
@@ -20,7 +21,6 @@ import {
   prepareReel,
   readReel,
   sameSubject,
-  writeAtomic,
 } from "./reel.ts";
 import { MirrorStore } from "./store.ts";
 import { placeOf, putSky, readForecast, skyAt, startWeather } from "./weather.ts";
@@ -165,7 +165,7 @@ export function showReadyScreen(
   for (const listener of listeners) listener();
 
   mkdirSync(dir, { recursive: true });
-  writeAtomic(join(dir, "shown.json"), {
+  writeJsonState(join(dir, "shown.json"), {
     day: dayOf(now),
     keys: [...new Set([...seen, ...stories.map((s) => s.key)])],
   } satisfies Shown);

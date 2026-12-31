@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { spawnAgent } from "../agents/spawn.ts";
 import { AgentStore } from "../agents/store.ts";
 import { inFlightRequest } from "../channels/turn.ts";
-import { injectIntoRunningTurn } from "../claude/runner.ts";
+import { injectIntoRunningTurn } from "../claude/warm-pool.ts";
 import type { Config } from "../config/config.ts";
 import type { ChatDb } from "../imessage/db.ts";
 import type { InboundMessage } from "../imessage/types.ts";

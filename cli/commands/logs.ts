@@ -41,6 +41,7 @@ import { ContactBook } from "../../src/sessions/contacts.ts";
 import type { Parsed } from "../args.ts";
 import { getString, hasFlag } from "../args.ts";
 import {
+  type ParsedLine,
   type Story,
   type StoryState,
   newStoryState,
@@ -305,21 +306,6 @@ function nameLookup(): {
     },
   };
 }
-
-export type ParsedLine = {
-  ts: string | null;
-  level: string | null;
-  scope: string | null;
-  session: string | null;
-  event: string;
-  fields: string;
-  /** True for timestamp-less continuation lines (stack frames etc.). */
-  continuation: boolean;
-  /** True when the line came from a subprocess sink (mcp[…]/agent[…]). */
-  subprocess: boolean;
-  /** The session as logged, before display truncation; the story view keys names on it. */
-  sessionKey?: string | null;
-};
 
 export function parseLine(raw: string): ParsedLine {
   const tsM = raw.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)\s+/);

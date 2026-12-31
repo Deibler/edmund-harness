@@ -1,10 +1,9 @@
 import { z } from "zod";
 import { isGroupSession } from "../../../src/sessions/key.ts";
-import type { modelWriter } from "./editor.ts";
 import type { originals } from "./research.ts";
 import type { Year } from "./story.ts";
+import type { Writer } from "./structured.ts";
 
-type Writer = ReturnType<typeof modelWriter>;
 type Messages = ReturnType<typeof originals>;
 const phrase = z.string().trim().min(1);
 const ids = z.array(z.number().int().positive()).min(2);

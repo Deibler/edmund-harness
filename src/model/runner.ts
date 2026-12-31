@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { compactTrigger, shouldCompact } from "../claude/auto-compact.ts";
-import { type RunInput, type RunResult, evictWarmWorker, runClaude } from "../claude/runner.ts";
+import { type RunInput, type RunResult, runClaude } from "../claude/runner.ts";
+import { evictWarmWorker } from "../claude/warm-pool.ts";
 import { runCodex } from "../codex/runner.ts";
 import type { Config } from "../config/config.ts";
 import { pausedReason } from "../security/watch/state.ts";

@@ -2,8 +2,9 @@ import { Hono } from "hono";
 import { getChatDisplayName } from "../../../src/imessage/participants.ts";
 import { chatIdFromKey } from "../../../src/sessions/key.ts";
 import { MISSING } from "./answers.ts";
-import type { ChatParts, GroupEnv } from "./deps.ts";
+import type { GroupEnv } from "./deps.ts";
 import { callerOf, limit, numberIn, withGroupKey } from "./guard.ts";
+import type { ChatParts } from "./parts.ts";
 import { tagOf } from "./tag.ts";
 import type { AgentPage, GroupPage, GroupRead } from "./types.ts";
 

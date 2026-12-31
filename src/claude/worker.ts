@@ -3,6 +3,7 @@ import { trackTurnWorker } from "../model/turn-workers.ts";
 import { pipeline as watchPipeline } from "../security/watch/bus.ts";
 import { recordBrowse } from "../util/browse-log.ts";
 import { DEBUG, humanCost, humanCount, humanMs, log, snippet } from "../util/log.ts";
+import { signalGroup } from "../util/pid.ts";
 import {
   COMPACT_INSTRUCTIONS,
   type CompactionEvent,
@@ -710,7 +711,7 @@ export class Worker {
     // Brief grace period for clean exit; then SIGTERM.
     await new Promise<void>((resolve) => {
       const t = setTimeout(() => {
-        terminateProcessTree(this.proc.pid, "SIGTERM");
+        signalGroup(this.proc.pid, "SIGTERM");
         resolve();
       }, 2000);
       this.proc.once("exit", () => {
@@ -735,7 +736,7 @@ export class Worker {
     // dangling buffer.
     if (this.proc.exitCode === null && !this.proc.killed) {
       try {
-        terminateProcessTree(this.proc.pid, "SIGTERM");
+        signalGroup(this.proc.pid, "SIGTERM");
       } catch (err) {
         log.warn("claude-worker", "SIGTERM failed", {
           session: this.sessionKey,
@@ -746,7 +747,7 @@ export class Worker {
       setTimeout(() => {
         if (proc.exitCode === null && !proc.killed) {
           try {
-            terminateProcessTree(proc.pid, "SIGKILL");
+            signalGroup(proc.pid, "SIGKILL");
           } catch (err) {
             log.warn("claude-worker", "SIGKILL failed; subprocess may linger", {
               session: this.sessionKey,
@@ -1185,19 +1186,6 @@ function abortReason(signal: AbortSignal): string {
   return typeof signal.reason === "string" && signal.reason.trim()
     ? signal.reason.trim().slice(0, 160)
     : "superseded by user";
-}
-
-function terminateProcessTree(pid: number | undefined, signal: NodeJS.Signals): void {
-  if (!pid) return;
-  try {
-    process.kill(-pid, signal);
-  } catch {
-    try {
-      process.kill(pid, signal);
-    } catch {
-      // The worker already exited.
-    }
-  }
 }
 
 function mcpConfigName(path: string): string {

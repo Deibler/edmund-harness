@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { settleIdeationBuild } from "../ideation/settle.ts";
 import { directClaudeEnv } from "../model/direct-env.ts";
 import { genId } from "../util/ids.ts";
+import { signalGroup } from "../util/pid.ts";
 import { hasRoom, isWaiting, maxRunningFromEnv } from "./capacity.ts";
 import { writeCopy } from "./copy.ts";
 import { JobStore } from "./job-store.ts";
@@ -341,18 +342,11 @@ export function stopJob(store: AgentStore, jobId: string, reason: string, by: St
 /**
  * Stop an agent's runner and its CLI. The runner is spawned detached, so it
  * leads its own process group and the CLI is in it; signalling the pid alone
- * (what cancel did) left the CLI running. Only the group is signalled: when
- * it is gone (ESRCH) the runner died without settling its row, and the bare
- * pid may since belong to an unrelated process. A pid that is not positive
- * is never signalled (kill(-0) is the caller's own group).
+ * (what cancel did) left the CLI running. When the group is gone the runner
+ * died without settling its row, and there is nothing of ours to stop.
  */
 export function killAgentProcess(pid: number): void {
-  if (!(pid > 0)) return;
-  try {
-    process.kill(-pid, "SIGTERM");
-  } catch {
-    // ESRCH: nothing of ours left to stop. EPERM: not ours.
-  }
+  signalGroup(pid, "SIGTERM");
 }
 
 /**

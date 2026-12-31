@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { log } from "../util/log.ts";
+import { signalGroup } from "../util/pid.ts";
 import { writeJsonState } from "../util/state-file.ts";
 
 /**
@@ -174,11 +175,11 @@ export async function reapTurnWorkers(
 
   for (const entry of orphans) signalGroup(entry.pid, "SIGTERM");
   const deadline = Date.now() + (opts.graceMs ?? GRACE_MS);
-  while (Date.now() < deadline && orphans.some((entry) => groupAlive(entry.pid))) {
+  while (Date.now() < deadline && orphans.some((entry) => signalGroup(entry.pid, 0))) {
     await new Promise((done) => setTimeout(done, 50));
   }
   for (const entry of orphans) {
-    if (groupAlive(entry.pid)) signalGroup(entry.pid, "SIGKILL");
+    if (signalGroup(entry.pid, 0)) signalGroup(entry.pid, "SIGKILL");
     forget(dir, entry.pid);
   }
   return orphans;
@@ -273,21 +274,4 @@ function runningProcesses(pids: number[]): Map<number, RunningProcess> {
 
 function near(a: number, b: number): boolean {
   return Math.abs(a - b) <= START_TOLERANCE_MS;
-}
-
-function signalGroup(pid: number, signal: NodeJS.Signals): void {
-  try {
-    process.kill(-pid, signal);
-  } catch {
-    // The group emptied on its own.
-  }
-}
-
-function groupAlive(pid: number): boolean {
-  try {
-    process.kill(-pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
 }

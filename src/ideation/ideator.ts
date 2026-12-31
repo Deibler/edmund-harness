@@ -1,7 +1,8 @@
 import { z } from "zod";
 import type { Config } from "../config/config.ts";
 import type { ChatDb } from "../imessage/db.ts";
-import { type HistoryLine, getRecentMessages } from "../imessage/history.ts";
+import { getRecentMessages } from "../imessage/history.ts";
+import type { HistoryLine } from "../imessage/types.ts";
 import { runModelOneShot } from "../model/one-shot.ts";
 import { readPersonFile } from "../persona/crud.ts";
 import type { ContactBook } from "../sessions/contacts.ts";

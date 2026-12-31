@@ -5,8 +5,8 @@ import type { checkpoints } from "./checkpoint.ts";
 import { type Study as ResearchStudy, modelWriter } from "./editor.ts";
 import { originals, withYearTools, yearArchive } from "./research.ts";
 import type { Year } from "./story.ts";
+import type { Writer } from "./structured.ts";
 
-type Writer = ReturnType<typeof modelWriter>;
 type Study = z.infer<typeof ResearchStudy>;
 type Cache = ReturnType<typeof checkpoints>;
 const text = z.string().trim().min(1);

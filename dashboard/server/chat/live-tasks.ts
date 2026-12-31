@@ -1,5 +1,5 @@
 import { taskOf } from "../../../src/sessions/key.ts";
-import type { ChatParts } from "./deps.ts";
+import type { ChatParts } from "./parts.ts";
 import { fromWebsite } from "./timeline.ts";
 import type { ChatMessage, LiveEvent, ServerEvent } from "./types.ts";
 

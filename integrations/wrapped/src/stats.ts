@@ -1,5 +1,6 @@
 import { easternDateTime } from "../../../src/util/clock.ts";
-import type { Line } from "./story.ts";
+
+export type Line = { id: number; at: number; text: string; fromMe: boolean };
 
 const dayMs = 86400000;
 const span = (first: string, last: string) => (Date.parse(last) - Date.parse(first)) / dayMs + 1;

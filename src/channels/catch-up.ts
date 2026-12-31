@@ -1,8 +1,8 @@
 import type { ChatDb } from "../imessage/db.ts";
 import { formatHistoryLines } from "../imessage/history-format.ts";
-import type { HistoryLine } from "../imessage/history.ts";
 import { getMessagesBefore } from "../imessage/history.ts";
 import { listAttachments } from "../imessage/search.ts";
+import type { HistoryLine } from "../imessage/types.ts";
 import { runModelOneShot } from "../model/one-shot.ts";
 import type { ContactBook } from "../sessions/contacts.ts";
 import { recordSpend } from "../spend/ledger.ts";

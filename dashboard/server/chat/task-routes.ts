@@ -1,7 +1,8 @@
 import { Hono } from "hono";
 import { MISSING, PAGE, UNCLEAR } from "./answers.ts";
-import type { ChatEnv, ChatParts } from "./deps.ts";
+import type { ChatEnv } from "./deps.ts";
 import { numberIn } from "./guard.ts";
+import type { ChatParts } from "./parts.ts";
 import { taskConversation } from "./task-list.ts";
 
 /** The windows someone has opened, each about one thing. Writing in one is in own-routes.ts. */

@@ -40,7 +40,7 @@ import { onTheClock } from "./fit.ts";
 import { lastMade, madeIndex } from "./made.ts";
 import { VIBES, moodFor, readWeather } from "./mood.ts";
 import { METHOD_LABEL, compoundPairs, cookable, menu } from "./recipes.ts";
-import { MEALS, dinnersOf } from "./schedules.ts";
+import { dinnersOf } from "./schedules.ts";
 import { fold, live } from "./store.ts";
 
 import { type Assets, noAssets } from "./assets.ts";
@@ -62,6 +62,7 @@ import {
 } from "./site/panels.ts";
 import { recapPanel } from "./site/recap.ts";
 import { CSS, FONTS } from "./site/style.ts";
+import { MEALS } from "./types.ts";
 
 /**
  * Write the whole site to disk: the hub, a page per written recipe, the shelf

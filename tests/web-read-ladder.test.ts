@@ -11,14 +11,8 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { carriesSecret } from "../src/util/browse-log.ts";
-import {
-  type PageReader,
-  type ReadPage,
-  archiveReader,
-  pageHeader,
-  pdfToText,
-  webFetch,
-} from "../src/web/fetch.ts";
+import { archiveReader, pageHeader, pdfToText, webFetch } from "../src/web/fetch.ts";
+import type { PageReader, ReadPage } from "../src/web/page-reader.ts";
 import { safariReader } from "../src/web/safari-reader.ts";
 import { SiteRoutes } from "../src/web/site-routes.ts";
 

@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { BLOCK_LIMITS, countWords } from "../integrations/mirror/src/blocks.ts";
+import { UpdateInput } from "../integrations/mirror/src/content-input.ts";
 import { MirrorComponentSpecSchema } from "../integrations/mirror/src/protocol.ts";
-import { UpdateInput } from "../integrations/mirror/tools.ts";
 import { zodToJsonSchema } from "../src/mcp/zod-to-json.ts";
 
 const blocks = (children: unknown[], title?: string) =>
