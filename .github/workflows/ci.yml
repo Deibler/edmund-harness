@@ -152,9 +152,24 @@ jobs:
           bun install --frozen-lockfile
           (cd dashboard/user-web && bun install --frozen-lockfile --ignore-scripts)
           cp config.example.toml config.toml
+      - name: Times of the first shard's files
+        if: steps.changed.outputs.count != '0'
+        uses: actions/cache/restore@v6
+        with:
+          path: test-times/1.json
+          key: test-times-1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: test-times-1-
+      - name: Times of the second shard's files
+        if: steps.changed.outputs.count != '0'
+        uses: actions/cache/restore@v6
+        with:
+          path: test-times/2.json
+          key: test-times-2-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: test-times-2-
       - name: Run them, stopping and starting
         if: steps.changed.outputs.count != '0'
-        run: xargs bun scripts/test-stalls.ts --rounds=3 --workers=3 < ../changed-tests.txt
+        # Five workers on three cores: a third of them are held at any moment.
+        run: xargs bun scripts/test-stalls.ts --rounds=3 --workers=5 --timings=../test-times/1.json --timings=../test-times/2.json < ../changed-tests.txt
 
   static:
     name: typecheck, lint, unused code

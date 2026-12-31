@@ -11,6 +11,7 @@
  *   --seed=7          the first round's seed; each round adds one
  *   --share=0.35      how much of the time a process is held
  *   --workers=6       how many files side by side
+ *   --timings=<file>  the files' last times, to start with the slowest
  */
 import { spawn, spawnSync } from "node:child_process";
 
@@ -20,6 +21,7 @@ const flag = (name: string, fallback: number) => {
 };
 const files = process.argv.slice(2).filter((a) => !a.startsWith("--"));
 const rounds = flag("rounds", 1);
+const timings = process.argv.filter((a) => a.startsWith("--timings="));
 const share = flag("share", 0.35);
 const firstSeed = flag("seed", Math.floor(Math.random() * 1e6));
 
@@ -86,6 +88,7 @@ for (let round = 0; round < rounds; round++) {
       "test",
       `--parallel=${flag("workers", 6)}`,
       "--only-failures",
+      ...timings,
       ...(files.length > 0 ? files : ["./tests/", "./integrations/"]),
     ],
     {
