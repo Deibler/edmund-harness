@@ -9,7 +9,7 @@
  * was said meanwhile, texts and call speech alike.
  */
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spokenLines, threadGapReader } from "../src/boot/thread-gap.ts";
@@ -380,6 +380,13 @@ describe("the inbound pipeline", () => {
     for (const writes of ["await flushQueuedReply(", "openDelivery(", "state.markTurnStart("])
       expect([writes, turn.indexOf(writes) > enter]).toEqual([writes, true]);
     expect(turn).not.toContain("state.upsertSession(");
+    // What runs before it is the admission, which writes nothing of the kind.
+    const parts = join(import.meta.dir, "..", "src/channels/turn");
+    expect(readFileSync(join(parts, "admission.ts"), "utf8")).not.toMatch(
+      /upsertSession\(|markTurnStart\(|setClaudeSessionId\(/,
+    );
+    for (const file of readdirSync(parts))
+      expect(readFileSync(join(parts, file), "utf8")).not.toContain("transitionModelSession");
     expect(turn).not.toContain("transitionModelSession");
   });
 

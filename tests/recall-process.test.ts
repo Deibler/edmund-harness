@@ -299,8 +299,15 @@ describe("who holds the index", () => {
         "src/mcp/tools/semantic-recall.ts",
       ].sort(),
     );
-    for (const daemon of ["src/main.ts", "src/boot/wire-recall.ts"]) {
-      expect(readFileSync(join(REPO, daemon), "utf8")).not.toContain("recall-index");
-    }
+    // The daemon is main.ts and everything it is wired from, but for the process itself.
+    const daemon = ["src/main.ts", ...new Glob("src/boot/*.ts").scanSync(REPO)].filter(
+      (file) => !/recall-(index|process)\.ts$/.test(file),
+    );
+    expect(daemon.length).toBeGreaterThan(20);
+    for (const file of daemon)
+      expect([file, readFileSync(join(REPO, file), "utf8").includes("recall-index")]).toEqual([
+        file,
+        false,
+      ]);
   });
 });
