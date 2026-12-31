@@ -43,11 +43,11 @@ returns empty on rich-text bodies makes a delivered message look unsent; check
 
 ## Running the tests: in parallel, with `./` paths
 `bun run test` runs every test file in six worker processes (`--parallel`):
-about 32 s on the Mac mini (2026-12-31, 532 files, 6,850 tests; 58 s that
+about TIME s on the Mac mini (2026-12-31, 534 files, 6,850 tests; 58 s that
 morning, when 35 files waited for debounces and silences in real time). The
-files' times add up to about 150 s, so the wall time is bounded by that over
-six and by the slowest file, Wrapped's `service.test.ts` at 19 s, which is
-Chrome.
+wall time is bounded by the sum of the files' times over six, and by the
+slowest file. Tests that start Chrome are the slow ones: give them a file of
+their own (Wrapped's three share `_world.ts`).
 
 `bun run test:changed` runs only the files whose imports reach a file
 changed since `origin/main`; it cannot see a test that reads a source file
@@ -60,8 +60,10 @@ only there: in CI and in a worktree its whole-prompt half is skipped, and on
 2026-12-29 it had been failing here since a merge that passed everywhere else.
 
 CI runs the tests as two shards on Macs, each with a worker per core,
-balanced by the last run's file times, and the static checks, the front ends
-and the audit on Linux, all at once (`.github/workflows/ci.yml`). Every
+balanced by both shards' last file times, and the static checks, the front
+ends and the audit on Linux, all at once (`.github/workflows/ci.yml`). Each
+shard works out the split for itself, so the last job checks that every file
+ran in one of them. Every
 install starts from a cache of the downloads: a cold `bun install` took 12 s
 or 367 s depending on the registry that minute.
 

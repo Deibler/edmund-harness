@@ -17,7 +17,7 @@ concurrency:
 # three-core runner. The rest was downloads: `bun install` took 12 s or
 # 367 s and a dashboard install up to 425 s, depending on the registry that
 # minute. So the tests run as two shards, each with a worker per core
-# (--parallel), balanced and ordered by the last run's file times
+# (--parallel), balanced and ordered by the last runs' file times
 # (--timings), and every install starts from a cache of the downloads.
 #
 # Only the tests need a Mac (say, sips, afconvert, swiftc, the bridge's
@@ -72,20 +72,43 @@ jobs:
       # placeholder keys, every optional subsystem off.
       - name: Configure
         run: cp config.example.toml config.toml
-      # Each shard reads the newest file of times, and writes it back with its
-      # own files' times updated. A missing file only makes the split by count.
-      - name: Test file times
-        uses: actions/cache@v6
+      # Bun splits the files by how long each took. A shard measures only its
+      # own, so it saves those by themselves and reads the other's too. Until
+      # 2026-12-31 both read whichever was saved last, half the times were
+      # unknown, and one shard took twice as long as the other.
+      - name: Times of the first shard's files
+        uses: actions/cache/restore@v6
         with:
-          path: ${{ github.workspace }}/test-timings.json
-          key: test-timings-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
-          restore-keys: test-timings-
+          path: test-times/1.json
+          key: test-times-1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: test-times-1-
+      - name: Times of the second shard's files
+        uses: actions/cache/restore@v6
+        with:
+          path: test-times/2.json
+          key: test-times-2-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: test-times-2-
       # On one line: tests/test-invocation.test.ts reads it, to hold every
       # path to the ./ form.
       - name: Tests
         env:
           SHARD: ${{ matrix.shard }}
-        run: bun test --parallel --shard=$SHARD/2 --timings=../test-timings.json --update-timings ./tests/ ./integrations/
+          OTHER: ${{ matrix.shard == 1 && 2 || 1 }}
+        run: |
+          mkdir -p ../test-times
+          bun test --parallel --shard=$SHARD/2 --timings=../test-times/$SHARD.json --timings=../test-times/$OTHER.json --update-timings ./tests/ ./integrations/
+      - name: Keep this shard's times
+        uses: actions/cache/save@v6
+        with:
+          path: test-times/${{ matrix.shard }}.json
+          key: test-times-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Say which files ran
+        uses: actions/upload-artifact@v7
+        with:
+          name: ran-${{ matrix.shard }}
+          path: test-times/${{ matrix.shard }}.json
+          overwrite: true
+          retention-days: 1
 
   # A test that counts on the machine being quick passes when it is written and
   # fails weeks later in a change that never touched it. So the test files a
@@ -224,6 +247,19 @@ jobs:
           # Not run on a push to main: the pull request ran it.
           test "$STEADY" = success || test "$STEADY" = skipped || exit 1
           test "$TESTS" = success && test "$STATIC" = success && test "$FRONTENDS" = success
+      # Each shard works out the split for itself. Had they read different times,
+      # a file could be in neither, and nothing would say so.
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: ran-*
+          path: ran
+          merge-multiple: true
+      - name: Every test file ran in one shard or the other
+        run: |
+          jq -r '.files | keys[]' ran/*.json | sort > ran.txt
+          git ls-files 'tests/*.test.ts' 'integrations/*.test.ts' | sort > all.txt
+          diff all.txt ran.txt
 
   audit:
     name: dependency audit

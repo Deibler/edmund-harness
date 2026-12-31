@@ -51,7 +51,10 @@ function worker(extra: string[] = [], env: Record<string, string> = {}) {
 /** Keep the stand-in in one step of its turn until the test has done its part. */
 function heldAt(step: "think" | "tool" | "final") {
   const go = join(bin, `go-${n + 1}`);
-  return { env: { FAKE_HOLD_AT: step, FAKE_GO: go }, letGo: () => writeFileSync(go, "") };
+  // What a test says before the tool returns, it says once.
+  const told = step === "final" ? "0" : "1";
+  const env = { FAKE_HOLD_AT: step, FAKE_GO: go, FAKE_TOLD: told };
+  return { env, letGo: () => writeFileSync(go, "") };
 }
 
 /** Start a turn and resolve once its tool call is in flight. */

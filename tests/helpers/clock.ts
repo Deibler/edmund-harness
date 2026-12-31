@@ -15,7 +15,7 @@
  * real time: wait for what it does, with `until` (wait.ts). And a loop that
  * waits for `Date.now()` to move, without letting anything else run, never ends.
  */
-import { afterEach, beforeEach, jest } from "bun:test";
+import { afterEach, beforeEach, jest, setSystemTime } from "bun:test";
 
 /**
  * How long this process has really had to run, in microseconds. Every other
@@ -38,6 +38,15 @@ export async function inNoTime<T>(work: Promise<T>): Promise<T> {
   } finally {
     still--;
   }
+}
+
+/**
+ * The thread was held for this long. Every timer of up to `due` then runs at
+ * once, and before anything that arrived meanwhile is read, as after a real one.
+ */
+export function heldFor(ms: number, due: number): void {
+  setSystemTime(new Date(Date.now() + ms));
+  jest.advanceTimersByTime(due);
 }
 
 let running = 0;

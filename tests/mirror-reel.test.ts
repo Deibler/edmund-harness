@@ -24,7 +24,7 @@ import {
 import { MirrorStore } from "../integrations/mirror/src/store.ts";
 import type { Config } from "../src/config/config.ts";
 import { writeJsonState } from "../src/util/state-file.ts";
-import { onItsOwnClock } from "./helpers/clock.ts";
+import { inNoTime, onItsOwnClock } from "./helpers/clock.ts";
 import { hasFfmpeg, samplePhoto } from "./helpers/photo.ts";
 import { until } from "./helpers/wait.ts";
 
@@ -317,11 +317,10 @@ describe("showing", () => {
   });
 
   test(
-    "reaches the screen's end of the socket within 0.3 s of the call",
+    "reaches the screen's end of the socket at once, not at the next look",
     onItsOwnClock(async () => {
-      let connected = false;
-      let received: (at: number) => void = () => {};
-      const arrived = new Promise<number>((resolve) => {
+      let received: () => void = () => {};
+      const arrived = new Promise<void>((resolve) => {
         received = resolve;
       });
       const pi = Bun.serve({
@@ -331,9 +330,7 @@ describe("showing", () => {
         websocket: {
           message(ws, data) {
             const frame = JSON.parse(String(data));
-            if (frame.type === "snapshot") connected = true;
-            if (frame.type === "content_upsert" && frame.content.id === READY_ID)
-              received(performance.now());
+            if (frame.type === "content_upsert" && frame.content.id === READY_ID) received();
             ws.send(
               JSON.stringify({
                 v: 2,
@@ -354,10 +351,11 @@ describe("showing", () => {
         prepare: async () => ({ ok: false, why: "test", ms: 0 }),
       });
       bridge.start();
-      await until(() => connected);
-      const from = performance.now();
+      // It sends nothing else until the screen has confirmed the first snapshot.
+      await until(() => (bridge as unknown as { synced: boolean }).synced);
       showReadyScreen({ store, config, now: Date.now() }, "newsreel");
-      expect((await arrived) - from).toBeLessThan(300);
+      // No timer runs meanwhile: were it left to one, it would never arrive.
+      await inNoTime(arrived);
       ready.stop();
       bridge.stop();
       store.close();

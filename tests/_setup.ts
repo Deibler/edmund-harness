@@ -19,5 +19,6 @@ process.on("exit", () => rmSync(scratch, { recursive: true, force: true }));
 
 // Bun's own limit is 5 s. A test that takes 0.1 s here took 5.3 s on a CI
 // runner whose disk stopped for a moment (2026-12-31). One limit for every
-// test, long enough that only a broken one reaches it.
+// test, long enough that only a broken one reaches it. It holds for every file
+// with --parallel, as all the scripts run them; without it, for the first only.
 setDefaultTimeout(60_000);

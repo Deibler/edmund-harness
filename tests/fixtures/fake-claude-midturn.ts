@@ -9,6 +9,8 @@
  *
  * With FAKE_HOLD_AT it stays in that step (think, tool or final) until the file
  * FAKE_GO is there, however long the test takes over what it does meanwhile.
+ * With FAKE_TOLD its first tool does not return before that many messages have
+ * reached it: one that was written has still to be read.
  *
  * Each turn calls one "tool" that takes FAKE_TOOL_MS (default 300) unless the
  * message text is "notool", then spends FAKE_FINAL_MS writing its reply. A
@@ -22,6 +24,7 @@ const toolMs = Number(process.env.FAKE_TOOL_MS ?? 300);
 // The model writing its final reply after the tool returns: no tool in flight.
 const finalMs = Number(process.env.FAKE_FINAL_MS ?? 0);
 const sid = "fake-midturn";
+let told = Number(process.env.FAKE_TOLD ?? 0);
 async function step(name: "think" | "tool" | "final", ms: number): Promise<void> {
   if (process.env.FAKE_HOLD_AT !== name) return Bun.sleep(ms);
   while (!existsSync(process.env.FAKE_GO!)) await Bun.sleep(5);
@@ -63,6 +66,8 @@ async function runTurn(m: Msg): Promise<void> {
     });
     toolRunning = true;
     await step("tool", toolMs);
+    while (queued.length < told) await Bun.sleep(5);
+    told = 0;
     toolRunning = false;
     out({
       type: "user",

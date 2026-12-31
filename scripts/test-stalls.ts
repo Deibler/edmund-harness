@@ -12,7 +12,7 @@
  *   --share=0.35      how much of the time a process is held
  *   --workers=6       how many files side by side
  */
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 
 const flag = (name: string, fallback: number) => {
   const given = process.argv.find((a) => a.startsWith(`--${name}=`));
@@ -53,7 +53,7 @@ function below(root: number): number[] {
 }
 
 const held = new Map<number, number>();
-const signal = (pid: number, name: "SIGSTOP" | "SIGCONT") => {
+const signal = (pid: number, name: "SIGSTOP" | "SIGCONT" | "SIGKILL") => {
   try {
     process.kill(pid, name);
   } catch {
@@ -64,7 +64,12 @@ const letAllGo = () => {
   for (const pid of held.keys()) signal(pid, "SIGCONT");
   held.clear();
 };
-process.on("exit", letAllGo);
+let tests = 0;
+process.on("exit", () => {
+  letAllGo();
+  // Interrupted: they are in a session of their own and would go on.
+  if (tests) signal(-tests, "SIGKILL");
+});
 for (const s of ["SIGINT", "SIGTERM"] as const) process.on(s, () => process.exit(130));
 
 let failed = 0;
@@ -72,19 +77,30 @@ for (let round = 0; round < rounds; round++) {
   const seed = firstSeed + round;
   const random = randomFrom(seed);
   const began = Date.now();
-  const run = Bun.spawn(
+  // In a session of their own. In CI's, the three files that leave a process
+  // behind lost their worker to a SIGHUP in 6 of 9 runs. The system sends one to
+  // a group it takes for abandoned when a member of it is stopped.
+  const run = spawn(
+    process.execPath,
     [
-      process.execPath,
       "test",
       `--parallel=${flag("workers", 6)}`,
       "--only-failures",
       ...(files.length > 0 ? files : ["./tests/", "./integrations/"]),
     ],
-    { stdio: ["ignore", "inherit", "inherit"], env: { ...process.env, EDMUND_TEST_STALLS: "1" } },
+    {
+      stdio: ["ignore", "inherit", "inherit"],
+      env: { ...process.env, EDMUND_TEST_STALLS: "1" },
+      detached: true,
+    },
   );
+  tests = run.pid!;
+  let code: number | null = null;
   let over = false;
-  void run.exited.then(() => {
+  run.on("exit", (exited) => {
+    code = exited;
     over = true;
+    tests = 0;
   });
   let known: number[] = [];
   let looked = 0;
@@ -96,7 +112,7 @@ for (let round = 0; round < rounds; round++) {
       held.delete(pid);
     }
     if (now - looked > 250) {
-      known = below(run.pid);
+      known = below(run.pid!);
       looked = now;
     }
     // Held for 0.65 s on average, looked at every 0.02 s.
@@ -108,9 +124,9 @@ for (let round = 0; round < rounds; round++) {
     await Bun.sleep(20);
   }
   letAllGo();
-  if (run.exitCode !== 0) failed++;
+  if (code !== 0) failed++;
   console.log(
-    `round ${round + 1}/${rounds} seed=${seed}: ${run.exitCode === 0 ? "passed" : "FAILED"} in ${Math.round((Date.now() - began) / 1000)} s`,
+    `round ${round + 1}/${rounds} seed=${seed}: ${code === 0 ? "passed" : "FAILED"} in ${Math.round((Date.now() - began) / 1000)} s`,
   );
 }
 process.exit(failed > 0 ? 1 : 0);

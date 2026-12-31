@@ -1,21 +1,16 @@
 import { Database } from "bun:sqlite";
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { WrappedOverview } from "../../../dashboard/server/types.ts";
-import type { Config } from "../../../src/config/config.ts";
 import { CronStore } from "../../../src/cron/store.ts";
-import { DEFAULT_ACTIVE_HOURS_DM, GhostPrefsStore } from "../../../src/ghost/prefs.ts";
+import { GhostPrefsStore } from "../../../src/ghost/prefs.ts";
 import { IdeationObserver } from "../../../src/ideation/observer.ts";
-import { type PageCheck, PageChecker } from "../../../src/ideation/page-check.ts";
 import { draftDirectory, eraseIdeations } from "../../../src/ideation/portal.ts";
-import { serveIdeation } from "../../../src/ideation/serve.ts";
 import { pageStillToGive } from "../../../src/ideation/settle.ts";
 import { IdeationStore } from "../../../src/ideation/store.ts";
 import { ChatDb } from "../../../src/imessage/db.ts";
-import { ContactBook } from "../../../src/sessions/contacts.ts";
 import { StateStore } from "../../../src/sessions/store.ts";
 import { SmsStore } from "../../../src/sms/store.ts";
 import { homeWallClockMs } from "../../../src/util/clock.ts";
@@ -35,299 +30,40 @@ import {
 } from "../src/editor.ts";
 import { produce } from "../src/production.ts";
 import { considerReflections, reflectionSchema } from "../src/reflections.ts";
-import { type Theme, render, themes, withPlaybackCheck } from "../src/render.ts";
+import { render } from "../src/render.ts";
 import { originals, yearArchive } from "../src/research.ts";
-import { chapters, checkScenes, illustrate } from "../src/scenes.ts";
+import { checkScenes, illustrate } from "../src/scenes.ts";
 import { activityStats } from "../src/stats.ts";
 import { type Story, validate } from "../src/story.ts";
 import { structured } from "../src/structured.ts";
+import {
+  assessment,
+  book,
+  chat,
+  check,
+  config,
+  db,
+  directedReply,
+  dm,
+  exampleIcon,
+  exampleJpeg,
+  group,
+  groupStory,
+  illustratedMap,
+  inItsOwnWorld,
+  message,
+  now,
+  person,
+  plan,
+  reflectionNotes,
+  root,
+  sceneOrder,
+  sms,
+  story,
+  year,
+} from "./_world.ts";
 
-const dm = "imessage:dm:+15550102001";
-const group = "imessage:group:iMessage;+;chat123";
-const sms = "sms:dm:+15550102002";
-const year = 2023;
-const now = Date.now();
-const book = new ContactBook([]);
-let root: string;
-let config: Config;
-let chat: ChatDb;
-let db: Database;
-const assessment = {
-  discovery: "They set the start from a walker’s point of view.",
-  tension: "The shortest path skips the creek.",
-  practicalDifference: "A walk would tell them which route to draw.",
-};
-const reflectionNotes = {
-  observations: [
-    {
-      pattern: "They looked up the creek",
-      alternative: "Checking a date",
-      distinction: "Checking the course",
-      ids: [2, 7],
-    },
-    {
-      pattern: "They widened a path",
-      alternative: "Shorter trip",
-      distinction: "Room for a bike",
-      ids: [5, 10],
-    },
-  ],
-  candid: {
-    pattern: "The shortcut skips the creek",
-    alternative: "A commuter route",
-    distinction: "Considering the view",
-    ids: [4, 7],
-  },
-  advice: {
-    situation: "Choosing a route",
-    choice: "Walk it",
-    whyItFits: "Check the view",
-    beyondThisExample: "Allow room for a detour when you plan a trip.",
-    whenToLeaveItAlone: "A time limit",
-    ids: [5, 11, 7],
-  },
-  poorFit: "Private editorial observation for the writer.",
-};
-const story: Story = {
-  name: "Sam",
-  portrait: {
-    line: "You leave room on the map for the next person to find a way across.",
-    ids: [2, 10],
-  },
-  greeting: null,
-  opening: {
-    id: 1,
-    text: "Can we draw a map?",
-    caption: "Our first rough draft",
-    context: "The creek was missing from the trail guide.",
-  },
-  connection: {
-    title: "The bridge in pencil",
-    thought: "You checked the creek in the old atlas before drawing the bike path.",
-  },
-  topics: [
-    {
-      icon: "book",
-      title: "Field guides",
-      line: "You checked the creek against an old atlas.",
-      ids: [2, 3],
-    },
-    { icon: "maker", title: "Pencil marks", line: "The bridge moved three times.", ids: [4, 5] },
-    { icon: "outdoors", title: "New paths", line: "You added a path for bikes.", ids: [6, 7] },
-  ],
-  project: {
-    name: "Trail map",
-    title: "A map for the whole park",
-    meaning: "A pencil sketch grew into a guide you could follow from the library.",
-    events: [1, 4, 7, 10].map((id) => ({
-      id,
-      text: "Another path made it onto the map.",
-      excerpt: id === 1 ? null : `Work on the map ${id}`,
-    })),
-  },
-  closing: {
-    id: 11,
-    returnId: 1,
-    refrain: "Back to the creek.",
-    text: "They took the map home",
-    caption: "A good day",
-    note: "You kept a copy for the little library.",
-    wish: "Here’s to new paths next year.",
-  },
-  reflections: {
-    insights: [
-      {
-        title: "The creek moved first",
-        body: "You returned to the atlas when it was time to draw the path.",
-        ids: [2, 7],
-      },
-      {
-        title: "A pencil gave way to a bike",
-        body: "You started with a way across. Later you asked who could use it.",
-        ids: [5, 10],
-      },
-    ],
-    unseen: {
-      title: "A place to begin",
-      body: "You left a starting point for the next walker.",
-      turn: "I can see the care that took.",
-      ids: [2, 10],
-    },
-    candid: {
-      title: "The bend is worth keeping",
-      body: "Every shortcut you drew missed the creek.",
-      turn: "I’d keep a longer route for the view.",
-      ids: [4, 7],
-    },
-    advice: {
-      title: "Walk it with the map",
-      body: "The bridge moved three times.",
-      turn: "Try following the map from the library first.",
-      ids: [5, 11, 7],
-    },
-  },
-  preview: {
-    chapter: "project",
-    hook: "The creek map",
-    description: "I made this for the days you spent drawing every bend in the creek.",
-    alt: "A folded map with a trail winding across it.",
-  },
-  invitation: "I found the first version of your map.",
-};
-const sceneOrder = chapters(story).map((item) => item.chapter);
-const plan = {
-  findings: [
-    { observation: "The map returned", alternative: "Only the path changed", evidence: [1, 5, 10] },
-  ],
-  openingDetail: "A missing creek",
-  connection: "Drawing a map for the library",
-  complication: "The footbridge moved",
-  invitation: "Walk the route",
-  lastImage: "The atlas",
-};
-function directedReply(instruction: string) {
-  if (instruction.startsWith("Study the person")) return reflectionNotes;
-  if (
-    instruction.startsWith("As this conversation’s Edmund") ||
-    instruction.startsWith("As this conversation's Edmund")
-  ) {
-    if (instruction.includes("resolve the investigations"))
-      return {
-        throughline: plan.connection,
-        stop: false,
-        followUp: null,
-        decisions: [{ use: false, instruction: "Leave out" }],
-      };
-    return { assignments: [{ question: "Did the creek move?", leads: [1] }] };
-  }
-  if (instruction.startsWith("Investigate this one question"))
-    return { finding: "The paper changed", limitation: "No dates", ids: [1] };
-  if (instruction.startsWith("Try to refute")) return { verdict: "discard", reason: "No evidence" };
-}
-
-const illustratedMap = () => ({
-  scenes: [1, 3, 4, 2, 2, 4, 5, 11, 5, 10, 1, 4, 7, 10].map((id, i) => ({
-    id,
-    subject: "The map and its paths",
-    colors: ["#338681", "#b45842"],
-    shapes: [
-      [1, "M45 145 L330 140 L363 156 L90 171 Z"],
-      [6, "M65 36 L177 12 L235 40 L341 20 L327 154 L60 148 Z"],
-      [2, "M178 13 L234 40 V145 L170 145 Z"],
-      [4, `M82 76 Q${107 + 10 * i} 40 195 87 L300 135 L288 138 L130 76 Z`],
-      [3, "M253 63 H280 V97 H254 Z"],
-      [0, "M70 113 Q192 177 334 68"],
-    ],
-  })),
-});
-const exampleJpeg = () =>
-  new Bun.Image(
-    Buffer.from(
-      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFAAH/VscvDQAAAABJRU5ErkJggg==",
-      "base64",
-    ),
-  )
-    .resize(1200, 630, { fit: "fill" })
-    .jpeg()
-    .buffer();
-const exampleIcon = async () =>
-  new Bun.Image(await exampleJpeg()).resize(180, 180, { fit: "fill" }).png().buffer();
-const check = async (): Promise<PageCheck> => ({
-  ok: true,
-  problems: [],
-  screenshot: null,
-  pageHeight: 100,
-  screens: [],
-  density: null,
-});
-const groupStory = () =>
-  JSON.parse(
-    JSON.stringify(story, (k, v) =>
-      k === "id" || k === "returnId" ? v + 100 : k === "ids" ? v.map((n: number) => n + 100) : v,
-    ),
-  ) as Story;
-const person = "+15550102001";
-function message(id: number, room: number, at: number, own: boolean, text: string) {
-  db.run("INSERT INTO message VALUES (?,?,?,?,null,0,0,0)", [
-    id,
-    (at - ChatDb.APPLE_EPOCH_MS) * 1e6,
-    Number(own),
-    text,
-  ]);
-  db.run("INSERT INTO chat_message_join VALUES (?,?)", [room, id]);
-}
-beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), "wrapped-"));
-  config = {
-    paths: { data_dir: root, chat_db: join(root, "chat.db") },
-    contacts: [],
-    identity: { names: ["Edmund"] },
-    allowlist: { dm: [person, "+15550102002"], groups: ["iMessage;+;chat123"] },
-    security: { model_host_access: "full" },
-    sms: { enabled: true },
-    memory_recall: { enabled: false, index_db: "recall.sqlite" },
-    ideation: { enabled: true, people: ["*"] },
-    announcements: { window_days: 30, min_active_days: 12, min_tenure_days: 21 },
-    shelf: { origin: "https://example.com" },
-    brown_nose: { enabled: true },
-  } as unknown as Config;
-  const state = new StateStore(root);
-  const prefs = new GhostPrefsStore(root);
-  for (const key of [dm, group, sms]) {
-    state.upsertSession({
-      sessionKey: key,
-      chatGuid: key.split(":").slice(2).join(":"),
-      isGroup: Number(key === group),
-      lastInboundMs: now,
-      lastOutboundMs: now,
-      claudeSessionId: null,
-    });
-    prefs.upsert(key, {
-      defaultsIfNew: {
-        enabled: true,
-        activeHours: DEFAULT_ACTIVE_HOURS_DM,
-        timezone: "America/New_York",
-        weeklyCap: 3,
-      },
-    });
-  }
-  prefs.close();
-  state.close();
-  new SmsStore(root).close();
-  db = new Database(config.paths.chat_db);
-  db.exec(`PRAGMA journal_mode=WAL;
- CREATE TABLE chat (rowid INTEGER PRIMARY KEY,style INT,guid TEXT);
- CREATE TABLE handle (rowid INTEGER PRIMARY KEY,id TEXT);
- CREATE TABLE chat_handle_join(chat_id INTEGER,handle_id INTEGER);
- CREATE TABLE chat_message_join(chat_id INTEGER,message_id INTEGER);
- CREATE TABLE message(rowid INTEGER PRIMARY KEY,date INTEGER,is_from_me INTEGER,text TEXT,attributedBody BLOB,associated_message_type INTEGER,item_type INTEGER,date_retracted INTEGER);
- INSERT INTO handle VALUES (1,'+15550102001'),(2,'+15550102002');
- INSERT INTO chat VALUES (1,45,'any;-;+15550102001'),(2,43,'iMessage;+;chat123');
- INSERT INTO chat_handle_join VALUES (1,1),(2,1),(2,2);`);
-  for (const room of [1, 2]) {
-    const offset = (room - 1) * 100;
-    for (let m = 1; m <= 12; m++)
-      message(
-        offset + m,
-        room,
-        homeWallClockMs(year, m, 12, 10),
-        false,
-        (room === 2 ? "Edmund, " : "") +
-          (m === 1 ? story.opening.text : m === 11 ? story.closing.text : `Work on the map ${m}`),
-      );
-    for (let i = 0; i < 26; i++)
-      message(offset + 20 + i, room, now - (i + 1) * 86400000, false, "Edmund hello");
-  }
-  message(64, 1, homeWallClockMs(year, 2, 2), false, "Only in my private chat");
-  message(65, 2, homeWallClockMs(year, 2, 2), false, "Only among the humans");
-  message(66, 1, homeWallClockMs(year, 2, 2), true, "Only the assistant said this");
-  chat = new ChatDb(config.paths.chat_db);
-});
-afterEach(() => {
-  chat.close();
-  db.close();
-  rmSync(root, { recursive: true, force: true });
-});
+inItsOwnWorld();
 
 test("eligibility uses distinct active days and excludes group chatter, disabled sessions, opted out texts and impostors", () => {
   expect(
@@ -815,56 +551,6 @@ test("approved group delivery survives reload, requires the same audience and a 
   }
 });
 
-test.skipIf(!PageChecker.available())(
-  "all recipient themes pass the real sandboxed phone check",
-  async () => {
-    const page = validate(collect(config, group, year, now, false), groupStory());
-    const checker = await PageChecker.launch();
-    try {
-      for (const theme of Object.keys(themes) as Theme[]) {
-        const result = await checker.check(render(page, theme), {
-          settleMs: 300,
-          layout: "wrapped",
-        });
-        expect(result.problems).toEqual([]);
-      }
-    } finally {
-      await checker.close();
-    }
-  },
-);
-
-// A CI machine was slow with the fonts, and the last chapter was 20 px from
-// where the page had it: three good Wrappeds were turned down (2026-12-31).
-test.skipIf(!PageChecker.available())(
-  "a font that arrives late moves the chapters, and the page and its check both follow",
-  async () => {
-    const page = validate(collect(config, dm, year, now, false), story);
-    const html = render(page, "sky", [], checkScenes(story, illustratedMap()));
-    const first = (script: string) =>
-      html.replace("</body>", () => `<script>${script}</script></body>`);
-    const heard = first(`chapters[8].style.paddingBottom = "20px";
-      document.fonts.dispatchEvent(new Event("loadingdone"));
-      if (starts[9] !== chapters[9].offsetTop) throw new Error("the page did not follow");`);
-    // The check makes a canvas before it looks: the chapter grows under it.
-    const during = first(`const make = document.createElement.bind(document);
-      let grown = 0;
-      document.createElement = (tag) => {
-        chapters[8].style.paddingBottom = (grown += 20) + "px";
-        return make(tag);
-      };`);
-    const checker = await PageChecker.launch();
-    try {
-      for (const late of [heard, withPlaybackCheck(during, story.preview)]) {
-        const result = await checker.check(late, { settleMs: 300, layout: "wrapped" });
-        expect(result.problems).toEqual([]);
-      }
-    } finally {
-      await checker.close();
-    }
-  },
-);
-
 test("groups without proactive enrollment can receive a reply, an explicit opt-out takes precedence", () => {
   const prefs = new GhostPrefsStore(root);
   prefs.upsert(group, { enabled: false });
@@ -949,32 +635,6 @@ test("SMS group delivery is scoped to the group transcript and respects each mem
     sms.close();
   }
 });
-
-test.skipIf(!PageChecker.available())(
-  "manual preview requires a second read and modifications invalidate a reviewed version",
-  async () => {
-    const dir = join(root, "review");
-    mkdirSync(dir);
-    writeFileSync(join(dir, "story.json"), JSON.stringify(story));
-    writeFileSync(join(dir, "scenes.json"), JSON.stringify(illustratedMap()));
-    await wrapped(config, dm, year, dir, { action: "preview" });
-    const preview = await Bun.file(join(dir, "review.json")).json();
-    const op = {
-      action: "queue" as const,
-      approval: preview.versions.sky,
-      theme: "sky" as const,
-      when: "reply" as const,
-    };
-    await expect(wrapped(config, dm, year, dir, op)).rejects.toThrow("independent");
-    writeFileSync(join(dir, "review.json"), JSON.stringify({ ...preview, editor: "model" }));
-    const original = await Bun.file(join(dir, "sky.jpg")).bytes();
-    writeFileSync(join(dir, "sky.jpg"), await Bun.file(join(dir, "grooves.jpg")).bytes());
-    await expect(wrapped(config, dm, year, dir, op)).rejects.toThrow("exact page");
-    writeFileSync(join(dir, "sky.jpg"), original);
-    writeFileSync(join(dir, "sky.html"), "out of date");
-    await expect(wrapped(config, dm, year, dir, op)).rejects.toThrow("exact page");
-  },
-);
 
 test("a saved study freezes the start of the run but still reads edits inside the window", async () => {
   const dir = join(root, "cutoff");
@@ -1293,157 +953,6 @@ test("the illustrator must draw ten distinct scenes and use only the chapter's e
   bad.scenes[3]!.shapes[1] = [3, "</script>"];
   expect(() => checkScenes(story, bad)).toThrow("format");
 });
-
-test.skipIf(!PageChecker.available())(
-  "automatic mode sends only passing stories to the existing handoff and never publishes a rejected one",
-  async () => {
-    const store = new IdeationStore(root);
-    let permit = false;
-    let reviews = 0;
-    let deliverChecks = 0;
-    let edits = 0;
-    const newCaption = "Finding the creek on the map";
-    const write = async (instruction: string, input: unknown) => {
-      if (Array.isArray(input)) return { ids: input.map((line) => line.id) };
-      if (instruction.startsWith("You are an independent editor")) {
-        reviews++;
-        return { ...assessment, approved: true, issues: [] };
-      }
-      if (instruction.startsWith("Make a minimal copy edit")) {
-        edits++;
-        return { edits: [{ field: "opening.caption", value: newCaption }] };
-      }
-      if (instruction.startsWith("Find the story that might"))
-        return { ...plan, reconsidered: [2] };
-      if (instruction.startsWith("Find the story")) return plan;
-      const directed = directedReply(instruction);
-      if (directed) return directed;
-      if (instruction.startsWith("Illustrate"))
-        return {
-          scenes: (input as { chapters: { chapter: string }[] }).chapters.map(
-            ({ chapter }) => illustratedMap().scenes[sceneOrder.indexOf(chapter)]!,
-          ),
-        };
-      if (instruction.startsWith("Act as the final editor")) {
-        deliverChecks++;
-        expect(input).toMatchObject({
-          images: [
-            { chapter: "beginning", sourceIds: [1] },
-            { chapter: "interests", sourceIds: [2, 3, 4, 5, 6, 7] },
-            { chapter: "project", sourceIds: [1, 4, 7, 10] },
-            { chapter: "insights", sourceIds: [2, 7, 5, 10] },
-            { chapter: "unseen", sourceIds: [2, 10] },
-            { chapter: "candid", sourceIds: [4, 7] },
-            { chapter: "advice", sourceIds: [5, 11, 7] },
-            { chapter: "letter", sourceIds: [11, 1, 4, 7, 10] },
-            { chapter: "numbers", sourceIds: [1, 2, 3, 4, 5, 6, 7, 10, 11] },
-            { chapter: "replay", sourceIds: [1, 2, 3, 4, 5, 6, 7, 10, 11] },
-            ...[1, 4, 7, 10].map((id, i) => ({
-              chapter: `project still ${i + 1}`,
-              sourceIds: [id],
-            })),
-          ],
-        });
-        const grounded =
-          !permit || (input as { story: Story }).story.opening.caption === newCaption;
-        return {
-          grounded,
-          private: true,
-          personal: permit,
-          suitableForAudience: true,
-          warm: true,
-          issues: !permit
-            ? ["The map needs a more specific detail."]
-            : grounded
-              ? []
-              : ["Check the opening caption."],
-        };
-      }
-      return story;
-    };
-    try {
-      const op = { action: "auto", theme: "sky", when: "reply" } as const;
-      await expect(wrapped(config, dm, year, join(root, "declined"), op, write)).rejects.toThrow(
-        "The map needs a more specific detail.",
-      );
-      expect(store.listForSession(dm)).toHaveLength(0);
-      expect(edits).toBe(0);
-      permit = true;
-      const approved = join(root, "approved");
-      await wrapped(config, dm, year, approved, op, write);
-      const page = store.lastForThread(dm, "wrapped-2023")!;
-      expect(page.status).toBe("ready");
-      expect(page.deliveredMs).toBeNull();
-      const html = await Bun.file(join(approved, "sky.html")).text();
-      expect(html).toContain(newCaption);
-      expect([reviews, deliverChecks, edits]).toEqual([3, 3, 1]);
-      expect(html).toContain('id="scenes"');
-      expect(html).not.toContain("The map and its paths");
-      const get = (path: string, method = "GET") =>
-        serveIdeation(
-          new Request(path, {
-            method,
-            headers: { "User-Agent": "facebookexternalhit/1.1 Facebot Twitterbot/1.0" },
-          }),
-          root,
-          store,
-        )!;
-      const url = page.url!;
-      const response = get(url);
-      expect(response.status).toBe(200);
-      const published = await response.text();
-      const head = published.split("</head>")[0]!;
-      const og = Object.fromEntries(
-        [...head.matchAll(/<meta property="og:([^"]+)" content="([^"]*)">/g)].map((m) => [
-          m[1],
-          m[2],
-        ]),
-      );
-      expect(og).toMatchObject({
-        title: "Sam’s 2023 · The creek map",
-        description: story.preview.description,
-        url,
-        type: "website",
-        site_name: "Edmund",
-        image: `${url}thumb.jpg`,
-        "image:type": "image/jpeg",
-        "image:alt": story.preview.alt,
-        "image:width": "1200",
-        "image:height": "630",
-      });
-      expect(head).not.toContain(story.opening.text);
-      expect(head).not.toContain(story.invitation);
-      expect(head).not.toContain(person);
-      expect(head.indexOf("og:title")).toBeLessThan(head.indexOf("<style>"));
-      expect(Buffer.byteLength(published)).toBeLessThan(1_000_000);
-      const image = get(og.image!);
-      expect(image.headers.get("Content-Type")).toBe("image/jpeg");
-      const jpeg = Buffer.from(await image.arrayBuffer());
-      expect(await new Bun.Image(jpeg).metadata()).toMatchObject({
-        format: "jpeg",
-        width: 1200,
-        height: 630,
-      });
-      expect(jpeg.equals(await Bun.file(join(approved, "sky.jpg")).bytes())).toBe(true);
-      expect(jpeg.equals(await Bun.file(join(approved, "paper.jpg")).bytes())).toBe(false);
-      expect(head).toContain(`href="${url}icon.png"`);
-      const icon = get(`${url}icon.png`);
-      expect(await new Bun.Image(await icon.arrayBuffer()).metadata()).toMatchObject({
-        format: "png",
-        width: 180,
-        height: 180,
-      });
-      expect(get(og.image!, "HEAD").status).toBe(200);
-      expect(store.get(page.id)?.opens).toBe(0);
-      expect(store.listUndelivered().map((p) => p.id)).toEqual([page.id]);
-      store.withdraw(page.id, "Test link removal");
-      expect(get(og.image!).status).toBe(404);
-      expect(get(`${url}icon.png`).status).toBe(404);
-    } finally {
-      store.close();
-    }
-  },
-);
 
 test("Right away requires the current individual approval and proactive delivery", async () => {
   const jobs: string[][] = [];
@@ -1886,86 +1395,3 @@ test("a rejected draft goes back with its evidence, prior text and editor feedba
   expect(revisions).toBe(3);
   expect(await Bun.file(join(root, "revision", "review.json")).exists()).toBe(false);
 });
-
-test.skipIf(!PageChecker.available())(
-  "a long story passes phone and artwork checks before Right away queues one immediate offer",
-  async () => {
-    const dir = join(root, "long-story");
-    mkdirSync(dir);
-    const long = structuredClone(story);
-    long.greeting = null;
-    for (const topic of long.topics) {
-      topic.line =
-        "You kept coming back to draw in the little paths between the meadows and the footbridge on the other side of the creek.";
-    }
-    for (const event of long.project.events) {
-      event.text =
-        "You tried fitting one last footpath on the page and added pencil marks along the other side of the creek.";
-    }
-    long.project.title = "The trail leading to the little footbridge";
-    writeFileSync(join(dir, "story.json"), JSON.stringify(long));
-    writeFileSync(join(dir, "scenes.json"), JSON.stringify(illustratedMap()));
-    let reviews = 0;
-    await wrapped(
-      config,
-      dm,
-      year,
-      dir,
-      { action: "review", keepArtwork: true },
-      async (instruction) => {
-        reviews++;
-        if (instruction.startsWith("You are an independent editor"))
-          return { ...assessment, approved: true, issues: [] };
-        if (instruction.startsWith("Act as the final editor"))
-          return {
-            grounded: true,
-            private: true,
-            personal: true,
-            suitableForAudience: true,
-            warm: true,
-            issues: [],
-          };
-        throw new Error("Unexpected re-generation");
-      },
-    );
-    expect(reviews).toBe(2);
-    const proof = await Bun.file(join(dir, "review.json")).json();
-    expect(proof.editor).toBe("model");
-    const op = {
-      action: "queue",
-      theme: "sky",
-      approval: proof.versions.sky,
-      when: "now",
-    } as const;
-    const prefs = new GhostPrefsStore(root);
-    const jobs = new CronStore(root);
-    const store = new IdeationStore(root);
-    try {
-      prefs.upsert(dm, { activeHours: [] });
-      await expect(wrapped(config, dm, year, dir, { ...op, when: "direct" })).rejects.toThrow(
-        "No available delivery window",
-      );
-      await expect(
-        wrapped(config, dm, year, dir, { ...op, approval: proof.versions.paper }),
-      ).rejects.toThrow("exact page");
-      config.brown_nose.enabled = false;
-      await expect(wrapped(config, dm, year, dir, op)).rejects.toThrow("Proactive delivery");
-      expect(jobs.listActive(dm)).toHaveLength(0);
-      config.brown_nose.enabled = true;
-      await wrapped(config, dm, year, dir, op);
-      const pending = jobs.listActive(dm);
-      expect(pending).toHaveLength(1);
-      const job = pending[0]!;
-      expect(job.schedule.kind).toBe("once");
-      expect(job.nextFireMs).toBe(job.createdAt);
-      expect(pageStillToGive(config, dm, job.systemEvent, chat)).toBe(true);
-      expect(store.lastForThread(dm, `wrapped-${year}`)?.deliveredMs).toBeNull();
-      prefs.upsert(dm, { enabled: false });
-      expect(pageStillToGive(config, dm, job.systemEvent, chat)).toBe(false);
-    } finally {
-      store.close();
-      jobs.close();
-      prefs.close();
-    }
-  },
-);
