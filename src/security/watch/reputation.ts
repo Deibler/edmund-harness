@@ -114,34 +114,78 @@ const HOSTING =
 
 type AsnTable = Ranges & { asns: Uint32Array; names: Map<number, string> };
 
-/** Parse the address-to-network table: start, end, network number, country, name. */
-export function parseAsnTable(tsv: string): AsnTable {
-  const starts: number[] = [];
-  const ends: number[] = [];
-  const asns: number[] = [];
+const TAB = 9;
+const NEWLINE = 10;
+const DOT = 46;
+const ZERO = 48;
+const NINE = 57;
+/** `1.0.0.0`, a tab, `1.0.0.0`, a tab, `1`, a tab and the end of the line. */
+const MIN_LINE = 19;
+
+/**
+ * Parse the address-to-network table: start, end, network number, country,
+ * name. From its bytes: it is 38 MB, and splitting that into strings held the
+ * daemon's thread for a quarter of a second at every start. Only the names are
+ * made into text, one for each network.
+ */
+export function parseAsnTable(tsv: Buffer): AsnTable {
+  // A line is never shorter than this, so there are never more networks.
+  const most = Math.ceil(tsv.length / MIN_LINE);
+  const starts = new Uint32Array(most);
+  const ends = new Uint32Array(most);
+  const asns = new Uint32Array(most);
   const names = new Map<number, string>();
-  for (const line of tsv.split("\n")) {
-    const [a, b, asnText, , name] = line.split("\t");
-    const start = ipv4ToInt(a ?? "");
-    const end = ipv4ToInt(b ?? "");
-    const asn = Number(asnText);
+  let n = 0;
+  let at = 0;
+  while (at < tsv.length) {
+    // Three numbers, the first two of them addresses: four parts under 256.
+    const line = at;
+    let field = 0;
+    let value = 0;
+    let part = 0;
+    let digits = 0;
+    let dots = 0;
+    for (; field < 3 && at < tsv.length; at++) {
+      const c = tsv[at]!;
+      if (c >= ZERO && c <= NINE) {
+        part = part * 10 + c - ZERO;
+        digits++;
+        if (field < 2 && (digits > 3 || part > 255)) break;
+      } else if (c === DOT && field < 2 && digits > 0 && dots < 3) {
+        value = value * 256 + part;
+        part = 0;
+        digits = 0;
+        dots++;
+      } else if (c === TAB && digits > 0 && (field === 2 || dots === 3)) {
+        value = value * 256 + part;
+        if (field === 0) starts[n] = value;
+        else if (field === 1) ends[n] = value;
+        else asns[n] = part;
+        field++;
+        value = 0;
+        part = 0;
+        digits = 0;
+        dots = 0;
+      } else break;
+    }
+    const next = tsv.indexOf(NEWLINE, field === 3 ? at : line);
+    const end = next < 0 ? tsv.length : next;
+    const asn = asns[n]!;
     // Network 0 is "not announced by anyone".
-    if (start === null || end === null || !asn) continue;
-    starts.push(start);
-    ends.push(end);
-    asns.push(asn);
-    if (name && !names.has(asn)) names.set(asn, name.trim());
+    if (field === 3 && asn > 0) {
+      n++;
+      if (!names.has(asn)) {
+        const [, name] = tsv.toString("utf8", at, end).split("\t");
+        if (name) names.set(asn, name.trim());
+      }
+    }
+    at = end + 1;
   }
-  return {
-    starts: Uint32Array.from(starts),
-    ends: Uint32Array.from(ends),
-    asns: Uint32Array.from(asns),
-    names,
-  };
+  return { starts: starts.slice(0, n), ends: ends.slice(0, n), asns: asns.slice(0, n), names };
 }
 
 export class Reputation {
-  private lists: [name: string, ranges: Ranges][] = [];
+  private lists = new Map<string, Ranges>();
   private tor: Ranges = { starts: new Uint32Array(), ends: new Uint32Array() };
   private asn: AsnTable | null = null;
   /** What was loaded, for the log. */
@@ -153,22 +197,27 @@ export class Reputation {
     this.reload();
   }
 
-  /** Read whatever lists are in the folder. A missing list is simply not consulted. */
-  reload(): void {
-    this.lists = [];
-    this.unreadable = [];
+  /**
+   * Read the lists that are in the folder, or only those named: each of the
+   * four is replaced on a day's clock of its own, and the big one takes a while.
+   * A missing list is simply not consulted.
+   */
+  reload(names: readonly string[] = REPUTATION_SOURCES.map((s) => s.name)): void {
+    this.unreadable = this.unreadable.filter((u) => !names.includes(u.name));
     for (const source of REPUTATION_SOURCES) {
+      if (!names.includes(source.name)) continue;
+      this.lists.delete(source.name);
       const path = join(this.dir, source.file);
       if (!existsSync(path)) continue;
       try {
         if (source.name === "asn") {
-          this.asn = parseAsnTable(gunzipSync(readFileSync(path)).toString("utf8"));
+          this.asn = parseAsnTable(gunzipSync(readFileSync(path)));
           this.loaded.asn = this.asn.starts.length;
         } else {
           const ranges = parseNetset(readFileSync(path, "utf8"));
           this.loaded[source.name] = ranges.starts.length;
           if (source.name === "tor-exit") this.tor = ranges;
-          else this.lists.push([source.name, ranges]);
+          else this.lists.set(source.name, ranges);
         }
       } catch (err) {
         // Not consulted until the next download replaces it, and said so.
@@ -181,9 +230,10 @@ export class Reputation {
     const n = ipv4ToInt(ip);
     const none: Standing = { listed: [], asn: null, org: "", network: "unknown" };
     if (n === null || NOT_PUBLIC.some(([s, e]) => n >= s && n <= e)) return none;
-    const listed = this.lists
-      .filter(([, ranges]) => inRanges(ranges, n) >= 0)
-      .map(([name]) => name);
+    const listed = REPUTATION_SOURCES.map((s) => s.name as string).filter((name) => {
+      const ranges = this.lists.get(name);
+      return ranges !== undefined && inRanges(ranges, n) >= 0;
+    });
     const tor = inRanges(this.tor, n) >= 0;
     let asn: number | null = null;
     let org = "";

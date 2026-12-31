@@ -33,6 +33,10 @@ export type HistoryLine = {
  * exchange soured from there, and the whole spiral traces back to a missing
  * join rather than to temperament.
  *
+ * Bounded and ordered by the join's own column: it is the message's rowid, and
+ * the join is indexed on it. Named as `m.ROWID` it read and sorted the whole
+ * conversation for every page of it, 90 ms on the longest (2026-12-31).
+ *
  * Tapback types are 2000-3099; `associated_message_guid` carries an optional
  * `p:0/` or `bp:` protocol prefix, so the join strips it.
  */
@@ -56,8 +60,8 @@ const HISTORY_SQL = `
          ON m.associated_message_type BETWEEN 2000 AND 3099
         AND tgt.guid = replace(replace(m.associated_message_guid, 'p:0/', ''), 'bp:', '')
   LEFT JOIN handle th        ON th.ROWID = tgt.handle_id
-  WHERE c.guid = ? AND m.ROWID < ?
-  ORDER BY m.ROWID DESC
+  WHERE c.guid = ? AND cmj.message_id < ?
+  ORDER BY cmj.message_id DESC
   LIMIT ?
 `;
 

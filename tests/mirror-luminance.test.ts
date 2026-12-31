@@ -17,7 +17,7 @@ describe("image luminance", () => {
     // beside the model. White page, thin ink — the exact thing that becomes a
     // lit rectangle if it is treated as a photograph.
     if (!(await Bun.file(PAPER).exists())) return;
-    expect(measuredTreatment(PAPER)).toBe("chart");
+    expect(await measuredTreatment(PAPER)).toBe("chart");
   });
 
   test("calls a photograph a photograph", async () => {
@@ -26,12 +26,12 @@ describe("image luminance", () => {
     // lives in a gitignored scratch directory and is not mine to commit. CI
     // therefore proves the decoder and the paper case; this one runs here.
     if (!(await Bun.file(PHOTO).exists())) return;
-    expect(measuredTreatment(PHOTO)).toBe("photo");
+    expect(await measuredTreatment(PHOTO)).toBe("photo");
   });
 
   test("decides on white AREA, not on the average", async () => {
     if (!(await Bun.file(PHOTO).exists())) return;
-    const photo = luminanceProfile(PHOTO);
+    const photo = await luminanceProfile(PHOTO);
     expect(photo).not.toBeNull();
     if (!photo) return;
 
@@ -44,10 +44,10 @@ describe("image luminance", () => {
     expect(photo.white).toBeLessThan(0.1);
   });
 
-  test("says nothing rather than guessing when it cannot measure", () => {
+  test("says nothing rather than guessing when it cannot measure", async () => {
     // Null is not "photo". A caller with its own reason to believe one or the
     // other must not have that overwritten by a guess wearing the same type.
-    expect(measuredTreatment("/nonexistent/definitely-not-here.png")).toBeNull();
-    expect(luminanceProfile("/nonexistent/definitely-not-here.png")).toBeNull();
+    expect(await measuredTreatment("/nonexistent/definitely-not-here.png")).toBeNull();
+    expect(await luminanceProfile("/nonexistent/definitely-not-here.png")).toBeNull();
   });
 });

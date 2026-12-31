@@ -65,10 +65,6 @@ const ALLOWED: Record<string, { calls: number; why: string }> = {
     calls: 1,
     why: "makes the web-call TLS certificate once, when it is missing",
   },
-  "integrations/mirror/src/luminance.ts": {
-    calls: 1,
-    why: "`sips` on an image staged for the mirror; ran in the tool process in the records",
-  },
   "integrations/printer/src/makerworld.ts": {
     calls: 2,
     why: "the daemon imports only `boundPrinterName`, which does not spawn; downloads run in the tool process",

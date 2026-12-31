@@ -107,7 +107,61 @@ describe("reputation, from lists kept on this machine", () => {
     // Never an outside visitor, whatever a list says.
     expect(reputation.lookup("192.168.1.10")).toEqual(NOBODY);
     expect(reputation.lookup("2001:db8::1")).toEqual(NOBODY);
-    expect(parseAsnTable("1.2.3.0\t1.2.3.255\t0\tNone\tNot routed").starts.length).toBe(0);
+    expect(
+      parseAsnTable(Buffer.from("1.2.3.0\t1.2.3.255\t0\tNone\tNot routed")).starts.length,
+    ).toBe(0);
+  });
+
+  test("the address table is read by line, and a line that is not one is left out", () => {
+    const table = parseAsnTable(
+      Buffer.from(
+        [
+          "1.0.0.0\t1.0.0.255\t13335\tUS\tFIRST - Name, Inc.",
+          "1.0.1.0\t1.0.3.255\t0\tNone\tNot routed",
+          "",
+          "garbage",
+          "300.0.0.0\t1.0.3.255\t5\tUS\tNO",
+          "1.2.3\t1.2.3.255\t5\tUS\tNO",
+          "1.2.3.4.5\t1.2.3.255\t5\tUS\tNO",
+          "1.2.3.0\t1.2.3.255\tx7\tUS\tNO",
+          "2001:db8::\t2001:db8::ff\t5\tUS\tNO",
+          "2.0.0.0\t2.0.0.255\t13335\tUS\tA later name is not taken",
+          "3.0.0.0\t3.0.0.255\t7\tFR",
+          "223.255.255.0\t223.255.255.255\t4294967295\tFR\tTélécom\r",
+        ].join("\n"),
+      ),
+    );
+    const at = (ip: string) => ipv4ToInt(ip)!;
+    expect([...table.starts]).toEqual(["1.0.0.0", "2.0.0.0", "3.0.0.0", "223.255.255.0"].map(at));
+    expect([...table.ends]).toEqual(
+      ["1.0.0.255", "2.0.0.255", "3.0.0.255", "223.255.255.255"].map(at),
+    );
+    expect([...table.asns]).toEqual([13335, 13335, 7, 4294967295]);
+    expect([...table.names]).toEqual([
+      [13335, "FIRST - Name, Inc."],
+      [4294967295, "Télécom"],
+    ]);
+    expect(parseAsnTable(Buffer.alloc(0)).starts.length).toBe(0);
+  });
+
+  test("only the list that was replaced is read again", () => {
+    const dir = join(root, "reload-one");
+    mkdirSync(dir, { recursive: true });
+    const write = (tor: string, drop: string) => {
+      writeFileSync(join(dir, "tor-exits.txt"), `${tor}\n`);
+      writeFileSync(join(dir, "spamhaus-drop.txt"), `${drop}\n`);
+    };
+    write("198.51.100.9", "203.0.113.0/24");
+    const reputation = new Reputation(dir);
+    write("198.51.100.10", "192.0.2.0/24");
+    reputation.reload(["tor-exit"]);
+    expect(reputation.lookup("198.51.100.10").listed).toEqual(["tor-exit"]);
+    expect(reputation.lookup("198.51.100.9").listed).toEqual([]);
+    expect(reputation.lookup("203.0.113.5").listed).toEqual(["spamhaus-drop"]);
+    expect(reputation.lookup("192.0.2.5").listed).toEqual([]);
+    reputation.reload();
+    expect(reputation.lookup("192.0.2.5").listed).toEqual(["spamhaus-drop"]);
+    expect(reputation.lookup("203.0.113.5").listed).toEqual([]);
   });
 
   test("a list is fetched when it is missing or a day old, and what failed is said", async () => {

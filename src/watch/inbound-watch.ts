@@ -205,7 +205,7 @@ export class InboundWatch {
     const fetcher = this.deps.fetch ?? fetch;
     const { replaced, failed } = await refreshReputation(this.dir, fetcher, this.now());
     if (replaced.length > 0 || !existsSync(selfFile(this.deps.dataDir))) {
-      this.reputation.reload();
+      this.reputation.reload(replaced);
       log.info("watch", "reputation lists loaded", this.reputation.loaded);
     }
     for (const f of failed) {
