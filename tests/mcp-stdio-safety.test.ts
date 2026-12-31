@@ -4,8 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const runMcpStdioSmoke = process.env.RUN_MCP_STDIO_SMOKE === "1";
-
 /**
  * stdout is the JSON-RPC transport in a stdio MCP server. A stray console.log
  * in a tool handler used to land directly in that stream. These tests pin the
@@ -88,7 +86,7 @@ describe("protectStdout", () => {
     }
   });
 
-  describe.if(runMcpStdioSmoke)("process smoke", () => {
+  describe("process smoke", () => {
     test("MCP server emits only JSON-RPC frames on stdout", async () => {
       // End-to-end: drive a real SDK server over stdio with an initialize +
       // tools/list, and assert every stdout line parses as JSON. The fixture
@@ -158,12 +156,6 @@ describe("protectStdout", () => {
       });
       expect(nonJson).toEqual([]);
       expect(stdout).not.toContain("stdio fixture startup diagnostic");
-    });
-  });
-
-  describe.if(!runMcpStdioSmoke)("process smoke", () => {
-    test("skipped — set RUN_MCP_STDIO_SMOKE=1 to run the subprocess framing check", () => {
-      expect(true).toBe(true);
     });
   });
 });

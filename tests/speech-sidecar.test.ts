@@ -153,12 +153,6 @@ describe.if(runLiveSynthesis)("SpeechSidecar synthesis", () => {
   );
 });
 
-describe.if(!runLiveSynthesis)("SpeechSidecar synthesis", () => {
-  test("skipped — set RUN_KOKORO_SMOKE=1 after installing Kokoro to run the live sidecar", () => {
-    expect(existsSync("/")).toBe(true);
-  });
-});
-
 describe("SpeechSidecar idle unload", () => {
   // A stand-in interpreter that does the sidecar's boot handshake and then
   // waits, so the lifecycle can be tested without Kokoro installed.

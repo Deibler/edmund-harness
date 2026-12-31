@@ -45,13 +45,14 @@ open leave child processes' piped output empty. `tests/_setup.ts` is preloaded t
 `bunfig.toml` and points the sandbox root at a temporary directory, because
 tests once wrote hundreds of fake proactive decisions into live telemetry.
 
-Some suites are opt in through environment variables because they need a
-live model, a speech model or a worker process: `RUN_GHOST_SMOKE`,
-`RUN_KOKORO_SMOKE`, `RUN_MCP_STDIO_SMOKE`, `RUN_WORKER_SMOKE`.
+Some tests are opt in through environment variables because they call a live
+model, load the speech model or record the screen: `RUN_GHOST_SMOKE`,
+`RUN_WORKER_SMOKE`, `RUN_KOKORO_SMOKE`, `EDMUND_LIVE_SCREEN`. Others skip on a
+machine without what they need, such as ffmpeg, `pdftotext` or opencode.
 
-A handful of tests are known to fail on a clean baseline or to flap under
-parallel load. The list lives in `CLAUDE.md`. Compare the failing set to that
-list; do not compare counts, because the baseline itself varies between runs.
+No test is known to fail now and then. One that fails on a change that did not
+touch it has a fault: run its file with `bun run test:stalls`, which stops the
+test processes at random moments, and do not just run it again.
 
 Two habits that matter more here than usual:
 
