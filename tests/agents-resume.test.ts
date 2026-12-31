@@ -197,6 +197,25 @@ describe("a run that is cut off is not a run that failed", () => {
     expect(existsSync(a.resultPath)).toBe(false);
   }, 20_000);
 
+  test("a runner that breaks settles its run and stops its CLI", async () => {
+    const f = fixture();
+    const a = f.add();
+    // Something nobody catches, in the runner and not in the CLI it starts.
+    const breaks = join(tmp("breaks-"), "breaks.ts");
+    writeFileSync(
+      breaks,
+      `if (process.argv[1]?.endsWith("agent-runner.ts"))
+         setTimeout(() => { throw new Error("a bug in the runner"); }, 1500);`,
+    );
+    const r = run(f, a, "hang", { BUN_OPTIONS: `--preload ${breaks}` });
+    await r.started();
+    expect(await r.exited).toBe(1);
+    const row = f.store.get(a.id)!;
+    expect(row.status).toBe("failed");
+    expect(row.stopReason).toContain("a bug in the runner");
+    expect(f.completions()).toHaveLength(1);
+  }, 20_000);
+
   test("the CLI's exit seen first, on a run already marked cut off, settles nothing", async () => {
     const f = fixture();
     const a = f.add();

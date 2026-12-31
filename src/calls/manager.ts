@@ -22,6 +22,7 @@ import {
   unbindVoice,
 } from "../sessions/call-binding.ts";
 import type { SessionKey } from "../sessions/key.ts";
+import { every } from "../util/every.ts";
 import { genId } from "../util/ids.ts";
 import { log } from "../util/log.ts";
 import { callEnvelopeBlock } from "./envelope.ts";
@@ -310,7 +311,7 @@ export class CallManager {
         diedMidCall: unfinished > 0,
       });
     }
-    this.poller = setInterval(() => void this.drainQueues(), this.deps.settings.pollMs);
+    this.poller = every(this.deps.settings.pollMs, "drain call queues", () => this.drainQueues());
   }
 
   async stop(): Promise<void> {
@@ -567,9 +568,10 @@ export class CallManager {
     live.lastActivityAt = live.record.answeredAtMs;
     this.deps.store.markAnswered(live.record.id, live.record.answeredAtMs);
     if (this.deps.settings.quietCheckMs > 0) {
-      live.quietTimer = setInterval(
-        () => this.checkQuiet(live),
+      live.quietTimer = every(
         Math.max(20, Math.min(1_000, this.deps.settings.quietCheckMs / 4)),
+        "leave a quiet call",
+        () => this.checkQuiet(live),
       );
       live.quietTimer.unref?.();
     }

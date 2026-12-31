@@ -1,4 +1,5 @@
 import type { Config } from "../config/config.ts";
+import { withoutRetryMark } from "../cron/retry-marker.ts";
 import type { CronStore } from "../cron/store.ts";
 import type { ChatDb } from "../imessage/db.ts";
 import { dmChatGuid, getGroupParticipants, handleExists } from "../imessage/participants.ts";
@@ -556,7 +557,7 @@ function replyInstruction(name: string, replyTo: RelayReplyTo | undefined): stri
  */
 export function parseInboundDepth(envelope: string | null | undefined): number {
   if (!envelope) return 0;
-  const m = envelope.match(RELAY_HEADER_RX);
+  const m = withoutRetryMark(envelope).match(RELAY_HEADER_RX);
   if (!m || !m[2]) return 0;
   const n = Number.parseInt(m[2], 10);
   return Number.isFinite(n) && n >= 0 ? n : 0;

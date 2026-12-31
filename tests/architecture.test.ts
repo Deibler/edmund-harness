@@ -31,10 +31,20 @@ const REPO = join(import.meta.dir, "..");
 
 /** Bottom first. A module may import from any layer above its own in this list. */
 const LAYERS: { name: string; modules: string[] }[] = [
-  { name: "foundation", modules: ["config", "db", "jev", "portal", "tools", "util"] },
+  { name: "foundation", modules: ["config", "db", "jev", "tools", "util"] },
   {
     name: "state and local services",
-    modules: ["concierge", "media", "refresh", "sessions", "shelf", "spend", "voice", "web"],
+    modules: [
+      "concierge",
+      "media",
+      "portal",
+      "refresh",
+      "sessions",
+      "shelf",
+      "spend",
+      "voice",
+      "web",
+    ],
   },
   {
     name: "transports and registries",

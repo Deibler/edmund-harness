@@ -1,5 +1,6 @@
 import type { Config } from "../config/config.ts";
 import { loadPortalSecret } from "../portal/token.ts";
+import { every } from "../util/every.ts";
 import { log } from "../util/log.ts";
 import { type AccessStore, accessFor } from "./access.ts";
 import { signInNotice } from "./note.ts";
@@ -40,7 +41,7 @@ export class SignInNotices {
   constructor(private readonly opts: SignInNoticesOptions) {}
 
   start(): void {
-    this.timer ??= setInterval(() => void this.sendOwed(), EVERY_MS);
+    this.timer ??= every(EVERY_MS, "send sign-in notices", () => this.sendOwed());
     this.timer.unref?.();
     void this.sendOwed();
   }

@@ -27,7 +27,6 @@
   "ignoreBinaries": [
     "tail",
     "vite",
-    "afconvert",
     "ffmpeg",
     "ffprobe",
     "pdftotext",

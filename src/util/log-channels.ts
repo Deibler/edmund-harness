@@ -185,6 +185,8 @@ const BY_CHANNEL: Partial<Record<Channel, string[]>> = {
     "heartbeat",
     "log",
     "data",
+    "state-file",
+    "timer",
   ],
 };
 

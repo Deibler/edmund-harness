@@ -1,18 +1,11 @@
-import {
-  appendFileSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { archiveProvenance } from "../model/archive-lines.ts";
 import { GROUPS_DIR, PEOPLE_DIR, PERSONA_DIR } from "../model/persona.ts";
 import { easternDate } from "../util/clock.ts";
 import { log } from "../util/log.ts";
 import { readPrinciples } from "./principles.ts";
+import { atomicWriteFileSync } from "../util/atomic-write.ts";
 
 /**
  * Person-file size gate: the "dynamic person file" design's mover.
@@ -281,7 +274,7 @@ export function archivePersonFile(
       }
     }
   }
-  writeFileSync(livePath, kept.join("\n"));
+  atomicWriteFileSync(livePath, kept.join("\n"));
 
   log.info("persona-archive", `archived aged bullets from ${liveName}`, {
     moved: movedLines.size,

@@ -1,4 +1,5 @@
 import { type TLSSocket, connect } from "node:tls";
+import { every } from "../../../src/util/every.ts";
 
 /**
  * The smallest MQTT 3.1.1 client the printer needs: connect with a username
@@ -193,7 +194,9 @@ export function openMqtt(opts: {
             return;
           }
           socket.write(subscribePacket(1, opts.topic));
-          ping = setInterval(() => socket.write(Buffer.from([0xc0, 0])), 30_000);
+          ping = every(30_000, "keep the printer link open", () =>
+            socket.write(Buffer.from([0xc0, 0])),
+          );
           clearTimeout(timer);
           settled = true;
           established = true;

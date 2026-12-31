@@ -13,6 +13,7 @@ import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { stopInOrder } from "../src/boot/shutdown.ts";
 import { ConfigSchema } from "../src/config/config.ts";
 import { CronStore, fireIdOf } from "../src/cron/store.ts";
 import type { CronJob } from "../src/cron/types.ts";
@@ -171,15 +172,12 @@ describe("how the daemon is wired for it", () => {
   });
 
   test("the scheduler is told the daemon is stopping before anything is torn down", () => {
-    const stop = main.indexOf("const shutdown = async () => {");
-    const body = main.slice(stop, main.indexOf("process.exit(0);", stop));
+    const stop = main.indexOf("const shutdown = stopInOrder({");
+    const body = main.slice(stop, main.indexOf("process.exit(0)", stop));
+    expect(stop).toBeGreaterThan(-1);
     const told = body.indexOf("scheduler.stop();");
     expect(told).toBeGreaterThan(body.indexOf("shuttingDown = true;"));
-    for (const teardown of [
-      "await watchRuntime.stop()",
-      "await stopBridge()",
-      "shutdownWorkerPool()",
-    ]) {
+    for (const teardown of ["watchRuntime.stop()", "stopBridge()", "shutdownWorkerPool()"]) {
       expect(body.indexOf(teardown)).toBeGreaterThan(told);
     }
     expect(main).toContain("stopping: () => shuttingDown");

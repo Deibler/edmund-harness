@@ -1,4 +1,5 @@
 import type { AgentHandoff } from "../util/agent-handoff.ts";
+import { every } from "../util/every.ts";
 import { humanMs, log } from "../util/log.ts";
 import { type ProbeRunner, RateLimitedError, evaluateTrigger } from "./evaluate.ts";
 import type { DataTrigger, DataTriggerStore } from "./store.ts";
@@ -84,7 +85,7 @@ export class DataTriggerWatcher {
 
   start(): void {
     if (this.timer) return;
-    this.timer = setInterval(() => void this.tick(), this.opts.intervalMs);
+    this.timer = every(this.opts.intervalMs, "check data triggers", () => this.tick());
     this.timer.unref?.();
   }
 

@@ -60,12 +60,14 @@ import {
   taskOf,
 } from "../sessions/key.ts";
 import { isMirrorSession, isSmsSession } from "../sessions/key.ts";
+import { holdOutbox } from "../sessions/outbox-hold.ts";
 import { chatGuidsForSession } from "../sessions/session-scope.ts";
 import { isSessionStale } from "../sessions/staleness.ts";
 import { skillIndexFor } from "../skills/index-text.ts";
 import { lateSuggestion, takeSuggestion } from "../skills/suggest.ts";
 import { localDay, recordCompaction, recordSpend, resumedRunSpend } from "../spend/ledger.ts";
 import { aside, withoutReminderTags } from "../util/aside.ts";
+import { guarded } from "../util/every.ts";
 import { genId } from "../util/ids.ts";
 import { beginTurn, endTurn, withLogContext } from "../util/log-context.ts";
 import { log, shortSession, snippet } from "../util/log.ts";
@@ -273,6 +275,7 @@ export async function handleBatch(
   const sends = deps.config.behavior.coalesce_pending
     ? openTurnSends(deps.config.paths.data_dir, key)
     : undefined;
+  const undoAtEnd: Array<() => void> = [];
   try {
     return await withLogContext({ session: key, turn: turnId }, () =>
       handleBatchInner(
@@ -285,11 +288,13 @@ export async function handleBatch(
           id: turnId,
           signal: turnController.signal,
           sends,
+          atEnd: (undo) => undoAtEnd.push(undo),
         },
         compactPlan,
       ),
     );
   } finally {
+    for (const undo of undoAtEnd) guarded("the end of a turn", undo)();
     sends?.close();
     log.event("model", "turn", "turn end", {
       session: key,
@@ -411,7 +416,13 @@ async function handleBatchInner(
   opts: TurnOpts | undefined,
   // See handleBatch: highest rowId this turn definitively disposed of.
   ackCover: { max: number },
-  modelTurn: { id: string; signal: AbortSignal; sends: ReturnType<typeof openTurnSends> },
+  modelTurn: {
+    id: string;
+    signal: AbortSignal;
+    sends: ReturnType<typeof openTurnSends>;
+    /** Run when the turn is over, whichever way it ends. */
+    atEnd: (undo: () => void) => void;
+  },
   // See handleBatch: flipped when usage trips the auto-compact threshold;
   // the compact itself runs after this locked section releases.
   compactPlan: CompactPlan,
@@ -557,8 +568,9 @@ async function handleBatchInner(
   // re-invoke the model on the new inbound on this tick — that was the
   // source of the duplicate-reply cascade. Caller schedules the new
   // batch as its own turn via re-enqueue below.
-  const outbox = state.getOutbox(key);
-  if (outbox) {
+  const queued = await holdOutbox(key, async () => {
+    const outbox = state.getOutbox(key);
+    if (!outbox) return null;
     const flush = await deliverReply(
       {
         to: outbox.isGroup === 1 ? outbox.chatGuid : chatIdFromKey(key),
@@ -569,8 +581,12 @@ async function handleBatchInner(
       config,
       echoes,
     );
+    if (flush.sent > 0) state.clearOutbox(key);
+    return { outbox, flush };
+  });
+  if (queued) {
+    const { outbox, flush } = queued;
     if (flush.sent > 0) {
-      state.clearOutbox(key);
       state.upsertSession({
         sessionKey: key,
         claudeSessionId,
@@ -695,6 +711,12 @@ async function handleBatchInner(
     }, seconds * 1000);
     livenessTypingTimer.unref?.();
   };
+  // A turn that throws gets to none of the places below that stop these, and
+  // the bubble was then renewed every four seconds until the next restart.
+  modelTurn.atEnd(() => {
+    cancelLivenessTyping();
+    typing?.stop();
+  });
 
   // Native reply-to anchor: thread the reply to the most recent inbound we
   // actually answered. Updated each coalesce iteration so a synthesized

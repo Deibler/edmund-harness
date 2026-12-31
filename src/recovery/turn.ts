@@ -15,6 +15,7 @@ import { wasBlockedWhen } from "../sessions/blocked-before.ts";
 import type { EchoCache } from "../sessions/echo-cache.ts";
 import { type SessionKey, chatIdFromKey, isGroupSession } from "../sessions/key.ts";
 import type { SessionLocks } from "../sessions/locks.ts";
+import { holdOutbox } from "../sessions/outbox-hold.ts";
 import type { StateStore } from "../sessions/store.ts";
 import { skillIndexFor } from "../skills/index-text.ts";
 import { aside, withoutReminderTags } from "../util/aside.ts";
@@ -90,9 +91,11 @@ export async function runRecoveryTurn(
   // when the bridge recovered both would land. This is the recovery
   // half of the outbox protocol — handleBatchInner does the same on
   // the normal-path side.
-  const outbox = deps.state.getOutbox(sessionKey);
-  if (outbox) {
-    const chatGuid = sess?.chatGuid ?? ctx.unanswered[0]!.chatGuid;
+  const replayed = ctx.unanswered.map((m) => m.rowId);
+  const wasQueued = deps.state.getOutbox(sessionKey) !== null;
+  const queued = await holdOutbox(sessionKey, async () => {
+    const outbox = deps.state.getOutbox(sessionKey);
+    if (!outbox) return null;
     const flush = await deliverReply(
       {
         to: outbox.isGroup === 1 ? outbox.chatGuid : chatIdFromKey(sessionKey),
@@ -108,25 +111,37 @@ export async function runRecoveryTurn(
       // mark-replayed loop must all land or none of them. Without the
       // tx, a crash mid-loop left an inconsistent recovery state that
       // the next sweep would re-attempt with partially-stamped rowIds.
-      const ids = ctx.unanswered.map((m) => m.rowId);
       deps.state.transact(() => {
         deps.state.clearOutbox(sessionKey);
         deps.state.upsertSession({
           sessionKey,
           claudeSessionId: sess?.claudeSessionId ?? null,
-          chatGuid,
+          chatGuid: sess?.chatGuid ?? ctx.unanswered[0]!.chatGuid,
           isGroup: isGroup ? 1 : 0,
           lastInboundMs: ctx.unanswered[ctx.unanswered.length - 1]!.timestampMs,
           lastOutboundMs: Date.now(),
         });
         deps.state.clearError(sessionKey);
         // Same bookkeeping as markRecovered, inside this transaction.
-        for (const id of ids) {
+        for (const id of replayed) {
           deps.state.markReplayed(sessionKey, id, ctx.nowMs);
           deps.state.deleteInboundAck(id);
         }
         deps.state.pruneReplayed(sessionKey, REPLAYED_KEEP);
       });
+    }
+    return { outbox, flush };
+  });
+  if (wasQueued && !queued) {
+    // The drainer sent it while this waited. What it answered is no longer owed.
+    const answeredTo = deps.state.getSession(sessionKey)?.lastOutboundMs ?? 0;
+    const unanswered = ctx.unanswered.filter((m) => m.timestampMs > answeredTo);
+    if (unanswered.length === 0) return { ok: true, sent: 0, silenced: false, replayedRowIds: [] };
+    ctx = { ...ctx, unanswered };
+  }
+  if (queued) {
+    const { outbox, flush } = queued;
+    if (flush.sent > 0) {
       log.info("recovery", "outbox flushed", {
         session: sessionKey,
         chars: outbox.replyText.length,
@@ -137,7 +152,7 @@ export async function runRecoveryTurn(
         ok: true,
         sent: flush.sent,
         silenced: false,
-        replayedRowIds: ids,
+        replayedRowIds: replayed,
       };
     }
     // Drain still failing. If this is a content/permanent error (CLI arg

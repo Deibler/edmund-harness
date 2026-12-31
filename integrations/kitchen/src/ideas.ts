@@ -9,8 +9,7 @@
  * rule that a dinner is not built around lunch food.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { readJsonState, writeJsonState } from "../../../src/util/state-file.ts";
 import { eaters, getAccount } from "./accounts.ts";
 import { type Evidence, evidence } from "./evidence.ts";
 import { PANTRY_BASICS, avoidedBy, isConvenience, isPantryBasic, onHand } from "./foods.ts";
@@ -27,20 +26,12 @@ export type Idea = Recipe & { created?: string; origin?: string };
 export type Overlay = { recipes: Idea[] };
 
 export function readOverlay(account: string): Overlay {
-  const p = overlayPath(account);
-  if (!existsSync(p)) return { recipes: [] };
-  try {
-    const raw = JSON.parse(readFileSync(p, "utf8")) as Overlay;
-    return Array.isArray(raw?.recipes) ? raw : { recipes: [] };
-  } catch {
-    return { recipes: [] };
-  }
+  const raw = readJsonState(overlayPath(account)) as Overlay | null | undefined;
+  return raw && Array.isArray(raw.recipes) ? raw : { recipes: [] };
 }
 
 function writeOverlay(account: string, o: Overlay): void {
-  const p = overlayPath(account);
-  mkdirSync(dirname(p), { recursive: true });
-  writeFileSync(p, JSON.stringify(o, null, 2));
+  writeJsonState(overlayPath(account), o);
 }
 
 /**

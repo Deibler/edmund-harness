@@ -21,6 +21,7 @@ import { shelfOwner } from "../../../src/shelf/shelf.ts";
 import { withAccessLog } from "../../../src/util/access-log.ts";
 import { useBlocklist } from "../../../src/util/blocklist.ts";
 import { prepareDataFolder, strayDatabasesNote } from "../../../src/util/data-migrate.ts";
+import { every } from "../../../src/util/every.ts";
 import { defaultLogsDir } from "../../../src/util/log-files.ts";
 import { installChannelSink } from "../../../src/util/log-sink.ts";
 import { mountFor } from "../../../src/web/mounts.ts";
@@ -103,7 +104,11 @@ function freePort(port: number): void {
   for (const pid of lsof.stdout.toString().split("\n").filter(Boolean).map(Number)) {
     const ps = Bun.spawnSync(["/bin/ps", "-o", "command=", "-p", String(pid)]);
     if (ps.stdout.toString().includes("secure_server.py")) {
-      process.kill(pid, "SIGKILL");
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // It went by itself, between being listed and this.
+      }
       log(`cleared a leftover share server (pid ${pid}) from :${port}`);
     } else {
       log(`:${port} is held by something else (pid ${pid}); that household cannot start`);
@@ -365,7 +370,5 @@ process.on("SIGINT", shutdown);
 
 sync();
 runTunnel();
-setInterval(sync, SYNC_MS);
-setInterval(() => {
-  for (const h of current) void check(h);
-}, CHECK_MS);
+every(SYNC_MS, "keep the household pages running", sync);
+every(CHECK_MS, "check the household pages", () => Promise.all(current.map(check)));

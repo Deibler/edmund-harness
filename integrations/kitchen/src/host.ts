@@ -16,8 +16,9 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { atomicWriteFileSync } from "../../../src/util/atomic-write.ts";
 import { baseDir, getAccount, loadRegistry, updateAccount } from "./accounts.ts";
 import type { Account, Registry } from "./types.ts";
 
@@ -95,7 +96,7 @@ function ensureManifest(artifact: string, id: string, url: string): void {
   manifest.artifact_id ??= `kitchen-${id}`;
   manifest.name ??= `${id} kitchen`;
   manifest.public_url = url;
-  writeFileSync(path, `${JSON.stringify(manifest, null, 2)}\n`);
+  atomicWriteFileSync(path, `${JSON.stringify(manifest, null, 2)}\n`);
 }
 
 /* ── what the host found ─────────────────────────────────────────────────── */
@@ -129,10 +130,16 @@ export function readStatus(): HostStatus | null {
   }
 }
 
+/**
+ * Never throws. It says how the pages are doing; on 2026-12-25 the disk was
+ * full, this could not be written, and that took every page down.
+ */
 export function writeStatus(status: HostStatus): void {
-  const tmp = `${statusPath()}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(status, null, 2)}\n`);
-  renameSync(tmp, statusPath());
+  try {
+    atomicWriteFileSync(statusPath(), `${JSON.stringify(status, null, 2)}\n`);
+  } catch (err) {
+    console.error(`kitchen host: could not write ${statusPath()}: ${(err as Error).message}`);
+  }
 }
 
 export type SiteStatus =

@@ -5,6 +5,7 @@ import { readPeriods, recordPeriods } from "../sessions/blocked-before.ts";
 import { blockedPeople, isBlocked } from "../sessions/blocked.ts";
 import type { SessionKey } from "../sessions/key.ts";
 import { atomicWriteFileSync } from "../util/atomic-write.ts";
+import { every, guarded } from "../util/every.ts";
 import { log } from "../util/log.ts";
 
 const LOOK_EVERY_MS = 2_000;
@@ -44,15 +45,8 @@ export function watchBlocked(
     atomicWriteFileSync(join(dataDir, "run", "blocked-sandboxes.json"), JSON.stringify(closed));
     told = now;
   };
-  const safely = () => {
-    try {
-      look();
-    } catch (err) {
-      log.warn("blocked", "could not act on who is blocked", { err: (err as Error).message });
-    }
-  };
-  safely();
-  const timer = setInterval(safely, LOOK_EVERY_MS);
+  guarded("look who is blocked", look)();
+  const timer = every(LOOK_EVERY_MS, "look who is blocked", look);
   timer.unref?.();
   return { look, stop: () => clearInterval(timer) };
 }

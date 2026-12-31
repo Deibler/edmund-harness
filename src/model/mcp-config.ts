@@ -1,12 +1,5 @@
 import { createHash } from "node:crypto";
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,6 +12,7 @@ import * as intSettings from "../integrations/settings.ts";
 import { type SessionTier, hostAccess, tierForSessionKey } from "../security/policy.ts";
 import { conversationKey, taskOf } from "../sessions/key.ts";
 import { log } from "../util/log.ts";
+import { writeJsonState } from "../util/state-file.ts";
 import { directClaudeEnv } from "./direct-env.ts";
 
 // `src/mcp/server.ts` relative to this module (`src/model/mcp-config.ts`) —
@@ -126,12 +120,11 @@ function configuredMcpServers(
 }
 
 /** These files can carry bearer tokens ([mcp_servers] headers), so only this
- *  user may read them. chmod as well as mode: mode
- *  applies only when the file is created. */
+ *  user may read them. Whole or not at all: they are written again for every
+ *  turn, while another CLI may be starting and reading one. */
 function writePrivate(path: string, servers: Record<string, unknown>): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  writeFileSync(path, JSON.stringify({ mcpServers: servers }, null, 2), { mode: 0o600 });
-  chmodSync(path, 0o600);
+  writeJsonState(path, { mcpServers: servers }, { mode: 0o600 });
 }
 
 /** The file a helper loads: the one its conversation's tier has. Until

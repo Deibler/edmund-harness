@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { Hono } from "hono";
+import { atomicWriteFileSync } from "../../../src/util/atomic-write.ts";
 import { invalidateConfig } from "../config.ts";
 import { readConfigRaw, writeConfig } from "../services/configIO.ts";
 
@@ -280,7 +281,7 @@ export function orchestratorRoutes(opts: { repoRoot: string }): Hono {
         backup = resolve(backupDir, `${name}.${stamp}`);
         writeFileSync(backup, readFileSync(path));
       }
-      writeFileSync(path, body.content, "utf8");
+      atomicWriteFileSync(path, body.content);
       return c.json({ ok: true, backup });
     } catch (err) {
       return c.json({ error: String(err) }, 500);

@@ -6,9 +6,9 @@ import {
   readFileSync,
   readdirSync,
   statSync,
-  writeFileSync,
 } from "node:fs";
 import { dirname, join, relative } from "node:path";
+import { atomicWriteFileSync } from "../util/atomic-write.ts";
 
 /**
  * Which text of a skill is on disk, and since when.
@@ -189,6 +189,8 @@ export function pruneSightings(dataDir: string, keepDays: number, now = Date.now
   const lastOf = new Map<string, number>();
   all.forEach((s, i) => lastOf.set(s.skill, i));
   const kept = all.filter((s, i) => s.at_ms >= cutoff || lastOf.get(s.skill) === i);
-  writeFileSync(p, kept.map((s) => `${JSON.stringify(s)}\n`).join(""));
+  atomicWriteFileSync(p, kept.map((s) => `${JSON.stringify(s)}\n`).join(""), {
+    maxBytes: Number.POSITIVE_INFINITY,
+  });
   return kept.length;
 }

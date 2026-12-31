@@ -24,6 +24,15 @@ import type { AlertStore } from "./store.ts";
  *  otherwise grow this without bound over weeks of uptime. */
 const MAX_SIGNATURES = 1000;
 
+type AlertParams = {
+  category: string;
+  error: string;
+  context?: Record<string, string | number>;
+  /** The window for this alert, when it is not the configured one: a
+   *  standing condition is worth saying once a day, not every half hour. */
+  everyMs?: number;
+};
+
 export class OperatorAlert {
   private lastSentAt = new Map<string, number>();
   private handle: string;
@@ -50,16 +59,19 @@ export class OperatorAlert {
 
   /**
    * Send an alert if we haven't already sent this signature recently.
-   * Returns true if we actually sent one.
+   * Returns true if we actually sent one. Never throws: nobody waits for an
+   * alert, and one about a failing database reads that database.
    */
-  async notify(params: {
-    category: string;
-    error: string;
-    context?: Record<string, string | number>;
-    /** The window for this alert, when it is not the configured one: a
-     *  standing condition is worth saying once a day, not every half hour. */
-    everyMs?: number;
-  }): Promise<boolean> {
+  async notify(params: AlertParams): Promise<boolean> {
+    try {
+      return await this.tell(params);
+    } catch (err) {
+      console.error(`[alert] could not be sent: ${params.category}: ${params.error}`, err);
+      return false;
+    }
+  }
+
+  private async tell(params: AlertParams): Promise<boolean> {
     if (!this.enabled()) return false;
     const sig = this.signature(params.category, params.error);
     const now = Date.now();

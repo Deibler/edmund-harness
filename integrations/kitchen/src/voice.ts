@@ -12,6 +12,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { writeJsonState } from "../../../src/util/state-file.ts";
 import { openrouterKey } from "./openrouter.ts";
 
 /** Answers are read aloud, so they stay short. */
@@ -142,6 +143,6 @@ export async function sayVoice(
     ts: new Date().toISOString(),
   };
   const turns = [...readVoice(artifactDir, principal).filter((x) => x.rid !== t.rid), t].slice(-20);
-  writeFileSync(threadPath(artifactDir, principal), JSON.stringify({ turns }, null, 2));
+  writeJsonState(threadPath(artifactDir, principal), { turns });
   return t;
 }

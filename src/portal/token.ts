@@ -16,10 +16,12 @@
  */
 
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { dirname, join } from "node:path";
 import type { Config } from "../config/config.ts";
+import { atomicWriteFileSync } from "../util/atomic-write.ts";
+import { readJsonState } from "../util/state-file.ts";
 
 /**
  * The same secret the dashboard uses for its auth cookies
@@ -34,10 +36,7 @@ export function loadPortalSecret(dataDir: string): Buffer {
   }
   const secret = randomBytes(32);
   mkdirSync(dirname(secretPath), { recursive: true, mode: 0o700 });
-  writeFileSync(secretPath, secret.toString("hex"), { encoding: "utf8", mode: 0o600 });
-  try {
-    chmodSync(secretPath, 0o600);
-  } catch {}
+  atomicWriteFileSync(secretPath, secret.toString("hex"), { mode: 0o600 });
   return secret;
 }
 
@@ -74,17 +73,12 @@ export function b64urlDecode(s: string): string | null {
 const GENERATIONS_FILE = "portal-generations.json";
 
 function loadPortalGenerations(dataDir: string): Record<string, number> {
-  try {
-    const raw = readFileSync(join(dataDir, "state", GENERATIONS_FILE), "utf8");
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    const out: Record<string, number> = {};
-    for (const [k, v] of Object.entries(parsed)) {
-      if (typeof v === "number" && Number.isInteger(v) && v > 0) out[k] = v;
-    }
-    return out;
-  } catch {
-    return {};
+  const parsed = readJsonState(join(dataDir, "state", GENERATIONS_FILE));
+  const out: Record<string, number> = {};
+  for (const [k, v] of Object.entries((parsed ?? {}) as Record<string, unknown>)) {
+    if (typeof v === "number" && Number.isInteger(v) && v > 0) out[k] = v;
   }
+  return out;
 }
 
 export function portalGeneration(dataDir: string, sessionKey: string): number {
@@ -98,10 +92,7 @@ export function revokePortalLinks(dataDir: string, sessionKey: string): number {
   all[sessionKey] = next;
   const path = join(dataDir, "state", GENERATIONS_FILE);
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  writeFileSync(path, `${JSON.stringify(all, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-  try {
-    chmodSync(path, 0o600);
-  } catch {}
+  atomicWriteFileSync(path, `${JSON.stringify(all, null, 2)}\n`, { mode: 0o600 });
   return next;
 }
 

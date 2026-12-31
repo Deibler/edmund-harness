@@ -26,6 +26,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { readWatchState, watchDir } from "../security/watch/state.ts";
 import { atomicWriteFileSync } from "../util/atomic-write.ts";
+import { every, guarded } from "../util/every.ts";
 import { log } from "../util/log.ts";
 import { type Incident, newIncidentId } from "./incidents.ts";
 import { type Shell, runShell } from "./lockdown.ts";
@@ -147,8 +148,8 @@ export class ChangeWatch {
 
   start(intervalMs = 5 * 60_000): void {
     if (this.timer) return;
-    void this.look();
-    this.timer = setInterval(() => void this.look(), intervalMs);
+    guarded("look for changed files", () => this.look())();
+    this.timer = every(intervalMs, "look for changed files", () => this.look());
     this.timer.unref?.();
   }
 

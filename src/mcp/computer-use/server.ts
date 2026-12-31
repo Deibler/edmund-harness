@@ -48,6 +48,7 @@ import {
   ScreenLock,
   screenLockPath,
 } from "../../sessions/screen-lock.ts";
+import { every } from "../../util/every.ts";
 import { installLogSinkFromEnv } from "../../util/log-sink.ts";
 import { humanMs, log } from "../../util/log.ts";
 import { protectStdout } from "../../util/stdio-safety.ts";
@@ -184,9 +185,9 @@ async function main() {
       });
     });
   process.on(END_HOLD_SIGNAL, () => void endHold("turn ended"));
-  setInterval(() => {
-    if ((session?.idleFor() ?? 0) >= HOLD_IDLE_MS) void endHold("idle");
-  }, 30_000).unref();
+  every(30_000, "let go of an idle screen", () => {
+    if ((session?.idleFor() ?? 0) >= HOLD_IDLE_MS) return endHold("idle");
+  }).unref();
 
   let exiting = false;
   const shutdown = async () => {

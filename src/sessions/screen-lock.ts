@@ -32,6 +32,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { pidAlive } from "../util/pid.ts";
 
 /**
  * How long a holder may go without acting before the screen is taken from
@@ -207,13 +208,4 @@ function readHolder(path: string): Holder | null {
 function isScreenServer(pid: number): boolean {
   const ps = spawnSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8" });
   return ps.status === 0 && ps.stdout.includes("computer-use/server.ts");
-}
-
-function pidAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code === "EPERM";
-  }
 }

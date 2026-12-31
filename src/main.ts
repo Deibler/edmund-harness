@@ -140,6 +140,7 @@ import { startWatch } from "./watch/runtime.ts";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const execAsync = promisify(exec);
+import { stopInOrder } from "./boot/shutdown.ts";
 import { clearAbandonedTurnSends } from "./channels/turn-sends.ts";
 import { startIntegrationRuntimes, stopIntegrationRuntimes } from "./integrations/host.ts";
 import { integrationExport } from "./integrations/optional.ts";
@@ -156,10 +157,12 @@ import { DataTriggerStore } from "./triggers/store.ts";
 import { DataTriggerWatcher } from "./triggers/watcher.ts";
 import { PREFLIGHT_OK, markDaemonReady } from "./util/daemon-restart.ts";
 import { dataFolderProblem, prepareDataFolder, strayDatabasesNote } from "./util/data-migrate.ts";
+import { every, guarded, surviveStrayRejections } from "./util/every.ts";
 import { runLogJanitor } from "./util/log-files.ts";
 import { onSyncSpawn, withoutProcessLog } from "./util/log-instrument.ts";
 import { installLogSink } from "./util/log-sink.ts";
 import { log } from "./util/log.ts";
+import { runCommand } from "./util/run-command.ts";
 import { mayUseWebsite } from "./webchat/admission.ts";
 import { WebChannel } from "./webchat/channel.ts";
 import { mediumWhileRunning } from "./webchat/note.ts";
@@ -378,16 +381,13 @@ async function main() {
   // from observable behavior (did the user text back within the window?).
   // Without this, every fire stays outcome=null forever and engagement
   // decay never learns. 10-min cadence is plenty — verdicts are hour-scale.
-  const outcomeSweep = setInterval(
-    () => {
-      try {
-        sweepFireOutcomes({ prefs: ghostPrefs, chatDb, state, contacts, smsFirstInboundAfter });
-      } catch (err) {
-        console.error("[brown-nose-outcome] sweep failed", err);
-      }
-    },
-    10 * 60 * 1000,
-  );
+  const outcomeSweep = every(10 * 60 * 1000, "settle proactive outcomes", () => {
+    try {
+      sweepFireOutcomes({ prefs: ghostPrefs, chatDb, state, contacts, smsFirstInboundAfter });
+    } catch (err) {
+      console.error("[brown-nose-outcome] sweep failed", err);
+    }
+  });
   outcomeSweep.unref?.();
   const echoes = new EchoCache();
   const maintenanceDeps: MaintenanceDeps = {
@@ -537,7 +537,7 @@ async function main() {
     runWeeklyEvalIfDue(deps).catch((err) => console.error("[evals] weekly failed", err));
     maybeRunPersonaProbes(deps).catch((err) => console.error("[evals] probes failed", err));
   };
-  const evalTimer = setInterval(evalTick, 6 * 3_600_000);
+  const evalTimer = every(6 * 3_600_000, "weekly review", evalTick);
   evalTimer.unref?.();
   setTimeout(evalTick, 2 * 60_000).unref?.();
   // The Claude CLI updates underneath on purpose; a canary on each new
@@ -644,7 +644,7 @@ async function main() {
   // session sequentially (cheap — runNow is async and the maintainer
   // already has its own min-interval guard, which we bypass).
   const peopleKickPath = `${config.paths.data_dir}/run/people-maintainer.kick`;
-  const peopleKickTimer = setInterval(async () => {
+  const peopleKickTimer = every(3000, "dashboard asks for a maintainer pass", async () => {
     if (!existsSync(peopleKickPath)) return;
     let body: { sessionKey: string | null } = { sessionKey: null };
     try {
@@ -663,10 +663,10 @@ async function main() {
         await personMaintainer.runNow(s.sessionKey as SessionKey);
       }
     }
-  }, 3000);
+  });
   if (typeof peopleKickTimer.unref === "function") peopleKickTimer.unref();
 
-  const poolStatsTimer = setInterval(async () => {
+  const poolStatsTimer = every(5_000, "warm worker numbers for the dashboard", async () => {
     try {
       const flushPath = `${config.paths.data_dir}/run/pool-flush.kick`;
       if (existsSync(flushPath)) {
@@ -690,7 +690,7 @@ async function main() {
         renameSync(`${path}.tmp`, path);
       }
     } catch {}
-  }, 5_000);
+  });
   if (typeof poolStatsTimer.unref === "function") poolStatsTimer.unref();
 
   const MIB = 1024 * 1024;
@@ -751,7 +751,11 @@ async function main() {
   exposure.start();
   watchRuntime.setExposureSampler(() => exposure.sample());
 
-  const watchAttacks = setInterval(floodAlert(resolve(config.paths.logs_dir), alert), 60_000);
+  const watchAttacks = every(
+    60_000,
+    "tell of a flood of alerts",
+    floodAlert(resolve(config.paths.logs_dir), alert),
+  );
   watchAttacks.unref?.();
 
   // Keep the logs within [logs]: file what rotation moved aside, compress
@@ -782,7 +786,7 @@ async function main() {
       .catch((err) => log.warn("log", "log tidy failed", { err: (err as Error).message }));
   const firstTidy = setTimeout(tidyLogs, 60_000);
   firstTidy.unref?.();
-  const logTidyTimer = setInterval(tidyLogs, 3_600_000);
+  const logTidyTimer = every(3_600_000, "tidy the logs", tidyLogs);
   logTidyTimer.unref?.();
 
   // What each conversation has been about: shown to Edmund when an old one
@@ -1022,8 +1026,8 @@ async function main() {
             number: config.sms.from!,
           });
       };
-      void repoint();
-      const smsRepointInterval = setInterval(() => void repoint(), 60_000);
+      guarded("repoint the SMS webhook", repoint)();
+      const smsRepointInterval = every(60_000, "repoint the SMS webhook", () => repoint());
       // Cost reconciliation: sweep Twilio's billing records for posted prices
       // and fan-out children, true-up the sms ledger, forward actuals to
       // spend.db, and say where spend stands. 15 min matches how slowly
@@ -1047,8 +1051,8 @@ async function main() {
           `[sms] spend today: $${day.totalUsd.toFixed(4)} (${day.inCount} in / ${day.outCount} out${unrec})${found}`,
         );
       };
-      void smsReconcile();
-      const smsReconcileInterval = setInterval(() => void smsReconcile(), 15 * 60_000);
+      guarded("reconcile SMS costs", smsReconcile)();
+      const smsReconcileInterval = every(15 * 60_000, "reconcile SMS costs", () => smsReconcile());
       const smsServer = startSmsServer({
         port: config.sms.webhook_port,
         authToken: resolved.webhookAuthToken,
@@ -1101,6 +1105,10 @@ async function main() {
           website,
         },
       ),
+    onError: (err) =>
+      log.error("sched", "a scheduled job failed outside its own handling", {
+        err: err instanceof Error ? (err.stack ?? err.message) : String(err),
+      }),
   });
   // First, so that whoever was let back in while the daemon was down is known
   // before their jobs run and their backlog is read.
@@ -1118,7 +1126,7 @@ async function main() {
   // relays from `send_to_user`, which want to fire as soon as the inserting
   // MCP turn finishes. (Was 15s; cron-fire is one nextDue() + clock check
   // when idle, so the extra ticks are essentially free.)
-  const externalPoke = setInterval(() => scheduler.poke(), 2_000);
+  const externalPoke = every(2_000, "look for due jobs", () => scheduler.poke());
 
   // Integration runtimes (the printer's watch loop, RadarOmega freshness
   // watchdog, the mirror bridge, …). Each package declares its runtime in
@@ -1304,7 +1312,11 @@ async function main() {
     }
   };
   runSandboxReap();
-  const sandboxReapInterval = setInterval(runSandboxReap, SANDBOX_REAP_INTERVAL_MS);
+  const sandboxReapInterval = every(
+    SANDBOX_REAP_INTERVAL_MS,
+    "reap old sandbox files",
+    runSandboxReap,
+  );
   sandboxReapInterval.unref?.();
 
   // Instant-share leases are external processes by design, so they need an
@@ -1319,15 +1331,12 @@ async function main() {
     try {
       const script = resolve(REPO_ROOT, "skills/instant-share/scripts/reap.py");
       const configDir = resolve(config.paths.data_dir, "instant-share");
-      const proc = Bun.spawn(["python3", script, "--config-dir", configDir, "--json"], {
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-      const [stdout, stderr, code] = await Promise.all([
-        new Response(proc.stdout).text(),
-        new Response(proc.stderr).text(),
-        proc.exited,
-      ]);
+      // A reaper that never ended would leave this flag set, and no share
+      // would be taken down again until the next start.
+      const { stdout, stderr, code } = await runCommand(
+        ["python3", script, "--config-dir", configDir, "--json"],
+        { timeoutMs: 60_000 },
+      );
       if (code !== 0) {
         console.warn(
           `[instant-share] lease reaper failed (${code}): ${stderr.trim().slice(0, 300)}`,
@@ -1352,7 +1361,9 @@ async function main() {
     }
   };
   void runInstantShareReap();
-  const instantShareReapInterval = setInterval(() => void runInstantShareReap(), 60_000);
+  const instantShareReapInterval = every(60_000, "take down expired shares", () =>
+    runInstantShareReap(),
+  );
   instantShareReapInterval.unref?.();
 
   const bgJobStore = new BgJobStore(config.paths.data_dir);
@@ -1707,6 +1718,7 @@ async function main() {
       scheduler.poke();
     };
     const ready = markDaemonReady(dataDir, bootStartedMs);
+    surviveStrayRejections();
     console.log(`[edmund-harness] ready boot_ms=${ready.readyAtMs - bootStartedMs}`);
     const answered = reportRestartAtBoot({ dataDir, bootStartedMs, notify: wake });
     if (answered) {
@@ -1722,75 +1734,103 @@ async function main() {
     });
   }
 
-  const shutdown = async () => {
-    console.log("[edmund-harness] shutting down");
-    shuttingDown = true;
-    // First, so that a scheduled turn this stop cuts off is left on record
-    // as in flight and is launched again at the next start.
-    scheduler.stop();
-    restartWatch?.stop();
-    clearInterval(externalPoke);
-    blockedWatch.stop();
-    clearInterval(outcomeSweep);
-    clearInterval(poolStatsTimer);
-    resourceGovernor.stop();
-    telemetry.stop();
-    exposure.stop();
-    await watchRuntime.stop().catch(() => {});
-    clearInterval(watchAttacks);
-    clearTimeout(firstTidy);
-    clearInterval(logTidyTimer);
-    loopLag.stop();
-    // Integration runtimes own their own teardown (watchers, bridges, stores,
-    // speech sidecars). Failures are isolated per-integration so one hung
-    // plugin can't block the rest of shutdown.
-    await stopIntegrationRuntimes(integrationRuntimes);
-    smsRuntime?.stop();
-    grokRuntime?.stop();
-    setWebsiteDeliverer(null);
-    topics?.close();
-    plainWords?.close();
-    website?.close();
-    signInNotices?.stop();
-    await callRuntime?.stop();
-    creditsMaintenance.stop();
-    dataTriggerWatcher?.stop();
-    chipIn.stop();
-    dataTriggerStore?.close();
-    refreshWatcher.stop();
-    refreshStore.close();
-    clearInterval(sandboxReapInterval);
-    clearInterval(instantShareReapInterval);
-    if (recoveryTimers) {
-      clearInterval(recoveryTimers.reaperInterval);
-      clearInterval(recoveryTimers.lineInterval);
-      clearInterval(recoveryTimers.outboxDrainInterval);
-      clearInterval(recoveryTimers.recoveryInterval);
-    }
-    recall.close();
-    await bridgeControl.close();
-    // Leaves Messages.app running — the daemon exiting is not a reason to close
-    // the operator's messaging client.
-    await stopBridge();
-    personMaintainer.stop();
-    ideationObserver?.stop();
-    skillCurator.stop();
-    ghostObserver.stop();
-    stop();
-    // Drain any resident claude workers so their session JSONLs flush
-    // cleanly. Bounded — pool.stop() gives each worker 2s grace then SIGTERMs.
-    try {
-      await shutdownWorkerPool();
-    } catch (err) {
-      console.error("[shutdown] worker pool drain error", err);
-    }
-    crons.close();
-    state.close();
-    chatDb.close();
-    process.exit(0);
-  };
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
+  let watchStopped: Promise<void> | undefined;
+  const shutdown = stopInOrder({
+    // launchd allows 5 s in all; the workers' own grace is 2 s of it.
+    budgetMs: 2_000,
+    steps: [
+      {
+        // First, so that a scheduled turn this stop cuts off is left on record
+        // as in flight and is launched again at the next start.
+        what: "scheduled jobs",
+        stop: () => {
+          shuttingDown = true;
+          scheduler.stop();
+        },
+      },
+      {
+        what: "timers",
+        stop: () => {
+          restartWatch?.stop();
+          clearInterval(externalPoke);
+          blockedWatch.stop();
+          clearInterval(outcomeSweep);
+          clearInterval(poolStatsTimer);
+          resourceGovernor.stop();
+          telemetry.stop();
+          exposure.stop();
+          clearInterval(watchAttacks);
+          clearTimeout(firstTidy);
+          clearInterval(logTidyTimer);
+          loopLag.stop();
+          creditsMaintenance.stop();
+          dataTriggerWatcher?.stop();
+          chipIn.stop();
+          refreshWatcher.stop();
+          clearInterval(sandboxReapInterval);
+          clearInterval(instantShareReapInterval);
+          if (recoveryTimers) {
+            clearInterval(recoveryTimers.reaperInterval);
+            clearInterval(recoveryTimers.lineInterval);
+            clearInterval(recoveryTimers.outboxDrainInterval);
+            clearInterval(recoveryTimers.recoveryInterval);
+          }
+        },
+      },
+      {
+        // Started here and not waited for until the end: it lets its judge
+        // finish, which can take 45 s.
+        what: "security watch",
+        stop: () => {
+          watchStopped = watchRuntime.stop();
+        },
+      },
+      // Integration runtimes own their own teardown (watchers, bridges, stores,
+      // speech sidecars), each isolated from the others.
+      { what: "integrations", stop: () => stopIntegrationRuntimes(integrationRuntimes) },
+      { what: "SMS", stop: () => smsRuntime?.stop() },
+      { what: "Grok", stop: () => grokRuntime?.stop() },
+      {
+        what: "website",
+        stop: () => {
+          setWebsiteDeliverer(null);
+          topics?.close();
+          plainWords?.close();
+          website?.close();
+          signInNotices?.stop();
+        },
+      },
+      { what: "calls", stop: () => callRuntime?.stop() },
+      { what: "data triggers", stop: () => dataTriggerStore?.close() },
+      { what: "refresh jobs", stop: () => refreshStore.close() },
+      { what: "recall", stop: () => recall.close() },
+      { what: "bridge control", stop: () => bridgeControl.close() },
+      // Leaves Messages.app running: the daemon exiting is not a reason to close
+      // the operator's messaging client.
+      { what: "Messages bridge", stop: () => stopBridge() },
+      {
+        what: "observers",
+        stop: () => {
+          personMaintainer.stop();
+          ideationObserver?.stop();
+          skillCurator.stop();
+          ghostObserver.stop();
+        },
+      },
+      { what: "message watcher", stop: () => stop() },
+    ],
+    last: [
+      // So that the workers' session files are flushed. Each gets 2 s, then SIGTERM.
+      { what: "model workers", stop: () => shutdownWorkerPool(), waitMs: 2_200 },
+      { what: "security watch", stop: () => watchStopped, waitMs: 100 },
+      { what: "job store", stop: () => crons.close() },
+      { what: "state store", stop: () => state.close() },
+      { what: "chat.db", stop: () => chatDb.close() },
+    ],
+    exit: () => process.exit(0),
+  });
+  process.on("SIGINT", () => void shutdown());
+  process.on("SIGTERM", () => void shutdown());
 }
 
 main().catch((err) => {

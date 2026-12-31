@@ -27,6 +27,7 @@ import { readWatchState, updateWatchState, watchDir } from "../security/watch/st
 import type { ContactBook } from "../sessions/contacts.ts";
 import { chatIdFromKey, isGroupSession } from "../sessions/key.ts";
 import { currentBlocks, unblock, useBlocklist } from "../util/blocklist.ts";
+import { every } from "../util/every.ts";
 import { log } from "../util/log.ts";
 import { ChangeWatch } from "./changes.ts";
 import { doorPolicy } from "./doors.ts";
@@ -472,12 +473,12 @@ export function startWatch(deps: WatchRuntimeDeps): WatchRuntime {
   };
   // Once a month, on its own, at a moment the machine is not locked down.
   const MONTH_MS = 30 * 24 * 3_600_000;
-  const drillTimer = setInterval(() => {
+  const drillTimer = every(6 * 3_600_000, "security drill", () => {
     const last = lastDrillAt(dataDir);
     if (last > 0 && Date.now() - last >= MONTH_MS && !readWatchState(dataDir).lockdown) {
-      void drill("the monthly schedule");
+      return drill("the monthly schedule");
     }
-  }, 6 * 3_600_000);
+  });
   drillTimer.unref?.();
 
   return {

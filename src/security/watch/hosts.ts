@@ -15,6 +15,7 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { atomicWriteFileSync } from "../../util/atomic-write.ts";
+import { log } from "../../util/log.ts";
 
 /** Where anyone can get a hostname or a path of their own. */
 const SHARED_SUFFIXES = [
@@ -188,6 +189,10 @@ export function hostsIn(text: string, urlsOnly = false): string[] {
 
 type Seen = { first: number; last: number; count: number };
 
+/** About 750 KB as the file has them (73 bytes each, 2026-12-31): inside what
+ *  `atomicWriteFileSync` accepts, which past that refused every save. */
+const MAX_SITES = 10_000;
+
 /**
  * The sites this machine has reached before. Kept as a small file, written
  * back at most every few seconds; a crash loses a few sightings, which only
@@ -229,6 +234,7 @@ export class KnownHosts {
       seen.count++;
     } else {
       this.sites.set(site, { first: at, last: at, count: 1 });
+      if (this.sites.size > MAX_SITES) this.forgetOldest();
     }
     this.dirty = true;
     if (this.file && !this.timer) {
@@ -238,6 +244,12 @@ export class KnownHosts {
     return !seen;
   }
 
+  /** A tenth at a time, so that a full list is not sorted at every new site. */
+  private forgetOldest(): void {
+    const byAge = [...this.sites].sort((a, b) => a[1].last - b[1].last);
+    for (const [site] of byAge.slice(0, MAX_SITES / 10)) this.sites.delete(site);
+  }
+
   flush(): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
@@ -245,8 +257,11 @@ export class KnownHosts {
     this.dirty = false;
     try {
       atomicWriteFileSync(this.file, `${JSON.stringify(Object.fromEntries(this.sites))}\n`);
-    } catch {
+    } catch (err) {
       this.dirty = true;
+      log.warn("watch", "the sites reached before could not be saved", {
+        err: (err as Error).message,
+      });
     }
   }
 }

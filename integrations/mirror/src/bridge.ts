@@ -1,4 +1,5 @@
 import type { Config } from "../../../src/config/config.ts";
+import { every } from "../../../src/util/every.ts";
 import { mirrorConfig } from "../config.ts";
 import { contractDigest } from "./contract.ts";
 import { frameForOlderScreen } from "./older-screen.ts";
@@ -106,11 +107,11 @@ export class MirrorBridge {
     if (!this.stopped && (this.ws || this.drainTimer)) return;
     this.stopped = false;
     this.connect();
-    this.drainTimer = setInterval(() => void this.drainOutbox(), OUTBOX_DRAIN_MS);
+    this.drainTimer = every(OUTBOX_DRAIN_MS, "drain the mirror outbox", () => this.drainOutbox());
     this.drainTimer.unref?.();
-    this.expiryTimer = setInterval(() => this.sweepExpired(), EXPIRY_SWEEP_MS);
+    this.expiryTimer = every(EXPIRY_SWEEP_MS, "sweep expired frames", () => this.sweepExpired());
     this.expiryTimer.unref?.();
-    this.heartbeatTimer = setInterval(() => void this.heartbeat(), HEARTBEAT_MS);
+    this.heartbeatTimer = every(HEARTBEAT_MS, "mirror heartbeat", () => this.heartbeat());
     this.heartbeatTimer.unref?.();
   }
 

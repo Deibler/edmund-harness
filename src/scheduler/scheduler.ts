@@ -1,5 +1,6 @@
 import { type CronStore, fireIdOf } from "../cron/store.ts";
 import type { CronJob } from "../cron/types.ts";
+import { guarded } from "../util/every.ts";
 import { humanMs, log } from "../util/log.ts";
 
 /** What a fire is told about how it comes to be running. */
@@ -118,7 +119,7 @@ export class Scheduler {
     if (this.timer) clearTimeout(this.timer);
     const delay = Math.max(0, next.nextFireMs - Date.now());
     this.armedForMs = next.nextFireMs;
-    this.timer = setTimeout(() => void this.fireDue(), Math.min(delay, 2_147_483_000));
+    this.timer = setTimeout(this.drain, Math.min(delay, 2_147_483_000));
     log.debug("sched", "armed", {
       job: next.id,
       session: next.sessionKey,
@@ -126,6 +127,9 @@ export class Scheduler {
       in: humanMs(delay),
     });
   }
+
+  /** What every timer here runs. A throw that got out of it would end the process. */
+  private readonly drain = guarded("run due jobs", () => this.fireDue());
 
   private async fireDue(): Promise<void> {
     if (this.firing) return;
@@ -135,6 +139,8 @@ export class Scheduler {
     // A job the store hands back in the same drain was not moved by being
     // marked fired. Launching it again would never end: see STUCK_RETRY_MS.
     let stuck: CronJob | null = null;
+    /** The one being marked fired, for as long as that takes. */
+    let marking: CronJob | null = null;
     const launched = new Set<string>();
     try {
       const now = Date.now();
@@ -155,9 +161,17 @@ export class Scheduler {
         // step it records the fire as in flight, which is what lets the
         // next start launch it again, a bounded number of times, when the
         // daemon stops before it ends.
+        marking = job;
         this.store.claimFire(job, Date.now());
+        marking = null;
         this.launch(job, { cutOff: false });
       }
+    } catch (err) {
+      // It could not be marked fired (the disk is full, say), so it was not
+      // launched and is still due. Tried again at once, that would go round
+      // as fast as it can fail.
+      stuck = marking;
+      this.onError?.(err);
     } finally {
       this.firing = false;
       if (stuck && !this.stopped) {
@@ -168,7 +182,7 @@ export class Scheduler {
         });
         // Armed for the job's own time, so the heartbeat's poke() leaves this timer alone.
         this.armedForMs = stuck.nextFireMs;
-        this.timer = setTimeout(() => void this.fireDue(), STUCK_RETRY_MS);
+        this.timer = setTimeout(this.drain, STUCK_RETRY_MS);
       } else {
         this.rearm();
       }

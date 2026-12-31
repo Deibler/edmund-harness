@@ -23,6 +23,7 @@ import { LearnedNames } from "../sessions/learned-names.ts";
 import { chatGuidsForSession } from "../sessions/session-scope.ts";
 import { StateStore } from "../sessions/store.ts";
 import { SmsStore } from "../sms/store.ts";
+import { every } from "../util/every.ts";
 import { log } from "../util/log.ts";
 import { WebChatStore } from "../webchat/store.ts";
 
@@ -55,7 +56,9 @@ export function openRecallIndex(config: Config, provider = providerFor(config)):
   }
   void loadCache(store);
   void checkShadow(store);
-  const keeping = setInterval(() => store.keepSnapshotFresh(), 3_600_000);
+  const keeping = every(3_600_000, "keep the recall snapshot fresh", () =>
+    store.keepSnapshotFresh(),
+  );
   keeping.unref();
   const chatDb = new ChatDb(config.paths.chat_db);
   const indexer = indexerFor(config, chatDb, store, provider);

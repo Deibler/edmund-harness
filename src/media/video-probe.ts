@@ -1,5 +1,5 @@
-import { spawn } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
+import { runCommand } from "../util/run-command.ts";
 
 /**
  * ffprobe wrapper — the cheap (~50ms) metadata read that lets the envelope
@@ -39,36 +39,28 @@ type FfprobeOutput = {
   streams?: FfprobeStream[];
 };
 
+/** It reads a file's headers. A turn waits for it, and the file is somebody else's. */
+const PROBE_TIMEOUT_MS = 30_000;
+
 let ffprobeAvailable: boolean | null = null;
 
 /** One `ffprobe -version` spawn per process lifetime; everything downstream
  *  degrades gracefully when the binary is absent. */
 async function hasFfprobe(): Promise<boolean> {
   if (ffprobeAvailable !== null) return ffprobeAvailable;
-  ffprobeAvailable = await new Promise<boolean>((resolve) => {
-    const proc = spawn("ffprobe", ["-version"], { stdio: "ignore" });
-    proc.on("error", () => resolve(false));
-    proc.on("close", (code) => resolve(code === 0));
-  });
+  ffprobeAvailable =
+    (await runCommand(["ffprobe", "-version"], { timeoutMs: PROBE_TIMEOUT_MS })).code === 0;
   return ffprobeAvailable;
 }
 
 export async function probeVideo(path: string): Promise<VideoProbe | null> {
   if (!existsSync(path)) return null;
   if (!(await hasFfprobe())) return null;
-  const json = await new Promise<string | null>((resolve) => {
-    const proc = spawn(
-      "ffprobe",
-      ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", path],
-      { stdio: ["ignore", "pipe", "pipe"] },
-    );
-    let out = "";
-    proc.stdout.on("data", (c) => {
-      out += c.toString();
-    });
-    proc.on("error", () => resolve(null));
-    proc.on("close", (code) => resolve(code === 0 ? out : null));
-  });
+  const probe = await runCommand(
+    ["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams", path],
+    { timeoutMs: PROBE_TIMEOUT_MS },
+  );
+  const json = probe.code === 0 ? probe.stdout : null;
   if (!json) return null;
   let parsed: FfprobeOutput;
   try {

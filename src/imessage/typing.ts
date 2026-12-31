@@ -1,3 +1,4 @@
+import { every } from "../util/every.ts";
 import { log } from "../util/log.ts";
 import { invoke } from "./bridge/index.ts";
 
@@ -42,7 +43,7 @@ export class TypingSession {
     // Refresh just before the 5s server-side expiration. Keeps the bubble
     // continuous; one missed pulse just means a brief fade, not a stuck
     // indicator.
-    this.timer = setInterval(() => this.pulse(), 4000);
+    this.timer = every(4000, "typing", () => this.pulse());
   }
 
   stop(): void {

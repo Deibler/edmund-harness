@@ -1,6 +1,6 @@
-import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, statSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
+import { runCommand } from "../util/run-command.ts";
 import { isVideoPath } from "./media-kind.ts";
 import { probeVideo } from "./video-probe.ts";
 
@@ -114,18 +114,12 @@ export function targetVideoKbps(durationS: number | null, maxBytes = DEFAULT_MAX
   return Math.max(MIN_VIDEO_KBPS, Math.min(MAX_VIDEO_KBPS, videoKbps));
 }
 
-function runFfmpeg(args: string[]): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const proc = spawn("ffmpeg", args, { stdio: ["ignore", "ignore", "pipe"] });
-    let stderr = "";
-    proc.stderr.on("data", (c) => {
-      stderr += c.toString();
-    });
-    proc.on("error", reject);
-    proc.on("close", (code) =>
-      code === 0
-        ? resolve()
-        : reject(new Error(`ffmpeg exit ${code}: ${stderr.trim().slice(0, 300)}`)),
-    );
-  });
+/** Well past any clip a chat can take; one that hangs must not hold its turn for good. */
+const TRANSCODE_TIMEOUT_MS = 10 * 60_000;
+
+async function runFfmpeg(args: string[]): Promise<void> {
+  const run = await runCommand(["ffmpeg", ...args], { timeoutMs: TRANSCODE_TIMEOUT_MS });
+  if (run.code === 0) return;
+  const why = run.timedOut ? "ran out of time" : `exit ${run.code}`;
+  throw new Error(`ffmpeg ${why}: ${run.stderr.trim().slice(0, 300)}`);
 }

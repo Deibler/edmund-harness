@@ -1,5 +1,6 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { atomicWriteFileSync } from "../util/atomic-write.ts";
 import type { UsageEvent } from "./usage.ts";
 
 /**
@@ -164,6 +165,8 @@ export function pruneTold(dataDir: string, keepDays: number, now = Date.now()): 
   if (!existsSync(p)) return 0;
   const cutoff = now - keepDays * 86_400_000;
   const kept = readTold(dataDir).filter((t) => t.at_ms >= cutoff);
-  writeFileSync(p, kept.map((t) => `${JSON.stringify(t)}\n`).join(""));
+  atomicWriteFileSync(p, kept.map((t) => `${JSON.stringify(t)}\n`).join(""), {
+    maxBytes: Number.POSITIVE_INFINITY,
+  });
   return kept.length;
 }

@@ -1,3 +1,4 @@
+import { every } from "../util/every.ts";
 import { log } from "../util/log.ts";
 import type { RefreshScript, RefreshScriptStore } from "./store.ts";
 
@@ -94,7 +95,7 @@ export class RefreshWatcher {
 
   start(): void {
     if (this.timer) return;
-    this.timer = setInterval(() => void this.tick(), this.opts.intervalMs);
+    this.timer = every(this.opts.intervalMs, "refresh saved data", () => this.tick());
     this.timer.unref?.();
   }
 

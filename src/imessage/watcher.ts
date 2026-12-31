@@ -1,4 +1,5 @@
 import { statSync, watch } from "node:fs";
+import { every } from "../util/every.ts";
 import { log } from "../util/log.ts";
 import { withoutSignIn } from "../util/sign-in-text.ts";
 import { extractAppleTranscript } from "./apple-transcript.ts";
@@ -324,7 +325,7 @@ export function startWatcher(opts: WatcherOptions): () => void {
     // 5-per-second flood of error logs.
     let consecutiveFailures = 0;
     let skipUntil = 0;
-    const pollTimer = setInterval(() => {
+    const pollTimer = every(POLL_MS, "poll chat.db", () => {
       if (closed) return;
       if (Date.now() < skipUntil) return;
       try {
@@ -345,7 +346,7 @@ export function startWatcher(opts: WatcherOptions): () => void {
           });
         }
       }
-    }, POLL_MS);
+    });
     pollTimer.unref?.();
 
     return {

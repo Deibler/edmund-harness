@@ -8,8 +8,9 @@
  * ledger.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { writeJsonState } from "../../../src/util/state-file.ts";
 import { accountDir, getAccount } from "./accounts.ts";
 import { loadCookbook } from "./cookbook.ts";
 import { avoidedBy } from "./foods.ts";
@@ -196,7 +197,6 @@ export function saveExplore(
     theme: theme ?? null,
     dishes,
   };
-  mkdirSync(join(accountDir(), account), { recursive: true });
-  writeFileSync(explorePath(account), JSON.stringify(set, null, 2));
+  writeJsonState(explorePath(account), set);
   return { set, dropped, avoided };
 }

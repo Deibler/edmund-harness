@@ -35,6 +35,7 @@ import {
   preflightBoot,
   waitForDaemon,
 } from "../../src/util/daemon-restart.ts";
+import { pidAlive } from "../../src/util/pid.ts";
 import { color, print } from "../ui.ts";
 import {
   type Svc,
@@ -66,16 +67,6 @@ const DAEMON_READY_TIMEOUT_MS = 120_000;
 const PORT_READY_TIMEOUT_MS = 45_000;
 
 const seconds = (ms: number): string => `${(ms / 1000).toFixed(1)} s`;
-
-function pidAlive(pid: number | null): boolean {
-  if (!pid) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
 
 async function until(done: () => boolean, timeoutMs: number, everyMs = 100): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;

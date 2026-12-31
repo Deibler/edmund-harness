@@ -36,6 +36,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { pidAlive } from "./pid.ts";
 
 export const DAEMON_LABEL = "com.edmund-harness";
 
@@ -144,17 +145,6 @@ export function markDaemonReady(
 export function readDaemonReady(dataDir: string): DaemonReady | null {
   const ready = readJson<DaemonReady>(readyMarkerPath(dataDir));
   return ready && typeof ready.pid === "number" ? ready : null;
-}
-
-/** Asked of the system, never remembered: bun keeps the first `process.ppid`
- *  it read, and a pid in a file says nothing about now. */
-function pidAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code === "EPERM";
-  }
 }
 
 export type Preflight = { ok: true; ms: number } | { ok: false; ms: number; detail: string };

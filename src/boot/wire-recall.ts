@@ -27,6 +27,7 @@ import { relatedChatGuids } from "../sessions/session-scope.ts";
 import type { StateStore } from "../sessions/store.ts";
 import { skillVisibleTo } from "../skills/author.ts";
 import { readDb } from "../skills/installer.ts";
+import { every } from "../util/every.ts";
 import { humanCount, log, progressBar } from "../util/log.ts";
 
 /**
@@ -347,7 +348,7 @@ function keepIndexed(index: RecallClient, config: Config): ReturnType<typeof set
   };
   if (cfg.backfill_on_boot) setTimeout(runTick, 3000);
   console.log(`[recall] indexer enabled (provider=${cfg.provider}, model=${cfg.model})`);
-  return setInterval(runTick, 60_000);
+  return every(60_000, "index recall", runTick);
 }
 
 function formatCoverage(c: {

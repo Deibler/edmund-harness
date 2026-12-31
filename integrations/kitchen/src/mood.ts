@@ -10,8 +10,9 @@
  * off.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { writeJsonState } from "../../../src/util/state-file.ts";
 import { accountDir } from "./accounts.ts";
 import { type Recipe, effortOf, feedsAllWeek, inSeason, methodOf } from "./recipes.ts";
 import type { Account } from "./types.ts";
@@ -115,8 +116,7 @@ export async function refreshWeather(
     precip: now.probabilityOfPrecipitation?.value ?? null,
     place: place.label ?? (rel?.city ? `${rel.city}, ${rel.state ?? ""}`.trim() : null),
   };
-  mkdirSync(join(accountDir(), account), { recursive: true });
-  writeFileSync(weatherPath(account), JSON.stringify(w, null, 2));
+  writeJsonState(weatherPath(account), w);
   return w;
 }
 

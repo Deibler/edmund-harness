@@ -78,6 +78,8 @@ async function discoverAccountSid(keySid: string, keySecret: string): Promise<st
       headers: {
         Authorization: `Basic ${Buffer.from(`${keySid}:${keySecret}`).toString("base64")}`,
       },
+      // The daemon's start waits for this one, before it answers anybody.
+      signal: AbortSignal.timeout(5_000),
     });
     if (!res.ok) return null;
     const json = (await res.json()) as { accounts?: { sid: string; status: string }[] };

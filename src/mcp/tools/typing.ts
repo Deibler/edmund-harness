@@ -9,6 +9,7 @@ import { integrationExport } from "../../integrations/optional.ts";
 import { isGrokSession, isMirrorSession } from "../../sessions/key.ts";
 import { chatIdFromKey, isGroupSession } from "../../sessions/key.ts";
 import { isSmsSession } from "../../sms/session.ts";
+import { commandOf } from "../../util/pid.ts";
 import type { ToolContext } from "../context.ts";
 import type { ToolDef } from "./types.ts";
 
@@ -127,7 +128,7 @@ export function typingTools(ctx: ToolContext): ToolDef[] {
         // Kill any prior heartbeat so re-calls don't stack.
         if (existsSync(pidFile)) {
           const prev = Number.parseInt(readFileSync(pidFile, "utf8").trim(), 10);
-          if (Number.isFinite(prev)) {
+          if (prev > 1 && (await commandOf(prev)).includes("typing-heartbeat")) {
             try {
               process.kill(prev, "SIGTERM");
             } catch {

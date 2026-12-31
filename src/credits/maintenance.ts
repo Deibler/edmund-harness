@@ -1,5 +1,6 @@
 import type { OperatorAlert } from "../alerts/operator-alert.ts";
 import type { Config } from "../config/config.ts";
+import { every } from "../util/every.ts";
 import { log } from "../util/log.ts";
 import { creditsLiability } from "./liability.ts";
 import { CreditStore } from "./store.ts";
@@ -52,7 +53,7 @@ export function startCreditsMaintenance(p: {
     }
   };
 
-  const timer = setInterval(() => void liability(), p.liabilityMs ?? 24 * 3_600_000);
+  const timer = every(p.liabilityMs ?? 24 * 3_600_000, "add up credit owed", () => liability());
   timer.unref?.();
   const kick = setTimeout(() => void liability(), 5 * 60_000);
   kick.unref?.();

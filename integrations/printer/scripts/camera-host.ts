@@ -1,3 +1,5 @@
+import { every } from "../../../src/util/every.ts";
+import { pidAlive } from "../../../src/util/pid.ts";
 import { cameraHandler, liveTokenReader } from "../src/camera-server.ts";
 /**
  * The camera host process, started and kept running by the printer runtime
@@ -55,6 +57,6 @@ process.on("SIGTERM", quit);
 process.on("SIGINT", quit);
 // If the daemon dies without stopping us, launchd adopts us; do not linger
 // holding the printer's camera.
-setInterval(() => {
-  if (process.ppid !== parent) quit();
-}, 2_000);
+every(2_000, "look for the daemon", () => {
+  if (!pidAlive(parent)) quit();
+});

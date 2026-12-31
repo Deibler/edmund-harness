@@ -1,9 +1,10 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { basename, extname, isAbsolute, join } from "node:path";
 import type { Config } from "../config/config.ts";
 import * as openaiHttp from "../tools/openai-http.ts";
 import * as openrouter from "../tools/openrouter-http.ts";
+import { runCommand } from "../util/run-command.ts";
 import { isAudioPath, isVideoPath } from "./media-kind.ts";
 import { probeVideo } from "./video-probe.ts";
 
@@ -77,11 +78,7 @@ let ffmpegAvailable: boolean | null = null;
 
 async function hasFfmpeg(): Promise<boolean> {
   if (ffmpegAvailable !== null) return ffmpegAvailable;
-  ffmpegAvailable = await new Promise<boolean>((resolve) => {
-    const proc = spawn("ffmpeg", ["-version"], { stdio: "ignore" });
-    proc.on("error", () => resolve(false));
-    proc.on("close", (code) => resolve(code === 0));
-  });
+  ffmpegAvailable = (await runCommand(["ffmpeg", "-version"], { timeoutMs: 30_000 })).code === 0;
   return ffmpegAvailable;
 }
 
@@ -178,60 +175,49 @@ async function prepareForStt(filePath: string, cacheDir: string): Promise<string
 
 /** Demux/convert to speech-grade mono AAC. 16 kHz/48 kbps keeps a 10-minute
  *  clip near 3.5 MB — well inside the upload cap. */
-function extractAudioTrack(srcPath: string, cacheDir: string): Promise<string> {
+async function extractAudioTrack(srcPath: string, cacheDir: string): Promise<string> {
   const outPath = join(cacheDir, `${basename(srcPath, extname(srcPath))}.stt.m4a`);
-  if (existsSync(outPath)) return Promise.resolve(outPath);
-  return new Promise((resolve, reject) => {
-    const proc = spawn(
-      "ffmpeg",
-      [
-        "-v",
-        "error",
-        "-y",
-        "-i",
-        srcPath,
-        "-vn",
-        "-ac",
-        "1",
-        "-ar",
-        "16000",
-        "-c:a",
-        "aac",
-        "-b:a",
-        "48k",
-        outPath,
-      ],
-      { stdio: ["ignore", "pipe", "pipe"] },
-    );
-    let stderr = "";
-    proc.stderr.on("data", (c) => {
-      stderr += c.toString();
-    });
-    proc.on("error", reject);
-    proc.on("close", (code) =>
-      code === 0 && existsSync(outPath)
-        ? resolve(outPath)
-        : reject(new Error(`ffmpeg audio extract exit ${code}: ${stderr.trim().slice(0, 300)}`)),
-    );
-  });
+  return convertOnce(outPath, "ffmpeg", [
+    "-v",
+    "error",
+    "-y",
+    "-i",
+    srcPath,
+    "-vn",
+    "-ac",
+    "1",
+    "-ar",
+    "16000",
+    "-c:a",
+    "aac",
+    "-b:a",
+    "48k",
+    outPath,
+  ]);
 }
 
 function convertCafToM4a(cafPath: string, cacheDir: string): Promise<string> {
   const outPath = join(cacheDir, `${basename(cafPath, ".caf")}.m4a`);
-  if (existsSync(outPath)) return Promise.resolve(outPath);
-  return new Promise((resolve, reject) => {
-    const proc = spawn("afconvert", ["-f", "m4af", "-d", "aac", cafPath, outPath], {
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let stderr = "";
-    proc.stderr.on("data", (c) => {
-      stderr += c.toString();
-    });
-    proc.on("error", reject);
-    proc.on("close", (code) =>
-      code === 0 ? resolve(outPath) : reject(new Error(`afconvert exit ${code}: ${stderr.trim()}`)),
-    );
-  });
+  return convertOnce(outPath, "afconvert", ["-f", "m4af", "-d", "aac", cafPath, outPath]);
+}
+
+/** Long enough for an hour of video; a file that hangs the converter must not hold the turn for good. */
+const CONVERT_TIMEOUT_MS = 5 * 60_000;
+
+/**
+ * The converted file, made if it is not there. What a failed or stopped
+ * converter leaves is removed: the next request would take it for the result.
+ */
+async function convertOnce(outPath: string, bin: string, args: string[]): Promise<string> {
+  if (existsSync(outPath)) return outPath;
+  try {
+    await runProcess(bin, args, CONVERT_TIMEOUT_MS);
+    if (!existsSync(outPath)) throw new Error(`${bin} wrote no file`);
+    return outPath;
+  } catch (err) {
+    rmSync(outPath, { force: true });
+    throw err;
+  }
 }
 
 /**

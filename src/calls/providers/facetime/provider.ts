@@ -16,6 +16,7 @@ import { spawn } from "node:child_process";
 import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { every } from "../../../util/every.ts";
 import { log } from "../../../util/log.ts";
 import { Ear, type EarDeps } from "../../ear.ts";
 import type { CallProvider, CallState, Peer, ProviderCall, ProviderEvent } from "../../types.ts";
@@ -257,7 +258,11 @@ export class FaceTimeProvider implements CallProvider {
     // own; only relaunch what has not come back after the grace period.
     const now = Date.now();
     for (const which of HELPERS) this.helpers[which] = { ...idleHelper(), since: now };
-    this.supervisor = setInterval(() => this.supervise(), this.options.superviseEveryMs ?? 2_000);
+    this.supervisor = every(
+      this.options.superviseEveryMs ?? 2_000,
+      "supervise the call audio",
+      () => this.supervise(),
+    );
   }
 
   async stop(): Promise<void> {
@@ -334,7 +339,7 @@ export class FaceTimeProvider implements CallProvider {
     const stallMs = this.options.audioStallMs ?? AUDIO_STALL_MS;
     this.lastAudioAt = Date.now();
     let stale = false;
-    this.stallCheck = setInterval(() => {
+    this.stallCheck = every(stallMs / 4, "look for a stalled call", () => {
       const silentMs = Date.now() - this.lastAudioAt;
       if (silentMs < stallMs) {
         stale = false;
@@ -349,7 +354,7 @@ export class FaceTimeProvider implements CallProvider {
         type: "hearing-failed",
         detail: `the call-audio helper sent no audio for ${(silentMs / 1000).toFixed(1)}s`,
       });
-    }, stallMs / 4);
+    });
     this.stallCheck.unref?.();
   }
 

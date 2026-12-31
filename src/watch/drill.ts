@@ -31,6 +31,7 @@ import { updateWatchState, watchDir } from "../security/watch/state.ts";
 import { atomicWriteFileSync } from "../util/atomic-write.ts";
 import { blockedReason, unblock } from "../util/blocklist.ts";
 import { log } from "../util/log.ts";
+import { pidAlive } from "../util/pid.ts";
 import type { InboundWatch } from "./inbound-watch.ts";
 import type { Watch } from "./service.ts";
 
@@ -83,15 +84,6 @@ async function until(check: () => boolean, withinMs: number, everyMs = 500): Pro
     await wait(everyMs);
   }
 }
-
-const alive = (pid: number) => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-};
 
 export async function runDrill(deps: DrillDeps): Promise<DrillResult[]> {
   const { watch } = deps;
@@ -192,7 +184,7 @@ export async function runDrill(deps: DrillDeps): Promise<DrillResult[]> {
         if (!raised) await wait(2_000);
       }
       // Closing is only expected of a watch that enforces.
-      const closed = raised && enforcing && (await until(() => !alive(pid), 10_000));
+      const closed = raised && enforcing && (await until(() => !pidAlive(pid), 10_000));
       detail = !raised
         ? "the listener was never noticed"
         : closed
@@ -214,7 +206,7 @@ export async function runDrill(deps: DrillDeps): Promise<DrillResult[]> {
         detail: `could not start one: ${(err as Error).message}`,
       });
     } finally {
-      if (pid && alive(pid)) {
+      if (pid && pidAlive(pid)) {
         try {
           process.kill(pid);
         } catch {}

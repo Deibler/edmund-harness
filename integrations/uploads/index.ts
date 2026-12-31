@@ -3,6 +3,7 @@ import type { IntegrationRuntime, IntegrationRuntimeContext } from "../../src/in
 import { sandboxDir } from "../../src/persona/sandbox.ts";
 import { closedToBlocked } from "../../src/sessions/blocked.ts";
 import { withAccessLog } from "../../src/util/access-log.ts";
+import { every } from "../../src/util/every.ts";
 import { log } from "../../src/util/log.ts";
 import { registerMount, unregisterMount } from "../../src/web/mounts.ts";
 import { uploadHandler } from "./src/server.ts";
@@ -57,9 +58,8 @@ export function startUploads(ctx: IntegrationRuntimeContext): IntegrationRuntime
   });
   const port = server.port ?? 0;
   registerMount(dataDir, "/upload/", port);
-  const sweep = setInterval(
-    () => uploads.sweep(knownSessions(dataDir), ABANDONED_AFTER_MS),
-    SWEEP_EVERY_MS,
+  const sweep = every(SWEEP_EVERY_MS, "sweep uploads", () =>
+    uploads.sweep(knownSessions(dataDir), ABANDONED_AFTER_MS),
   );
   log.info("uploads", "upload page listening", { port });
 

@@ -12,8 +12,8 @@
  * reasoning.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+import { readJsonState, writeJsonState } from "../../../src/util/state-file.ts";
 import { accountDir } from "./accounts.ts";
 import { amount, append, live, nowIso, readLog } from "./store.ts";
 import type { Item } from "./types.ts";
@@ -53,20 +53,13 @@ function sessionPath(account: string): string {
 }
 
 export function readSessions(account: string): Session[] {
-  const p = sessionPath(account);
-  if (!existsSync(p)) return [];
-  try {
-    return (JSON.parse(readFileSync(p, "utf8")) as { sessions?: Session[] }).sessions ?? [];
-  } catch {
-    return [];
-  }
+  const raw = readJsonState(sessionPath(account)) as { sessions?: Session[] } | null | undefined;
+  return raw?.sessions ?? [];
 }
 
 function writeSessions(account: string, sessions: Session[]): void {
-  const p = sessionPath(account);
-  mkdirSync(dirname(p), { recursive: true });
   // A working file; the ledger is the record. Keep only the last few.
-  writeFileSync(p, JSON.stringify({ sessions: sessions.slice(-6) }, null, 2));
+  writeJsonState(sessionPath(account), { sessions: sessions.slice(-6) });
 }
 
 /** The open pass for a person, if they have one. */
