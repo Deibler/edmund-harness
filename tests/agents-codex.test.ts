@@ -13,7 +13,7 @@
  */
 import { afterAll, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { JobStore } from "../src/agents/job-store.ts";
@@ -21,6 +21,7 @@ import { resumeInterruptedAgents } from "../src/agents/resume.ts";
 import type { LaunchEnvFor } from "../src/agents/spawn.ts";
 import { AgentStore } from "../src/agents/store.ts";
 import type { Agent } from "../src/agents/types.ts";
+import { standIn } from "./helpers/stand-in.ts";
 import { until } from "./helpers/wait.ts";
 
 const root = join(import.meta.dir, "..");
@@ -47,11 +48,7 @@ const THREAD = "019b0000-0000-7000-8000-0000000c0de1";
 // A fake `codex` the real runner starts. It reports a version newer than any
 // real one, so the runner's "newest compatible CLI" choice lands on it.
 const fakeBin = tmp("fake-codex-bin-");
-writeFileSync(
-  join(fakeBin, "codex"),
-  `#!/bin/sh\nexec "${process.execPath}" "${join(import.meta.dir, "fixtures/fake-codex-agent.ts")}" "$@"\n`,
-);
-chmodSync(join(fakeBin, "codex"), 0o755);
+standIn(join(fakeBin, "codex"), "fake-codex-agent.ts");
 
 function fixture() {
   const dataDir = tmp("agents-codex-");

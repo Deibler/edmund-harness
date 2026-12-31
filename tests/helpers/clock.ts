@@ -57,7 +57,8 @@ export function ownTime(
   /**
    * Whether something is on its way that the clock has to wait for, for a test
    * that can say so exactly. Without it the clock is no faster than a real one
-   * while a request is out, and takes its time while a WebSocket is open.
+   * while a request is out or a worker thread is up, and takes its time while a
+   * WebSocket is open.
    */
   busy?: () => boolean,
 ): { stop(): void } {
@@ -65,7 +66,7 @@ export function ownTime(
   running++;
   let asking = 0;
   let sockets = 0;
-  const { fetch, WebSocket } = globalThis;
+  const { fetch, WebSocket, Worker } = globalThis;
   const countedFetch = Object.assign(
     (...args: Parameters<typeof fetch>) => {
       asking++;
@@ -81,8 +82,19 @@ export function ownTime(
       return socket;
     },
   });
+  // What a thread is doing cannot be seen from here either. Until 2026-12-31
+  // its ten seconds were over before one that was slow to start had begun.
+  const CountedWorker = new Proxy(Worker, {
+    construct(target, args, as) {
+      const thread = Reflect.construct(target, args, as) as Worker;
+      asking++;
+      thread.addEventListener("close", () => asking--, { once: true });
+      return thread;
+    },
+  });
   globalThis.fetch = countedFetch;
   globalThis.WebSocket = CountedWebSocket;
+  globalThis.Worker = CountedWorker;
 
   let stopped = false;
   let turns = 0;
@@ -96,7 +108,7 @@ export function ownTime(
     // Every other turn, so that what a step set going has one to run in. A
     // frame between two sockets of this process takes a turn or two each way.
     if (++turns % (sockets > 0 ? 10 : 2) || still > 0 || busy?.()) return;
-    // A request goes by way of another thread, so its turns say nothing. The
+    // Another thread does this work, so the turns here say nothing. The
     // clock goes on all the same: a stand-in server may wait on it to answer.
     if (!busy && asking > 0) {
       const now = ranFor();
@@ -113,6 +125,7 @@ export function ownTime(
       running--;
       if (globalThis.fetch === countedFetch) globalThis.fetch = fetch;
       if (globalThis.WebSocket === CountedWebSocket) globalThis.WebSocket = WebSocket;
+      if (globalThis.Worker === CountedWorker) globalThis.Worker = Worker;
       jest.useRealTimers();
     },
   };

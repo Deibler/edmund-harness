@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startMirrorRuntime } from "../integrations/mirror/index.ts";
@@ -14,6 +14,7 @@ import { WorkerPool } from "../src/claude/pool.ts";
 import type { Config } from "../src/config/config.ts";
 import type { InboundMessage } from "../src/imessage/types.ts";
 import { SessionLocks } from "../src/sessions/locks.ts";
+import { standIn } from "./helpers/stand-in.ts";
 import { until } from "./helpers/wait.ts";
 
 const cleanup: Array<() => unknown> = [];
@@ -419,11 +420,7 @@ describe("no typing delay for a microphone", () => {
 
 describe("a worker started ahead of its turn", () => {
   const bin = mkdtempSync(join(tmpdir(), "fake-claude-ahead-"));
-  writeFileSync(
-    join(bin, "claude"),
-    `#!/bin/sh\nexec "${process.execPath}" "${join(import.meta.dir, "fixtures/fake-claude-resume.ts")}" "$@"\n`,
-  );
-  chmodSync(join(bin, "claude"), 0o755);
+  standIn(join(bin, "claude"), "fake-claude-resume.ts");
   const spawn = (...thread: string[]) => ({
     argv: thread,
     env: { ...(process.env as Record<string, string>), PATH: `${bin}:${process.env.PATH}` },

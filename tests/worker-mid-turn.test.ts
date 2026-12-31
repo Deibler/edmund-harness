@@ -6,7 +6,7 @@
  * misses the turn becomes a turn of its own after the result.
  */
 import { afterAll, describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { midTurnNote, showToRunningTurn, takeSeenMidTurn } from "../src/claude/mid-turn.ts";
@@ -14,14 +14,11 @@ import { Worker } from "../src/claude/worker.ts";
 import type { InboundMessage } from "../src/imessage/types.ts";
 import { isResultWakeUp, resultNote } from "../src/scheduler/fire.ts";
 import { asideShown } from "../src/util/aside.ts";
+import { standIn } from "./helpers/stand-in.ts";
 import { until } from "./helpers/wait.ts";
 
 const bin = mkdtempSync(join(tmpdir(), "fake-claude-midturn-"));
-writeFileSync(
-  join(bin, "claude"),
-  `#!/bin/sh\nexec "${process.execPath}" "${join(import.meta.dir, "fixtures/fake-claude-midturn.ts")}" "$@"\n`,
-);
-chmodSync(join(bin, "claude"), 0o755);
+standIn(join(bin, "claude"), "fake-claude-midturn.ts");
 afterAll(() => rmSync(bin, { recursive: true, force: true }));
 
 const user = (text: string) =>

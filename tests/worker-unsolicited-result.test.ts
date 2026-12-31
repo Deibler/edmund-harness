@@ -6,18 +6,15 @@
  * the stream the real one printed (tests/fixtures/fake-claude-resume.ts).
  */
 import { afterAll, describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Worker, isUnsolicitedResult, stampTurnUuid } from "../src/claude/worker.ts";
 import { classifyError } from "../src/model/failure-class.ts";
+import { standIn } from "./helpers/stand-in.ts";
 
 const bin = mkdtempSync(join(tmpdir(), "fake-claude-"));
-writeFileSync(
-  join(bin, "claude"),
-  `#!/bin/sh\nexec "${process.execPath}" "${join(import.meta.dir, "fixtures/fake-claude-resume.ts")}" "$@"\n`,
-);
-chmodSync(join(bin, "claude"), 0o755);
+standIn(join(bin, "claude"), "fake-claude-resume.ts");
 afterAll(() => rmSync(bin, { recursive: true, force: true }));
 
 const user = (text: string) =>

@@ -10,15 +10,7 @@
  */
 import { afterAll, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { JobStore } from "../src/agents/job-store.ts";
@@ -38,6 +30,7 @@ import { type LaunchEnvFor, PENDING_STALE_MS, relaunchAgent } from "../src/agent
 import { AgentStore } from "../src/agents/store.ts";
 import type { Agent } from "../src/agents/types.ts";
 import { CronStore } from "../src/cron/store.ts";
+import { standIn } from "./helpers/stand-in.ts";
 import { until } from "./helpers/wait.ts";
 
 const root = join(import.meta.dir, "..");
@@ -64,11 +57,7 @@ const SESSION = "0f0f0f0f-1111-2222-3333-444444444444";
 
 // A fake `claude` the real runner starts (tests/fixtures/fake-claude-agent.ts).
 const fakeBin = tmp("fake-agent-bin-");
-writeFileSync(
-  join(fakeBin, "claude"),
-  `#!/bin/sh\nexec "${process.execPath}" "${join(import.meta.dir, "fixtures/fake-claude-agent.ts")}" "$@"\n`,
-);
-chmodSync(join(fakeBin, "claude"), 0o755);
+standIn(join(fakeBin, "claude"), "fake-claude-agent.ts");
 // No test here may start the real CLI.
 const realPath = process.env.PATH;
 process.env.PATH = `${fakeBin}:${realPath}`;

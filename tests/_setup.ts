@@ -15,6 +15,8 @@ process.env.EDMUND_SANDBOX_ROOT = join(scratch, "sandbox");
 process.env.EDMUND_LOGS_DIR = join(scratch, "logs");
 mkdirSync(process.env.EDMUND_SANDBOX_ROOT);
 mkdirSync(process.env.EDMUND_LOGS_DIR);
+// Python writes what it compiled beside the source, for the next test to find.
+process.env.PYTHONDONTWRITEBYTECODE = "1";
 process.on("exit", () => rmSync(scratch, { recursive: true, force: true }));
 
 // Bun's own limit is 5 s. A test that takes 0.1 s here took 5.3 s on a CI

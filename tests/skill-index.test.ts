@@ -10,7 +10,7 @@
  * change unless the catalogue does, a conversation is told only of skills it
  * can read, and every place that starts a turn hands one in.
  */
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -221,6 +221,8 @@ describe("the index in the prompt", () => {
 
 describe("who is handed an index", () => {
   const config = loadConfig(join(ROOT, "config.example.toml"));
+  config.paths.data_dir = mkdtempSync(join(tmpdir(), "edh-skill-index-data-"));
+  afterAll(() => rmSync(config.paths.data_dir, { recursive: true, force: true }));
   const index = skillIndexText([entry("alpha")]);
   const run = (guest?: { tier: "keyed-guest" | "vouched"; loadout: "guest" | "allowlisted" }) =>
     buildRunSystemPrompt(

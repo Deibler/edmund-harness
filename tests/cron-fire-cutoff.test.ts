@@ -13,7 +13,6 @@ import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { stopInOrder } from "../src/boot/shutdown.ts";
 import { ConfigSchema } from "../src/config/config.ts";
 import { CronStore, fireIdOf } from "../src/cron/store.ts";
 import type { CronJob } from "../src/cron/types.ts";

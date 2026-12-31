@@ -19,8 +19,9 @@
  * What a conversation carries beyond this text (the CLI's tools and lists) was
  * the larger half: see `UNUSED_BUILTINS` in src/security/policy.ts.
  */
-import { describe, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { afterAll, describe, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../src/config/config.ts";
 import { buildRunSystemPrompt } from "../src/model/context.ts";
@@ -31,6 +32,9 @@ const CEILING = {
   dm: { whole: 64_500, code: 38_000 },
   group: { whole: 70_700, code: 38_000 },
 };
+/** Looking for a name opens the database there, and would make one in the checkout. */
+const noNames = mkdtempSync(join(tmpdir(), "prompt-budget-"));
+afterAll(() => rmSync(noNames, { recursive: true, force: true }));
 /** Nobody the books know, so the prompt calls them by their number. */
 const SENDER = "+15550100009";
 const PERSONA_FILES = ["IDENTITY.md", "SOUL.md"];
@@ -62,7 +66,7 @@ function measure(kind: "dm" | "group", operator = false): { whole: number; code:
       sandboxPath: "/tmp/none",
       skillIndex,
     },
-    config,
+    { ...config, paths: { ...config.paths, data_dir: noNames } },
   );
   let persona = 0;
   for (const f of [...PERSONA_FILES, ...config.prompt_sections.map((s) => s.file)]) {

@@ -59,13 +59,27 @@ In the checkout itself the tests read the live `config.toml`.
 only there: in CI and in a worktree its whole-prompt half is skipped, and on
 2026-12-29 it had been failing here since a merge that passed everywhere else.
 
-CI runs the tests as two shards on Macs, each with a worker per core,
-balanced by both shards' last file times, and the static checks, the front
-ends and the audit on Linux, all at once (`.github/workflows/ci.yml`). Each
-shard works out the split for itself, so the last job checks that every file
-ran in one of them. Every
-install starts from a cache of the downloads: a cold `bun install` took 12 s
-or 367 s depending on the registry that minute.
+A pull request in CI runs the test files that would read something else than
+when they last passed there or on `main`; `main` runs all of them after a merge
+(`scripts/test-cache/`, "Which tests run" in `docs/development.md`). What each
+test reads is recorded as it runs, and what cannot be followed runs every time.
+Measured 2026-12-31 over the last 60 merges: 70% of the test time on average, a
+quarter or less for 7 of them, since many tests load most of `src/`. Three
+things that are easy to get wrong:
+
+- **Name no folder in it.** The first draft listed two front ends to leave out,
+  and the next one would have had to be added by hand. What it goes by comes
+  from what was read, what git tracks and what GitHub says.
+- **A test that leaves a file in the checkout is run every time, and so is each
+  one that sees the file.** Three tests opened `data/db/state.db` here, which on
+  the live machine is the live database.
+- **Check it by breaking things.** Break, remove and add files at random in a
+  copy and run what the plan leaves out: nothing of it may fail.
+
+The static checks, the front ends and the audit run on Linux
+(`.github/workflows/ci.yml`). Every install starts from a cache of the
+downloads: a cold `bun install` took 12 s or 367 s depending on the registry
+that minute.
 
 Run test files by path, with the `./`. Without it bun reads the argument as a
 name filter over the whole checkout: it also runs the stale copies in the
@@ -73,7 +87,7 @@ name filter over the whole checkout: it also runs the stale copies in the
 descriptors open, which leaves child processes' piped output empty (the
 ffprobe round-trip then fails). Measured 2026-09-23: 30 descriptors by path
 against 14,290 by filter. `tests/test-invocation.test.ts` holds the package
-scripts and CI to it, and reads a CI command only on its first line.
+scripts and CI to it.
 
 ## A test may not count on the machine being quick
 In December 2026, 15 of 74 runs in CI failed, and hardly a test failed twice:
