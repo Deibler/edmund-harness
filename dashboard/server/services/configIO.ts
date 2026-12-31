@@ -2,9 +2,9 @@
  * Read/write config.toml for the dashboard.
  *
  * Read: parse with smol-toml, run through ConfigSchema, mask every secret
- * (see maskSecrets) so credentials never leave the server.
- * Write: validate the merged object, stringify with smol-toml, write atomically
- * via a temp file + rename, keeping a timestamped backup for each save.
+ * (src/config/secrets.ts) so credentials never leave the server.
+ * Write: validate the merged object, stringify with smol-toml, and replace the
+ * file whole, keeping a timestamped backup of each save (src/util/replace-with-backup.ts).
  *
  * The file is written in the shared layout (src/config/layout.ts): sections
  * grouped by how often they change, each with its note. Comments a person
@@ -12,53 +12,18 @@
  * round-trip); the notes block at the top of the file is kept.
  */
 
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { checkPromptSections } from "../../../src/config/audiences.ts";
 import { ConfigSchema } from "../../../src/config/config.ts";
 import { formatChecked, machineNotes } from "../../../src/config/layout.ts";
+import { maskSecrets } from "../../../src/config/secrets.ts";
+import { replaceWithBackup } from "../../../src/util/replace-with-backup.ts";
 
 const CONFIG_PATH = resolve(import.meta.dir, "../../../config.toml");
 
-/**
- * Which values never leave the server. A denylist of five key names used to
- * live here and silently missed every secret added after it (OpenRouter,
- * Stripe, the mirror token, MCP headers). The rule is now structural: any
- * key whose name looks like a credential, at any depth, and every value
- * inside a table that exists to hold credentials.
- */
-const SECRET_KEY_RE =
-  /(^|_)(key|token|secret|password|passwd|pin_hash|authorization|api_key)($|_)/i;
-const SECRET_TABLES = new Set(["keys", "mcp_headers", "headers"]);
-/** Names the regex would catch that are identifiers, not credentials. */
-const NOT_SECRET = new Set(["session_key", "config_key", "index_db", "installed_db", "consent_db"]);
-
 export type MaskedConfig = Record<string, unknown>;
-
-export function isSecretKey(name: string): boolean {
-  if (NOT_SECRET.has(name)) return false;
-  return SECRET_KEY_RE.test(name);
-}
-
-/**
- * Return a copy of `value` with every secret string replaced by its mask.
- * Exported for tests; the read path below is the only production caller.
- */
-export function maskSecrets(value: unknown, keyName = "", inSecretTable = false): unknown {
-  if (Array.isArray(value)) return value.map((v) => maskSecrets(v, keyName, inSecretTable));
-  if (value && typeof value === "object") {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      out[k] = maskSecrets(v, k, inSecretTable || SECRET_TABLES.has(k));
-    }
-    return out;
-  }
-  if (typeof value === "string" && (inSecretTable || isSecretKey(keyName))) {
-    return value ? maskSecret(value) : "";
-  }
-  return value;
-}
 
 export function readConfigRaw(): Record<string, unknown> {
   const raw = readFileSync(CONFIG_PATH, "utf8");
@@ -69,18 +34,7 @@ export function readConfigMasked(): MaskedConfig {
   const parsed = readConfigRaw();
   // Round-trip through zod to fill defaults and reject malformed state.
   const validated = ConfigSchema.parse(parsed) as Record<string, unknown>;
-  const masked = maskSecrets(validated) as Record<string, unknown>;
-  // pin_hash is a hash, not a secret with a useful tail: never show any of it.
-  const dash = (masked.dashboard ?? {}) as Record<string, unknown>;
-  const rawDash = (validated.dashboard ?? {}) as Record<string, unknown>;
-  masked.dashboard = { ...dash, pin_hash: rawDash.pin_hash ? "•••" : "" };
-  return masked;
-}
-
-function maskSecret(v: string): string {
-  if (!v) return "";
-  const last = v.slice(-4);
-  return `•••${last}`;
+  return maskSecrets(validated) as MaskedConfig;
 }
 
 /**
@@ -105,17 +59,7 @@ export async function writeConfig(next: Record<string, unknown>): Promise<{ back
   // Validate — throws on bad values; caller will surface the error.
   checkPromptSections(ConfigSchema.parse(merged));
 
-  const serialized = serializeToml(merged);
-  const backupPath = `${CONFIG_PATH}.bak-${Date.now()}`;
-  if (existsSync(CONFIG_PATH)) {
-    try {
-      writeFileSync(backupPath, readFileSync(CONFIG_PATH));
-    } catch {}
-  }
-  const tmp = `${CONFIG_PATH}.tmp-${process.pid}`;
-  writeFileSync(tmp, serialized, "utf8");
-  renameSync(tmp, CONFIG_PATH);
-  return { backupPath };
+  return { backupPath: replaceWithBackup(CONFIG_PATH, serializeToml(merged)) };
 }
 
 export function serializeToml(obj: Record<string, unknown>): string {

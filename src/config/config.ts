@@ -4,6 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { z } from "zod";
 import { checkPromptSections } from "./audiences.ts";
+import { unknownKeys } from "./keys.ts";
 import { channels } from "./schema/channels.ts";
 import { conversation } from "./schema/conversation.ts";
 import { host } from "./schema/host.ts";
@@ -39,13 +40,22 @@ function expandHome(p: string): string {
   return p.startsWith("~") ? resolve(homedir(), p.slice(2)) : resolve(p);
 }
 
-export function loadConfig(path = "./config.toml"): Config {
-  const resolved = resolve(path);
+/** config.toml as it is written, before the schema fills in or drops anything. */
+function readConfigFile(resolved: string): unknown {
   if (!existsSync(resolved)) {
     throw new Error(`config not found at ${resolved} — copy config.example.toml to config.toml`);
   }
-  const raw = parseToml(readFileSync(resolved, "utf8")) as unknown;
-  const parsed = ConfigSchema.parse(raw);
+  return parseToml(readFileSync(resolved, "utf8"));
+}
+
+/** What config.toml sets that nothing reads. An integration's own table is looked at where it is read (integrations/section.ts). */
+export function unreadConfigKeys(path = "./config.toml"): string[] {
+  return unknownKeys(readConfigFile(resolve(path)), ConfigSchema);
+}
+
+export function loadConfig(path = "./config.toml"): Config {
+  const resolved = resolve(path);
+  const parsed = ConfigSchema.parse(readConfigFile(resolved));
   // Relative paths resolve against the config file's folder, never the
   // working directory: a tool process runs in its chat's sandbox, so `./data`
   // read from there named a folder inside the sandbox. Generated media were

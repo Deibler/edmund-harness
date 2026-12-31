@@ -20,8 +20,6 @@ export const models = {
        * if iMessage latency matters more than depth for your deployment.
        */
       effort: z.enum(MODEL_EFFORTS).default("high"),
-      /** Legacy Claude setting. Codex uses its own context_window_tokens. */
-      context_window_tokens: z.number().int().positive().optional(),
       /**
        * Claude Code plugin directories (each holding `.claude-plugin/
        * plugin.json`) loaded into every Claude worker and sub-agent that has
@@ -117,7 +115,7 @@ export const models = {
    * It exists because the two CLIs were sharing one set of numbers that are
    * only correct for one of them. `[claude] effort` is tuned for Opus and was
    * handed unchanged to a reasoning model that spends it very differently, and
-   * `[claude] context_window_tokens` reached Codex as `model_context_window` —
+   * a context window set for Claude reached Codex as `model_context_window` —
    * telling gpt-5.6-sol it had 400k when `codex debug models` reports 272k.
    * Overstating the window removes the headroom Codex uses to manage its own
    * context, trading a managed re-anchor for a hard API limit.
@@ -131,8 +129,7 @@ export const models = {
        * recommended setting — passes nothing, so Codex uses its own per-model
        * metadata. That is right for every model it knows and stays right when
        * the models change. Set this only to override a specific model on
-       * purpose; it is NOT inherited from `[claude]`, which is the bug this
-       * block exists to end.
+       * purpose.
        */
       context_window_tokens: z.number().int().positive().optional(),
       /**

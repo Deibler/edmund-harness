@@ -17,6 +17,7 @@
 
 import type { z } from "zod";
 import type { Config } from "../config/config.ts";
+import { unknownKeys } from "../config/keys.ts";
 import { log } from "../util/log.ts";
 
 /**
@@ -44,6 +45,11 @@ export function defineSection<S extends z.ZodType>(
     const parsed = schema.safeParse(raw ?? undefined);
 
     let value: z.infer<S>;
+    const unread = unknownKeys(raw, schema);
+    if (unread.length > 0) {
+      log.warn("integrations", `[${key}] config sets keys nothing reads`, { keys: unread });
+    }
+
     if (parsed.success) {
       value = parsed.data;
     } else {

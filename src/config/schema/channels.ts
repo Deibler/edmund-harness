@@ -87,8 +87,6 @@ export const channels = {
        *  alone decides. Empty = the rule in src/sms/admission.ts: people the
        *  operator can name, people the line already has a tie to. */
       allowlist: z.array(z.string()).default([]),
-      /** History lines pulled from the SMS transcript on a cold start. */
-      history_messages: z.number().int().nonnegative().default(20),
       /** Loopback port the daemon's webhook listener binds. The named
        *  Cloudflare tunnel is the only route in from outside. */
       webhook_port: z.number().int().positive().default(4790),

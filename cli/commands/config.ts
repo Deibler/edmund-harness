@@ -9,15 +9,15 @@
  * `config set` — it's easy to corrupt TOML from a shell quote.
  */
 
-import { copyFileSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parse } from "smol-toml";
 import { loadConfig } from "../../src/config/config.ts";
-import { formatChecked, machineNotes } from "../../src/config/layout.ts";
+import { formatChecked, layoutOrder, machineNotes } from "../../src/config/layout.ts";
+import { maskSecrets } from "../../src/config/secrets.ts";
+import { replaceWithBackup } from "../../src/util/replace-with-backup.ts";
 import type { Parsed } from "../args.ts";
 import { color, fail, info, ok, print, section } from "../ui.ts";
-
-const SECRET_KEYS = ["openai", "gemini", "elevenlabs", "openrouter"] as const;
 
 export async function configCommand(p: Parsed): Promise<void> {
   const sub = p.positional[0] ?? "show";
@@ -26,11 +26,12 @@ export async function configCommand(p: Parsed): Promise<void> {
     return;
   }
   if (sub === "show") {
-    const cfg = loadConfig() as unknown as Record<string, unknown>;
+    const cfg = maskSecrets(loadConfig()) as Record<string, unknown>;
     const only = p.positional[1];
-    const sectionKeys = only ? [only] : Object.keys(cfg);
-    for (const k of sectionKeys) {
-      const val = (cfg as Record<string, unknown>)[k];
+    // In the order the file has them; `claude.pool` stands with [claude].
+    const placed = layoutOrder().map((name) => name.split(".")[0]!);
+    for (const k of only ? [only] : new Set([...placed, ...Object.keys(cfg)])) {
+      const val = cfg[k];
       if (val === undefined) continue;
       section(`[${k}]`);
       printValue(k, val, "");
@@ -57,11 +58,7 @@ export async function configCommand(p: Parsed): Promise<void> {
       ok("config.toml is already laid out");
       return;
     }
-    const backup = `${path}.bak-${Date.now()}`;
-    copyFileSync(path, backup);
-    const tmp = `${path}.tmp-${process.pid}`;
-    writeFileSync(tmp, text, { mode: 0o600 });
-    renameSync(tmp, path);
+    const backup = replaceWithBackup(path, text);
     ok(`config.toml laid out by tier; every value unchanged (backup: ${backup})`);
     return;
   }
@@ -75,16 +72,15 @@ function printValue(key: string, value: unknown, indent: string): void {
   }
   if (Array.isArray(value)) {
     print(`${indent}${color.dim(key)} ${color.gray(`[${value.length}]`)}`);
-    for (const v of value) print(`${indent}  ${color.dim("-")} ${String(v)}`);
+    for (const v of value) {
+      const shown = typeof v === "object" ? JSON.stringify(v) : String(v);
+      print(`${indent}  ${color.dim("-")} ${shown}`);
+    }
     return;
   }
   if (typeof value === "object") {
     for (const [k, v] of Object.entries(value)) printValue(k, v, `${indent}  `);
     return;
   }
-  const shown =
-    SECRET_KEYS.includes(key as (typeof SECRET_KEYS)[number]) && typeof value === "string" && value
-      ? `•••${value.slice(-4)}`
-      : String(value);
-  print(`${indent}${color.dim(key.padEnd(22))}${shown}`);
+  print(`${indent}${color.dim(key.padEnd(22))}${String(value)}`);
 }
