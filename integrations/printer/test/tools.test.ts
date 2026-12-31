@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ToolContext } from "../../../src/mcp/context.ts";
@@ -233,15 +233,14 @@ describe("the tool surface", () => {
   });
 
   test("the tool cannot turn self-approval on: allow only sends the approver the question", () => {
-    const src = readFileSync(join(import.meta.dir, "..", "tools.ts"), "utf8");
-    const tool = src.slice(
-      src.indexOf('name: "print_approvers"'),
-      src.indexOf('name: "makerworld_search"'),
-    );
+    const folder = join(import.meta.dir, "..", "tools");
+    const tool = readFileSync(join(folder, "approvers.ts"), "utf8");
+    expect(tool).toContain('name: "print_approvers"');
     expect(tool).toContain("proposeSelfApprover(");
     expect(tool).not.toContain("confirmSelfApprover(");
     // The only caller of the yes is the daemon's runtime, on a decision read from the chat's record.
-    expect(src).not.toContain("confirmSelfApprover(");
+    for (const file of readdirSync(folder))
+      expect(readFileSync(join(folder, file), "utf8")).not.toContain("confirmSelfApprover(");
     const runtime = readFileSync(join(import.meta.dir, "..", "src", "runtime.ts"), "utf8");
     const confirm = runtime.indexOf("confirmSelfApprover(");
     const read = runtime.indexOf("d = this.decide(a);");

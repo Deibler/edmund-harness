@@ -164,6 +164,7 @@ describe("one camera connection", () => {
     const files = [
       ...readdirSync(join(root, "src")).map((f) => join(root, "src", f)),
       ...readdirSync(join(root, "scripts")).map((f) => join(root, "scripts", f)),
+      ...readdirSync(join(root, "tools")).map((f) => join(root, "tools", f)),
       join(root, "tools.ts"),
       join(root, "index.ts"),
     ].filter((f) => f.endsWith(".ts"));

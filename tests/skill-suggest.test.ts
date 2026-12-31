@@ -499,23 +499,33 @@ describe("an answer that comes after the turn began", () => {
 describe("a turn asks, and names what it is told", () => {
   test("the suggester is asked beside recall and its names reach the envelope", () => {
     const turn = readFileSync(join(import.meta.dir, "..", "src", "channels", "turn.ts"), "utf8");
-    const asked = turn.indexOf("deps.suggestSkills &&");
-    const awaited = turn.indexOf("await takeSuggestion(suggestPromise)");
+    const lookups = readFileSync(join(import.meta.dir, "../src/channels/turn/lookups.ts"), "utf8");
+    const asked = lookups.indexOf("deps.suggestSkills &&");
+    const awaited = lookups.indexOf("await takeSuggestion(suggestPromise)");
     // A late answer is offered at each sign of activity, and its delivery
     // ends before anything after the model call runs.
     expect(turn).toContain("lateSkills?.poke();");
     const ended = turn.indexOf("modelRun.then(endLateSkills, endLateSkills);");
     expect(ended).toBeGreaterThan(0);
     expect(ended).toBeLessThan(turn.indexOf("const result = await modelRun;"));
-    const envelope = turn.indexOf("skillSuggestions,\n    });");
     expect(asked).toBeGreaterThan(0);
     // Asked before the turn's slow work is awaited, read after it.
-    expect(asked).toBeLessThan(turn.indexOf("const recallResult = await autoRecallPromise;"));
-    expect(awaited).toBeGreaterThan(turn.indexOf("const recallResult = await autoRecallPromise;"));
-    expect(envelope).toBeGreaterThan(awaited);
+    const recalled = lookups.indexOf("const recallResult = await autoRecallPromise;");
+    expect(asked).toBeLessThan(lookups.indexOf("] = await Promise.all(["));
+    expect(asked).toBeLessThan(recalled);
+    expect(awaited).toBeGreaterThan(recalled);
+    // The turn looks up first and writes its envelope from what that found.
+    const envelope = readFileSync(
+      join(import.meta.dir, "../src/channels/turn/envelope.ts"),
+      "utf8",
+    );
+    expect(envelope).toContain("skillSuggestions } = found;");
+    expect(envelope).toContain("skillSuggestions,\n  });");
+    expect(turn.indexOf("await lookUp(")).toBeGreaterThan(0);
+    expect(turn.indexOf("await lookUp(")).toBeLessThan(turn.indexOf("await assembleEnvelope("));
     // Under the conditions recall runs under: the first pass of a turn, not a guest, not a call.
-    expect(turn).toMatch(/const eligible = wantsAutoRecall\(/);
-    expect(turn.slice(asked, asked + 200)).toContain("&& eligible");
+    expect(lookups).toMatch(/const eligible = wantsAutoRecall\(/);
+    expect(lookups.slice(asked, asked + 200)).toContain("&& eligible");
     const main = readFileSync(join(import.meta.dir, "..", "src", "main.ts"), "utf8");
     expect(main).toContain("suggestSkills: makeSkillSuggester({");
   });

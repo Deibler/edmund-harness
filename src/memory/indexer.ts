@@ -608,15 +608,6 @@ export class Indexer {
   }
 
   /**
-   * Person files (and their archive/ siblings) index as SECTION-AWARE
-   * CHUNKS, not one truncated whole-file vector. Pre-chunking, a 96KB
-   * profile embedded as its first 4,000 chars — >95% of the file was
-   * invisible to semantic search — and `chatGuid: null` kept even that
-   * sliver out of chat-scoped recall. Chunks carry a `Name > Section`
-   * breadcrumb (embedded + BM25) and the DM's chat guid + handle, so
-   * "relevant history with this person" surfaces per turn.
-   */
-  /**
    * Index SOUL.md and its archive — Edmund's notes about himself.
    *
    * Deliberately NOT scoped to a chat. A person file belongs to one
@@ -767,6 +758,15 @@ export class Indexer {
     return indexed;
   }
 
+  /**
+   * Person files (and their archive/ siblings) index as SECTION-AWARE
+   * CHUNKS, not one truncated whole-file vector. Pre-chunking, a 96KB
+   * profile embedded as its first 4,000 chars — >95% of the file was
+   * invisible to semantic search — and `chatGuid: null` kept even that
+   * sliver out of chat-scoped recall. Chunks carry a `Name > Section`
+   * breadcrumb (embedded + BM25) and the DM's chat guid + handle, so
+   * "relevant history with this person" surfaces per turn.
+   */
   private async indexPersonFiles(): Promise<number> {
     if (!this.personFilesDir || !existsSync(this.personFilesDir)) return 0;
     const watermark = this.store.getWatermark("person.mtime");

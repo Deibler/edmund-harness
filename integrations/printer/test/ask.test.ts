@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Config } from "../../../src/config/config.ts";
@@ -277,11 +277,9 @@ describe("asking for the go-ahead from a conversation the print was not made in"
   });
 
   test("the print moves only after the ask has gone, and a group text is asked by text", () => {
-    const src = readFileSync(join(import.meta.dir, "..", "tools.ts"), "utf8");
-    const tool = src.slice(
-      src.indexOf('name: "print_request_approval"'),
-      src.indexOf('name: "print_start"'),
-    );
+    const folder = join(import.meta.dir, "..", "tools");
+    const tool = readFileSync(join(folder, "approval.ts"), "utf8");
+    expect(tool).toContain('name: "print_request_approval"');
     const sentBySms = tool.indexOf("await sendIntoSmsConversation(ctx, body, attachments[0])");
     const sendFailed = tool.indexOf("Could not send the ask");
     const move = tool.indexOf("s.moveJob(");
@@ -291,7 +289,8 @@ describe("asking for the go-ahead from a conversation the print was not made in"
     expect(move).toBeGreaterThan(sendFailed);
     expect(recorded).toBeGreaterThan(move);
     // One place moves a print, and it is here.
-    expect(src.split("moveJob(").length - 1).toBe(1);
+    const src = readdirSync(folder).map((f) => readFileSync(join(folder, f), "utf8"));
+    expect(src.join("\n").split("moveJob(").length - 1).toBe(1);
     // Which line the ask goes out on is the route's answer and nothing else's.
     expect(tool).toContain("const group = groupAsk(ctx.sessionKey, present);");
     expect(tool).toContain("const bySms = group?.bySms ?? false;");

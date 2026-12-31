@@ -184,13 +184,6 @@ function mainNote(account: string, dish: DishRef, now: Date): string {
 }
 
 /**
- * Record one step of a night's dinner and say what follows from it.
- *
- * Every answer ends with what the kitchen still has to ask, because the two
- * questions that shape a dinner text (when they eat, what they are aiming
- * for) are only ever answered in a conversation about dinner.
- */
-/**
  * A dinner that takes longer than this is a long one: 12 of the 69 dinner
  * texts up to 2026-12-15 were for dishes over 90 minutes, all sent at 3:00.
  */
@@ -213,6 +206,13 @@ export function stillToAsk(account: string, now = new Date()): string {
     : "";
 }
 
+/**
+ * Record one step of a night's dinner and say what follows from it.
+ *
+ * Every answer ends with what the kitchen still has to ask, because the two
+ * questions that shape a dinner text (when they eat, what they are aiming
+ * for) are only ever answered in a conversation about dinner.
+ */
 export function recordDinner(account: string, input: DinnerInput, now = new Date()): DinnerResult {
   const acct = getAccount(account);
   if (!acct) return fail(`No household "${account}".`);

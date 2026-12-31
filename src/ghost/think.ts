@@ -87,7 +87,7 @@ export const GHOST_TOOLS = "ToolSearch,Read,Write,Edit,Glob,Grep,WebSearch,WebFe
 const GHOST_RETRY_BACKOFF_MS = 1_500;
 
 /**
- * Optional operator-alert hook, wired by main.ts after it constructs the
+ * Optional operator-alert hook, wired at boot once there is an
  * OperatorAlert instance. Repeated silent spawn failures (~4.5% of ticks
  * in production, alerting no one) surface here after
  * SPAWN_FAILURE_ALERT_THRESHOLD consecutive failures.
@@ -164,7 +164,7 @@ export type GhostDeps = {
   chatDb: ChatDb;
   contacts: ContactBook;
   prefs: GhostPrefsStore;
-  /** SMS transcript reader, attached by main.ts once the channel is up.
+  /** SMS transcript reader, attached at boot once the channel is up.
    *  chat.db has no rows for a Twilio conversation: without this the ghost
    *  read an SMS group holding 25+ messages as "a fresh session with zero
    *  message history". */

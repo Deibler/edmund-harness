@@ -347,9 +347,6 @@ export class StateStore {
     return row ?? null;
   }
 
-  /** Stamp that a fallback "still on it" notice went out for the current
-   *  unanswered burst. Does NOT touch last_outbound_ms — the session still
-   *  owes its real reply, so the recovery sweeper must keep seeing it. */
   /** Record a successful model turn that started at `startedAtMs`. Leaves
    *  last_outbound_ms alone: the recovery sweeper reads that to decide who
    *  is still owed a reply. */
@@ -399,6 +396,11 @@ export class StateStore {
     return row?.depth ?? 0;
   }
 
+  /**
+   * Stamp that a fallback "still on it" notice went out for the current
+   *  unanswered burst. Does NOT touch last_outbound_ms — the session still
+   *  owes its real reply, so the recovery sweeper must keep seeing it.
+   */
   markFallbackSent(sessionKey: SessionKey, sentAtMs: number): void {
     this.q("UPDATE sessions SET last_fallback_ms = ? WHERE session_key = ?").run(
       sentAtMs,
@@ -956,15 +958,15 @@ export class StateStore {
   }
 }
 
+/** A conversation with a person or a group: not a removed feature's row, and not one of their tasks. */
+const isConversation = (s: SessionRecord): boolean =>
+  !isRetiredSession(s.sessionKey) && taskOf(s.sessionKey) === null;
+
 /**
  * Shared SELECT prefix for session rows. Keeps the column→camelCase
  * aliasing identical between `getSession` and `listSessions` so a future
  * column add only has to happen here.
  */
-/** A conversation with a person or a group: not a removed feature's row, and not one of their tasks. */
-const isConversation = (s: SessionRecord): boolean =>
-  !isRetiredSession(s.sessionKey) && taskOf(s.sessionKey) === null;
-
 const SESSION_SELECT_COLS = `
   SELECT
     session_key              AS sessionKey,

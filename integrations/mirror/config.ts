@@ -11,7 +11,7 @@
  */
 
 import { z } from "zod";
-import { MODEL_EFFORTS } from "../../src/config/config.ts";
+import { MODEL_EFFORTS } from "../../src/config/schema/models.ts";
 import { defineSection } from "../../src/integrations/section.ts";
 
 export const Schema = z

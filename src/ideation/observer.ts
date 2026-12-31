@@ -43,7 +43,7 @@ export type ObserverDeps = {
   /** The text-message line's transcript, when the line is on. Without it a
    *  conversation on that line is never looked at. */
   sms?: SmsSource | null;
-  /** Guest and vouched DMs share the `imessage:dm:` namespace; main.ts wires
+  /** Guest and vouched DMs share the `imessage:dm:` namespace; the boot wires
    *  the same rule that keeps them out of ghost outreach. */
   isExcludedSession?: (sessionKey: SessionKey) => boolean;
 };

@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildEnvelope } from "../src/channels/envelope.ts";
 import { entryToInbound, parsePendingLine, toPendingEntry } from "../src/channels/session-queue.ts";
-import { passesGroupRegate } from "../src/channels/turn.ts";
+import { passesGroupRegate } from "../src/channels/turn/admission.ts";
 import { ConfigSchema } from "../src/config/config.ts";
 import { chipInExamples, writeChipInExamples } from "../src/gating/chip-in-examples.ts";
 import {
@@ -523,18 +523,21 @@ describe("the turn it starts", () => {
   });
 
   test("owes nobody anything", () => {
-    const main = readFileSync(join(import.meta.dir, "../src/main.ts"), "utf8");
-    const from = main.indexOf("const chipIn = new ChipIn({");
-    const wiring = main.slice(from, main.indexOf("\n  });", from));
+    const inbound = readFileSync(join(import.meta.dir, "../src/boot/wire-inbound.ts"), "utf8");
+    const from = inbound.indexOf("const chipIn = new ChipIn({");
+    const wiring = inbound.slice(from, inbound.indexOf("\n  });", from));
     // A routing record or an ack is what recovery answers later.
     expect(wiring).toContain("pipeline.enqueue(key, msg)");
     expect(wiring).not.toMatch(/recordRouting|writeInboundAck|routeAccepted/);
-    expect(main).toContain(
+    expect(inbound).toContain(
       "if (!addressChecker.consider(msg, routeAccepted)) chipIn.consider(msg);",
     );
-    const turn = readFileSync(join(import.meta.dir, "../src/channels/turn.ts"), "utf8");
-    expect(turn).toContain("isRetryable(result.error) && !isChipInTurn(folded)");
-    expect(turn).toMatch(/!chippingIn &&\s+!repliesOnWebsite\(webTurn\)\s+\? new TypingSession/);
-    expect(turn).toContain("if (iter === 0 && !guest && !chippingIn) {");
+    const part = (name: string) =>
+      readFileSync(join(import.meta.dir, `../src/channels/turn/${name}.ts`), "utf8");
+    expect(part("failed-run")).toContain("isRetryable(result.error) && !isChipInTurn(folded)");
+    expect(part("delivery")).toMatch(
+      /!chippingIn &&\s+!repliesOnWebsite\(turn\.webTurn\)\s+\? new TypingSession/,
+    );
+    expect(part("envelope")).toContain("if (iter === 0 && !guest && !chippingIn) {");
   });
 });

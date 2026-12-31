@@ -382,16 +382,17 @@ describe("runCatchUp hands the watcher its cursor before any turn finishes", () 
     // Absorb before the pipeline, after the durable ack. The enqueue itself
     // lives in deliverToSession (shared with FaceTime utterances), which
     // routeAccepted calls last.
-    const route = main.slice(main.indexOf("const routeAccepted"));
+    const inbound = readFileSync(join(import.meta.dir, "../src/boot/wire-inbound.ts"), "utf8");
+    const route = inbound.slice(inbound.indexOf("const routeAccepted"));
     const ack = route.indexOf("state.writeInboundAck(");
     const absorb = route.indexOf("catchUp?.absorb(key, msg)");
     const handOff = route.indexOf("deliverToSession(key, msg)");
     expect(ack).toBeGreaterThan(0);
     expect(absorb).toBeGreaterThan(ack);
     expect(handOff).toBeGreaterThan(absorb);
-    const deliver = main.slice(
-      main.indexOf("const deliverToSession"),
-      main.indexOf("const routeAccepted"),
+    const deliver = inbound.slice(
+      inbound.indexOf("const deliverToSession"),
+      inbound.indexOf("const routeAccepted"),
     );
     expect(deliver).toContain("pipeline.enqueue(key, msg)");
   });

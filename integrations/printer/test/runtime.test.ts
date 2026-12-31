@@ -15,9 +15,11 @@ const read = (p: string) => readFileSync(join(root, p), "utf8");
 const sources = () => [
   "tools.ts",
   "index.ts",
-  ...readdirSync(join(root, "src"))
-    .filter((f) => f.endsWith(".ts"))
-    .map((f) => `src/${f}`),
+  ...["src", "tools"].flatMap((dir) =>
+    readdirSync(join(root, dir))
+      .filter((f) => f.endsWith(".ts"))
+      .map((f) => `${dir}/${f}`),
+  ),
 ];
 
 describe("what can move the printer, structurally", () => {
@@ -100,7 +102,7 @@ describe("slicer runs leave nothing behind", () => {
   test("every slicer call names where its result goes", () => {
     // The CLI writes result.json into its working directory when there is no
     // --outputdir: an export run from the daemon once left one in the repo root.
-    const tools = read("tools.ts");
+    const tools = read("tools/makerworld.ts");
     const exportCall = tools.slice(
       tools.indexOf('"--export-stls"'),
       tools.indexOf('"--export-stls"') + 400,

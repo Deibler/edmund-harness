@@ -68,8 +68,8 @@ describe("local embedding batches", () => {
   });
 
   test("the daemon warms recall as a new turn's debounce opens", () => {
-    const main = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8");
-    expect(main).toMatch(/recall\.warm\(\);\s*pipeline\.enqueue\(key, msg\);/);
+    const inbound = readFileSync(new URL("../src/boot/wire-inbound.ts", import.meta.url), "utf8");
+    expect(inbound).toMatch(/recall\.warm\(\);\s*pipeline\.enqueue\(key, msg\);/);
   });
 
   test("an idle worker is kept for a minute by default", () => {

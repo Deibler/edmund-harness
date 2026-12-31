@@ -1,6 +1,6 @@
 /** Earlier topics, put in front of Edmund when they come up again, and read back with a tool. */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { topicsForIn } from "../src/channels/turn.ts";
+import { topicsForIn } from "../src/channels/turn/notes.ts";
 import type { Config } from "../src/config/config.ts";
 import type { ToolContext } from "../src/mcp/context.ts";
 import { topicTools } from "../src/mcp/tools/topics.ts";

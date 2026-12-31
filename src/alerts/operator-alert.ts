@@ -1,6 +1,20 @@
 import { sendMessage } from "../imessage/send.ts";
 import type { AlertStore } from "./store.ts";
 
+/** Hard cap on the dedup map. A pathological error generator (stack
+ *  traces with embedded timestamps, varying memory addresses) could
+ *  otherwise grow this without bound over weeks of uptime. */
+const MAX_SIGNATURES = 1000;
+
+type AlertParams = {
+  category: string;
+  error: string;
+  context?: Record<string, string | number>;
+  /** The window for this alert, when it is not the configured one: a
+   *  standing condition is worth saying once a day, not every half hour. */
+  everyMs?: number;
+};
+
 /**
  * Deliver error alerts directly to the operator via iMessage, bypassing
  * Claude entirely. Used when the thing breaking IS Claude (auth expired,
@@ -19,20 +33,6 @@ import type { AlertStore } from "./store.ts";
  * ~120 chars of the error. Different error shapes alert independently,
  * same error stays quiet.
  */
-/** Hard cap on the dedup map. A pathological error generator (stack
- *  traces with embedded timestamps, varying memory addresses) could
- *  otherwise grow this without bound over weeks of uptime. */
-const MAX_SIGNATURES = 1000;
-
-type AlertParams = {
-  category: string;
-  error: string;
-  context?: Record<string, string | number>;
-  /** The window for this alert, when it is not the configured one: a
-   *  standing condition is worth saying once a day, not every half hour. */
-  everyMs?: number;
-};
-
 export class OperatorAlert {
   private lastSentAt = new Map<string, number>();
   private handle: string;

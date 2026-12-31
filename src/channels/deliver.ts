@@ -13,16 +13,16 @@ import { log } from "../util/log.ts";
 import { signedLinks } from "../webchat/signed-links.ts";
 import { keepQuietVeto, markdownToPlaintext, sanitizeOutbound } from "./sanitize-outbound.ts";
 
-/**
- * Mirror channel deliverer — registered by main.ts when [mirror] is enabled.
- * The mirror is a delivery medium like iMessage: any reply
- * addressed to a `mirror:*` chat id (inbound voice turns, cron briefs,
- * recovery fires) routes here instead of the iMessage send paths.
- */
 /** Result shape the mirror channel returns. Declared here rather than imported
  *  so core compiles without the mirror package installed. Mirrors
  *  `MirrorDelivery` in integrations/mirror/src/bridge.ts. */
 type MirrorDelivery = { delivered: boolean; suppressed?: boolean; error?: string };
+/**
+ * Mirror channel deliverer — registered at boot when [mirror] is enabled.
+ * The mirror is a delivery medium like iMessage: any reply
+ * addressed to a `mirror:*` chat id (inbound voice turns, cron briefs,
+ * recovery fires) routes here instead of the iMessage send paths.
+ */
 type MirrorDeliverer = (text: string, turnId?: string) => Promise<MirrorDelivery>;
 let mirrorDeliverer: MirrorDeliverer | null = null;
 export function setMirrorDeliverer(fn: MirrorDeliverer | null): void {

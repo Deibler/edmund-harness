@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { passesGroupRegate } from "../src/channels/turn.ts";
+import { passesGroupRegate } from "../src/channels/turn/admission.ts";
 import { ConfigSchema } from "../src/config/config.ts";
 import type { InboundMessage } from "../src/imessage/types.ts";
 import {
@@ -182,8 +182,8 @@ describe("an untranscribable group voice note is not dropped", () => {
     expect(passesGroupRegate([voice], [], ["edmund"], 1)).toBe(true);
   });
 
-  test("turn.ts passes the failure count through", () => {
-    const src = readFileSync(join(import.meta.dir, "..", "src/channels/turn.ts"), "utf8");
+  test("the turn passes the failure count through", () => {
+    const src = readFileSync(join(import.meta.dir, "..", "src/channels/turn/lookups.ts"), "utf8");
     expect(src).toMatch(/passesGroupRegate\([^;]*media\.failed\.length/);
     expect(src).toContain("sttBackend(config) !== null");
   });

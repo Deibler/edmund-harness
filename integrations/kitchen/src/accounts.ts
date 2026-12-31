@@ -251,7 +251,6 @@ export function leaveAccount(id: string, who: string): Account {
   return acct;
 }
 
-/** Shallow-merge settings. Absent keys stay absent, so derived values stay derived. */
 /**
  * Give every member without a name the first name the contact book has for
  * them. A household page titled "(717) 951-1380" reads as a mistake, and
@@ -278,6 +277,7 @@ export function nameMembers(
   return added;
 }
 
+/** Shallow-merge settings. Absent keys stay absent, so derived values stay derived. */
 export function updateAccount(id: string, patch: Partial<Account>): Account {
   const reg = loadRegistry();
   const acct = reg.tenants[id];

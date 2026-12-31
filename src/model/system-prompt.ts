@@ -88,6 +88,12 @@ function fillTokens(prompt: string, ctx: SystemPromptContext): string {
     .replaceAll("{{root}}", HARNESS_ROOT);
 }
 
+/** Where the rest of a cut subject file is, for its last line. */
+export const PERSON_READ_HINT =
+  "The whole file: `read_person_file`. Notes moved out of it: `memory_search`.";
+export const GROUP_READ_HINT =
+  "The whole file: `read_person_file` with no handle. Notes moved out of it: `memory_search`.";
+
 /**
  * Assemble the system prompt that the selected model sees on every turn. Three layers:
  *
@@ -99,12 +105,6 @@ function fillTokens(prompt: string, ctx: SystemPromptContext): string {
  * Layered this way so personality concerns stay in Markdown (editable) and
  * plumbing stays in code (versioned, typed).
  */
-/** Where the rest of a cut subject file is, for its last line. */
-export const PERSON_READ_HINT =
-  "The whole file: `read_person_file`. Notes moved out of it: `memory_search`.";
-export const GROUP_READ_HINT =
-  "The whole file: `read_person_file` with no handle. Notes moved out of it: `memory_search`.";
-
 export function buildSystemPrompt(ctx: SystemPromptContext): string {
   // For GROUP sessions, the system prompt deliberately omits per-sender
   // info (sender label, person file) so it stays IDENTICAL across all

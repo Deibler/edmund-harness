@@ -62,7 +62,6 @@ export type GroupInfo = {
   participants: string[];
 };
 
-/** A transcript message as the history tools present it. */
 /** Why a number may text the line without being in the operator's books. */
 export type AdmissionReason = "texted-first" | "operator";
 
@@ -139,6 +138,7 @@ function threadFromRow(r: ThreadRow): SmsThreadRow {
   };
 }
 
+/** A transcript message as the history tools present it. */
 export type SmsTranscriptMessage = {
   /** `sms-<Twilio SID>`, or `sms-row-<id>` for a row recorded without one. */
   guid: string;

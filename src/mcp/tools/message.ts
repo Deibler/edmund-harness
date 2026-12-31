@@ -229,8 +229,8 @@ function describeTarget(hit: ResolvedMessage): string {
  *
  * Needed because this server is its own process. `channels/deliver.ts` picks
  * the SMS channel off a `sms:`-prefixed chat guid, but the deliverer it
- * consults is a module-level variable registered by main.ts — which does not
- * exist here. Without this branch `send_message` fell through to the
+ * consults is a module-level variable the daemon registers at boot, so it does
+ * not exist here. Without this branch `send_message` fell through to the
  * iMessage path and handed a Twilio Conversation SID to chat.db, which
  * answered `chat_not_found`: the model believed it had spoken and the room
  * heard nothing.
@@ -342,23 +342,6 @@ export async function sendIntoSmsConversation(
   return deliverSms(ctx, cleaned);
 }
 
-/**
- * Post-send bookkeeping for tool-driven sends into the CURRENT chat. The
- * daemon's session store only learned about outbounds at end-of-turn
- * (sendDeliver / the tool-only branch in channels/turn.ts), so a turn that
- * died after a send_message/send_attachment left the session looking
- * eternally unanswered — the recovery sweeper and stale-retry guard then
- * re-invoked the model on a burst the user had already seen answered.
- * Recording the outbound at send time (same on-demand state.db handle
- * pattern as contacts.ts/history.ts) closes that gap. The attribution row
- * mirrors what deliverReply-path sends record, so per-orchestrator history
- * filtering attributes tool sends the same way.
- *
- * Pure bookkeeping: this never suppresses anything the model chooses to say
- * — whether to also produce a final text reply stays entirely its call.
- * Failures are logged, not surfaced: the message is already on the wire, and
- * a failed ledger write must not make a successful send look failed.
- */
 /** A place to drop into the chat as a Maps card. */
 const SendLocationInput = z.object({
   name: z.string().optional().describe('Place name — "Sabrina\'s Cafe". Becomes the card title.'),
@@ -376,6 +359,23 @@ const SendLocationInput = z.object({
     ),
 });
 
+/**
+ * Post-send bookkeeping for tool-driven sends into the CURRENT chat. The
+ * daemon's session store only learned about outbounds at end-of-turn
+ * (sendDeliver / settleWithoutText in channels/turn/delivery.ts), so a turn that
+ * died after a send_message/send_attachment left the session looking
+ * eternally unanswered — the recovery sweeper and stale-retry guard then
+ * re-invoked the model on a burst the user had already seen answered.
+ * Recording the outbound at send time (same on-demand state.db handle
+ * pattern as contacts.ts/history.ts) closes that gap. The attribution row
+ * mirrors what deliverReply-path sends record, so per-orchestrator history
+ * filtering attributes tool sends the same way.
+ *
+ * Pure bookkeeping: this never suppresses anything the model chooses to say
+ * — whether to also produce a final text reply stays entirely its call.
+ * Failures are logged, not surfaced: the message is already on the wire, and
+ * a failed ledger write must not make a successful send look failed.
+ */
 export function recordToolSend(
   deps: Pick<ToolContext, "dataDir" | "sessionKey" | "task">,
   text?: string,

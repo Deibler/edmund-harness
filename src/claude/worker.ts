@@ -430,12 +430,12 @@ export class Worker {
     });
   }
 
-  /** Has the underlying process died? */
   /** The CLI process id, for the pool's stats and the memory governor. */
   get pid(): number | null {
     return this.proc.pid ?? null;
   }
 
+  /** Has the underlying process died? */
   get isDead(): boolean {
     return this.deadReason !== null;
   }
@@ -1219,13 +1219,6 @@ function summarizeToolInput(input: unknown): Record<string, unknown> {
 }
 
 /**
- * Format usage stats for the `result ok` log line. Surfaces cache hit
- * rate so we can confirm Anthropic's prompt cache is doing its job
- * across turns of the same session. `hit%` = cache_read / (cache_read
- * + cache_creation + uncached_input). Token counts go through
- * humanCount so the log line stays scannable ("577k" beats "576704").
- */
-/**
  * Which model Claude Code reported for the `result` log line. Empty model
  * means the turn errored before any assistant event.
  */
@@ -1234,6 +1227,13 @@ function formatModel(model: string): Record<string, unknown> {
   return { model, provider: "anthropic" };
 }
 
+/**
+ * Format usage stats for the `result ok` log line. Surfaces cache hit
+ * rate so we can confirm Anthropic's prompt cache is doing its job
+ * across turns of the same session. `hit%` = cache_read / (cache_read
+ * + cache_creation + uncached_input). Token counts go through
+ * humanCount so the log line stays scannable ("577k" beats "576704").
+ */
 function formatUsage(
   usage: UsageStats | undefined,
   costUsd: number | undefined,

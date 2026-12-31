@@ -74,7 +74,6 @@ export type Tonight = {
   photo?: string | null;
 };
 
-/** The dinner that stands for tonight, from the kitchen when it is installed. */
 /** This house's own kitchen, or null: a kitchen serves several households. */
 async function household(config: Config): Promise<any | null> {
   const from = <T>(file: string, name: string) => integrationExport<T>("kitchen", file, name);
@@ -87,6 +86,7 @@ async function household(config: Config): Promise<any | null> {
   return (wanted ? all.find((a) => a.id === wanted) : all.length === 1 ? all[0] : null) ?? null;
 }
 
+/** The dinner that stands for tonight, from the kitchen when it is installed. */
 async function kitchenTonight(config: Config, now: number): Promise<Tonight | null> {
   const from = <T>(file: string, name: string) => integrationExport<T>("kitchen", file, name);
   const nightOf = await from<(d: Date) => string>("src/journal.ts", "nightOf");

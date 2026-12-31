@@ -2,7 +2,7 @@
 
 `config.toml` is read once at daemon start (the dashboard re-reads it with a
 short cache). Copy `config.example.toml` to get every section with comments.
-Values below are the schema defaults from `src/config/config.ts`; where the
+Values below are the schema defaults from `src/config/schema/`; where the
 example file ships a different value, the example wins on a fresh install and
 is noted.
 

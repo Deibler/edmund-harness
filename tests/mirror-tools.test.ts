@@ -4,7 +4,7 @@ import {
   UpdateInput,
   toContentInput,
 } from "../integrations/mirror/src/content-input.ts";
-import { MIRROR_CLOSE_TOOL_NAME } from "../integrations/mirror/tools.ts";
+import { MIRROR_CLOSE_TOOL_NAME } from "../integrations/mirror/tools/content.ts";
 
 /** Parse the way the tool handler does, then resolve placement. */
 const resolve = (input: unknown, ttl = 120) =>

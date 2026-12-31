@@ -187,8 +187,6 @@ export type CuratorOutcome =
   | { ran: false; reason: string; atCeiling?: true }
   | { ran: true; created: string | null; considered: number; rejected: string[] };
 
-/** One human message, flattened for the prompt. `sender` is for vetting
- *  only and never reaches the prompt. */
 /**
  * A chat as the curator prompt and a skill's provenance name it: stable and
  * opaque. It was the guid's first 12 characters, which for a DM
@@ -198,6 +196,10 @@ export function chatTag(chatGuid: string): string {
   return `c${createHash("sha256").update(chatGuid).digest("hex").slice(0, 6)}`;
 }
 
+/**
+ * One human message, flattened for the prompt. `sender` is for vetting
+ *  only and never reaches the prompt.
+ */
 export type SampledAsk = { ref: string; chat: string; sender: string; text: string; ts: number };
 
 /**

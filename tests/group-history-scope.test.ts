@@ -177,7 +177,7 @@ describe("recall around a group's shown thread", () => {
   });
 
   test("the turn hands recall the history's boundary", () => {
-    const turn = readFileSync(join(import.meta.dir, "../src/channels/turn.ts"), "utf8");
+    const turn = readFileSync(join(import.meta.dir, "../src/channels/turn/lookups.ts"), "utf8");
     expect(turn.indexOf("const historyBundle =")).toBeLessThan(
       turn.indexOf("const autoRecallPromise"),
     );

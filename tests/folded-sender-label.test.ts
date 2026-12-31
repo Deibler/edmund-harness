@@ -7,7 +7,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { senderLabelFor } from "../src/channels/turn.ts";
+import { senderLabelFor } from "../src/channels/turn/inbound-text.ts";
 import type { InboundMessage } from "../src/imessage/types.ts";
 
 const names: Record<string, string> = { "+15550100031": "Riley", "+15550100032": "Jordan" };
@@ -25,7 +25,7 @@ describe("senderLabelFor", () => {
   });
 
   test("the envelope of every iteration is labelled from its own messages", () => {
-    const turn = readFileSync(join(import.meta.dir, "../src/channels/turn.ts"), "utf8");
+    const turn = readFileSync(join(import.meta.dir, "../src/channels/turn/envelope.ts"), "utf8");
     const call = turn.slice(turn.indexOf("const baseEnvelope = buildEnvelope({"));
     expect(call.slice(0, 400)).toMatch(/senderLabel: senderLabelFor\(cleaned, contacts\),/);
   });

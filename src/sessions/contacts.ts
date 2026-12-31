@@ -1,4 +1,4 @@
-import type { Contact } from "../config/config.ts";
+import type { Contact } from "../config/schema/people.ts";
 import type { AddressBook, ContactCard } from "./address-book.ts";
 import { normalizeHandle } from "./key.ts";
 

@@ -4,7 +4,7 @@
  * first live call. Off the call, nothing changes.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { wantsAutoRecall } from "../src/channels/turn.ts";
+import { wantsAutoRecall } from "../src/channels/turn/lookups.ts";
 import type { Config } from "../src/config/config.ts";
 import { withCallBlocks } from "../src/model/call-loadout.ts";
 import { modelProfileForSession } from "../src/model/profile.ts";

@@ -17,7 +17,8 @@ import {
   splitSeenMidTurn,
   writePending,
 } from "../src/channels/session-queue.ts";
-import { inboundQueryText, wantsAutoRecall } from "../src/channels/turn.ts";
+import { inboundQueryText } from "../src/channels/turn/inbound-text.ts";
+import { wantsAutoRecall } from "../src/channels/turn/lookups.ts";
 import { midTurnNote } from "../src/claude/mid-turn.ts";
 import { lookupReplyContext } from "../src/imessage/reply-lookup.ts";
 import type { InboundMessage } from "../src/imessage/types.ts";
@@ -145,8 +146,8 @@ describe("the turn's wiring", () => {
   });
 
   test("the daemon shows a message to the running turn and parks it with its uuid", () => {
-    const main = src("src/main.ts");
-    const active = main.slice(main.indexOf("if (activeSessions.has(key)) {"));
+    const inbound = src("src/boot/wire-inbound.ts");
+    const active = inbound.slice(inbound.indexOf("if (activeSessions.has(key)) {"));
     expect(active).toMatch(
       /const shown =\s*bargeIn \|\| !config\.behavior\.coalesce_pending\s*\? null\s*: showToRunningTurn\(key, msg,/,
     );

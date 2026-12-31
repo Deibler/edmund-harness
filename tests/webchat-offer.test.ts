@@ -5,7 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { buildEnvelope } from "../src/channels/envelope.ts";
-import { websiteOfferIn } from "../src/channels/turn.ts";
+import { websiteOfferIn } from "../src/channels/turn/notes.ts";
 import { loadPortalSecret } from "../src/portal/token.ts";
 import type { SessionKey } from "../src/sessions/key.ts";
 import { accessFor } from "../src/webchat/access.ts";

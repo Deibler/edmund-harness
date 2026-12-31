@@ -4,7 +4,7 @@
  * Two consumers:
  *   - `src/mcp/server.ts` calls `collectIntegrationTools()` to splice plugin
  *     tools into the MCP tool list, already access-filtered.
- *   - `src/main.ts` calls `startIntegrationRuntimes()` to boot watchers,
+ *   - `src/boot/wire-integrations.ts` calls `startIntegrationRuntimes()` to boot watchers,
  *     bridges, and refreshers, and stops them on shutdown.
  *
  * Both go through the registry, so neither file names a specific integration.
@@ -25,11 +25,6 @@ import { getRegistry } from "./registry.ts";
 const TOOLS_FILE = "tools.ts";
 const INDEX_FILE = "index.ts";
 
-/**
- * Context handed to an integration's runtime factory. Deliberately narrow: an
- * integration gets the harness config and a few capabilities, not the whole
- * `Deps` bag, so the blast radius of a misbehaving package stays small.
- */
 /**
  * Extra capabilities granted only to *channel* integrations — those that are a
  * medium the assistant talks through (the smart mirror), not merely a tool
@@ -56,6 +51,11 @@ type ChannelCapabilities = {
   setDeliverer: (deliver: (text: string, turnId?: string) => Promise<unknown>) => void;
 };
 
+/**
+ * Context handed to an integration's runtime factory. Deliberately narrow: an
+ * integration gets the harness config and a few capabilities, not the whole
+ * `Deps` bag, so the blast radius of a misbehaving package stays small.
+ */
 export type IntegrationRuntimeContext = {
   config: Config;
   /** Sub-config from `config.toml`, resolved via the manifest's `config_key`. */
@@ -290,17 +290,6 @@ export function collectIntegrationInstructions(access: AccessInput, config: Conf
 }
 
 /**
- * Skills that belong to an integration which is NOT available right now —
- * either its package is absent from this checkout or its config table turned
- * it off. The skill tools hide these so the model never reads a skill that
- * routes work at tools it cannot call.
- *
- * Sourced from each manifest's `instructions.skills`. Before this, core
- * hardcoded `name.startsWith("radaromega")` against `[radaromega].enabled` —
- * which silently did nothing for any other integration, and had to be edited
- * in two places every time one was added.
- */
-/**
  * For each tool an enabled integration declares, the skills that integration
  * owns: its playbook. Read from the manifests (`tools[].provides` and
  * `instructions.skills`), the same source that hides a skill when its
@@ -318,6 +307,17 @@ export function integrationToolSkills(config: Config): Map<string, string[]> {
   return out;
 }
 
+/**
+ * Skills that belong to an integration which is NOT available right now —
+ * either its package is absent from this checkout or its config table turned
+ * it off. The skill tools hide these so the model never reads a skill that
+ * routes work at tools it cannot call.
+ *
+ * Sourced from each manifest's `instructions.skills`. Before this, core
+ * hardcoded `name.startsWith("radaromega")` against `[radaromega].enabled` —
+ * which silently did nothing for any other integration, and had to be edited
+ * in two places every time one was added.
+ */
 export function unavailableIntegrationSkills(config: Config): Set<string> {
   const hidden = new Set<string>();
   const registry = getRegistry();

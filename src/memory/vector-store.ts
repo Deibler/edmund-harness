@@ -18,11 +18,12 @@ import { readVectorSnapshot, writeVectorSnapshot } from "./vector-snapshot.ts";
 import { type TableRow, VectorCache, type VectorTable } from "./vector-table.ts";
 import { WordSearch } from "./word-search.ts";
 
-/** `self-file` is SOUL.md and its archive — Edmund's notes about himself.
+/**
+ * `self-file` is SOUL.md and its archive — Edmund's notes about himself.
  *  Unlike `person-file` it is NOT scoped to a chat: it is relevant in every
  *  conversation, so its rows carry a null chat_guid and reach recall through
- *  the global pass. */
-/**
+ *  the global pass.
+ *
  * `skill` rows hold one skill's name + description — the same catalogue line
  * the model reads. Indexed so the RIGHT skill can be surfaced at the moment
  * of intent, instead of relying on the model to think of calling list_skills.

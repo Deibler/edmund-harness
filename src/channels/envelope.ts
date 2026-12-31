@@ -17,7 +17,7 @@ import { websiteNote } from "../webchat/note.ts";
 import { isWebInbound } from "../webchat/session.ts";
 
 /**
- * What kind of moment is this invocation? Computed in main.ts from the
+ * What kind of moment is this invocation? Computed by the turn from the
  * envelope's history window + the inbound batch; rendered as a single
  * descriptor line at the top of group turns so the model knows whether
  * it's being pulled into an active multi-voice thread, addressed
@@ -59,7 +59,7 @@ export type EnvelopeContext = {
    *  very top of the envelope reminding the model to call `catch_me_up`
    *  before composing. Fires when N+ messages have accumulated since the
    *  model last replied (configurable). The string is the rendered nudge
-   *  line; main.ts builds it from the candidate count. */
+   *  line; the turn builds it from the candidate count. */
   catchUpNudge?: string;
   /** Pre-formatted lines describing recent tapbacks on the bot's own messages. */
   reactionLines?: string[];
@@ -79,7 +79,7 @@ export type EnvelopeContext = {
   linkContext?: PrefetchEntry[];
   /**
    * Count of attachments the user sent that did NOT finish downloading
-   * from iMessage before the wait window expired. Set by main.ts after
+   * from iMessage before the wait window expired. Set by the turn after
    * `copyReceivedAttachments`. Surfaced in the envelope header so the
    * model knows the user *tried* to send something — and so it doesn't
    * say "your image didn't come through" while a phantom `/var/folders/...`
@@ -89,13 +89,6 @@ export type EnvelopeContext = {
    */
   pendingAttachments?: number;
   /**
-   * Auto-recall: pre-formatted lines from the semantic index — older
-   * messages in this chat that are similar to the inbound text. Surfaced
-   * verbatim as a "Relevant past messages" block. Already filtered to
-   * exclude messages inside the rendered recent-thread window, so
-   * there's no overlap with `historyLines`.
-   */
-  /**
    * Group chats only: hits scoped to the current inbound sender within
    * this chat ("what <senderLabel> has said before in this chat"),
    * rendered ABOVE the chat-scoped block. Empty / undefined in DMs.
@@ -103,6 +96,13 @@ export type EnvelopeContext = {
   autoRecallSenderLines?: string[];
   /** Display name for the sender-in-chat block header. */
   autoRecallSenderLabel?: string;
+  /**
+   * Auto-recall: pre-formatted lines from the semantic index — older
+   * messages in this chat that are similar to the inbound text. Surfaced
+   * verbatim as a "Relevant past messages" block. Already filtered to
+   * exclude messages inside the rendered recent-thread window, so
+   * there's no overlap with `historyLines`.
+   */
   autoRecallLines?: string[];
   /** For a turn nobody asked for: this group's own examples (gating/chip-in-examples.ts). */
   chipInExamples?: string[];
@@ -135,25 +135,6 @@ export type EnvelopeContext = {
   grokNote?: string;
 };
 
-/**
- * Build the text `claude -p` reads on stdin. Single framed block per turn:
- *
- *   <system-reminder>
- *   Recent thread:
- *     Sat 14:58 Jordan: hey edmund
- *     Sat 14:59 Riley: lol
- *   </system-reminder>
- *
- *   [iMessage · Group · Sat 2026-04-19 15:04 · 12m since last]
- *   Chat: Weekend Squad
- *   Participants: Jordan, Riley, You
- *   From: Jordan
- *   Attachments: /sandbox/received-files/2026-04-19_150400_Dinner_menu.pdf (sent as "Dinner menu.pdf")
- *
- *   ---
- *
- *   <current inbound text>
- */
 /**
  * Why a group message that doesn't say the assistant's name reached him. The
  * check that let it in only decides whether to wake him; whether anything
@@ -207,6 +188,25 @@ function ordinal(n: number): string {
   return `${n}${["th", "st", "nd", "rd"][n % 10] ?? "th"}`;
 }
 
+/**
+ * Build the text `claude -p` reads on stdin. Single framed block per turn:
+ *
+ *   <system-reminder>
+ *   Recent thread:
+ *     Sat 14:58 Jordan: hey edmund
+ *     Sat 14:59 Riley: lol
+ *   </system-reminder>
+ *
+ *   [iMessage · Group · Sat 2026-04-19 15:04 · 12m since last]
+ *   Chat: Weekend Squad
+ *   Participants: Jordan, Riley, You
+ *   From: Jordan
+ *   Attachments: /sandbox/received-files/2026-04-19_150400_Dinner_menu.pdf (sent as "Dinner menu.pdf")
+ *
+ *   ---
+ *
+ *   <current inbound text>
+ */
 export function buildEnvelope(ctx: EnvelopeContext): string {
   if (ctx.messages.length === 0) return "";
   const first = ctx.messages[0]!;

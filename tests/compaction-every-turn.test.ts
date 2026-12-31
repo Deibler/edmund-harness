@@ -120,18 +120,17 @@ describe("a scheduled turn", () => {
     });
     crons.claimFire(job, Date.now());
     const { locks, sections } = countingLocks();
-    await fireJob(
-      job,
-      configFor(),
+    await fireJob(job, {
+      config: configFor(),
       state,
-      new EchoCache(),
-      { notify: async () => {} } as never,
+      echoes: new EchoCache(),
+      alert: { notify: async () => {} } as never,
       locks,
       crons,
-      {} as never,
-      () => ({ participants: [], lines: [] }),
-      { run: (async () => finished(contextTokens)) as unknown as typeof runModel },
-    );
+      ghostPrefs: {} as never,
+      recentThread: () => ({ participants: [], lines: [] }),
+      run: (async () => finished(contextTokens)) as unknown as typeof runModel,
+    });
     crons.close();
     return sections.length;
   }

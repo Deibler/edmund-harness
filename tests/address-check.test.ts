@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { backlogGroups } from "../src/boot/catchup.ts";
 import { buildEnvelope } from "../src/channels/envelope.ts";
 import { entryToInbound, parsePendingLine, toPendingEntry } from "../src/channels/session-queue.ts";
-import { passesGroupRegate } from "../src/channels/turn.ts";
+import { passesGroupRegate } from "../src/channels/turn/admission.ts";
 import { ConfigSchema } from "../src/config/config.ts";
 import {
   ADDRESS_QUESTIONS_VERSION,
@@ -791,7 +791,9 @@ describe("both inbound paths run the check", () => {
   test("the daemon hands the checker to catch-up and to the live watcher", () => {
     const main = readFileSync(join(import.meta.dir, "../src/main.ts"), "utf8");
     expect(main).toMatch(/runCatchUp\(\{[^}]*addressChecker,/);
-    expect(main).toContain("addressChecker.consider(msg, routeAccepted)");
+    const inbound = readFileSync(join(import.meta.dir, "../src/boot/wire-inbound.ts"), "utf8");
+    expect(main).toMatch(/wireInbound\(\{[^}]*addressChecker,/);
+    expect(inbound).toContain("addressChecker.consider(msg, routeAccepted)");
     const catchup = readFileSync(join(import.meta.dir, "../src/boot/catchup.ts"), "utf8");
     expect(catchup).toContain("await backlogGroups(messages, deps, addressChecker)");
   });

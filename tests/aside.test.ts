@@ -214,8 +214,11 @@ describe("what a compaction keeps of a turn", () => {
       "src/recovery/turn.ts",
       "src/scheduler/fire.ts",
     ]);
-    for (const file of starts)
-      expect(readFileSync(join(REPO, file), "utf8")).toContain('from "../util/aside.ts"');
+    for (const file of starts) {
+      // A message's turn writes its envelope in a part of its own.
+      const writes = file === "src/channels/turn.ts" ? "src/channels/turn/envelope.ts" : file;
+      expect(readFileSync(join(REPO, writes), "utf8")).toMatch(/from "(\.\.\/)+util\/aside\.ts"/);
+    }
     const ghost = readFileSync(join(REPO, "src/ghost/fire.ts"), "utf8");
     expect(ghost).toContain("const envelope = [aside(freshFires), proactive]");
   });

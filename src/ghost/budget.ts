@@ -84,12 +84,6 @@ export function checkActiveHours(prefs: BrownNosePrefs, nowMs: number): GateResu
 }
 
 /**
- * Has enough time passed since the last fire to satisfy cooldown? The
- * effective cooldown is `intensity.cooldownHours * decayMultiplier`.
- * `recentFires` should be sorted newest-first (which prefsStore.recentFires
- * returns by default).
- */
-/**
  * Deterministic per-fire jitter factor in [1.0, 3.0]. A FIXED cooldown
  * makes proactive contact land on a predictable rhythm — which reads as
  * a notification schedule, not a friend. Seeding from the fire id keeps
@@ -120,6 +114,12 @@ export function cooldownEndsAtMs(
   return last.firedAtMs + params.cooldownHours * 3_600_000 * prefs.cooldownMultiplier * jitter;
 }
 
+/**
+ * Has enough time passed since the last fire to satisfy cooldown? The
+ * effective cooldown is `intensity.cooldownHours * decayMultiplier`.
+ * `recentFires` should be sorted newest-first (which prefsStore.recentFires
+ * returns by default).
+ */
 export function checkCooldown(
   prefs: BrownNosePrefs,
   recentFires: FireRecord[],

@@ -123,3 +123,13 @@ function pad(s: string, width: number): string {
   const gap = width - visibleLen(s);
   return gap > 0 ? s + " ".repeat(gap) : s;
 }
+
+/** How long ago, for a table. */
+export function rel(ms: number): string {
+  if (!ms) return color.dim("—");
+  const d = Date.now() - ms;
+  if (d < 60_000) return `${Math.round(d / 1000)}s ago`;
+  if (d < 3_600_000) return `${Math.round(d / 60_000)}m ago`;
+  if (d < 86_400_000) return `${Math.round(d / 3_600_000)}h ago`;
+  return `${Math.round(d / 86_400_000)}d ago`;
+}

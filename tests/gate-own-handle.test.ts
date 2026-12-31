@@ -9,7 +9,7 @@
  */
 import { describe, expect, test } from "bun:test";
 
-import { shouldAccept } from "../src/channels/turn.ts";
+import { shouldAccept } from "../src/channels/turn/admission.ts";
 import type { Config } from "../src/config/config.ts";
 import type { InboundMessage } from "../src/imessage/types.ts";
 import type { EchoCache } from "../src/sessions/echo-cache.ts";

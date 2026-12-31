@@ -163,12 +163,11 @@ describe("asking whether the daemon would start", () => {
     const main = readFileSync(DAEMON_ENTRY, "utf8");
     const leaves = main.indexOf('process.env.EDMUND_PREFLIGHT === "1"');
     expect(leaves).toBeGreaterThan(0);
-    for (const writes of [
-      "hardenHarnessPermissions(",
-      "prepareDataFolder(",
-      "installLogSink(",
-      "guardTurnWorkers(",
-    ]) {
+    const prepares = readFileSync(join(REPO, "src/boot/prepare.ts"), "utf8");
+    const prepare = prepares.slice(prepares.indexOf("export function prepareProcess("));
+    for (const writes of ["hardenHarnessPermissions(", "prepareDataFolder(", "installLogSink("])
+      expect([writes, prepare.includes(writes)]).toEqual([writes, true]);
+    for (const writes of ["prepareProcess(", "guardTurnWorkers("]) {
       expect(main.indexOf(writes, main.indexOf("async function main()"))).toBeGreaterThan(leaves);
     }
   });

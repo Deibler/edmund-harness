@@ -26,10 +26,10 @@ export type DataTriggerWatcherOpts = {
   probe: ProbeRunner;
   onError?: (err: unknown) => void;
   /** Called once when a trigger crosses PERSISTENT_FAILURE_ALERT_AT
-   *  consecutive failures — wired to the operator alert in main.ts. */
+   *  consecutive failures — wired to the operator alert at boot. */
   onPersistentFailure?: (t: DataTrigger, error: string, failures: number) => void;
   /** Called once when a trigger is auto-disarmed at
-   *  PERSISTENT_FAILURE_DISARM_AT — wired to the operator alert in main.ts. */
+   *  PERSISTENT_FAILURE_DISARM_AT — wired to the operator alert at boot. */
   onAutoDisarm?: (t: DataTrigger, error: string, failures: number) => void;
 };
 

@@ -229,6 +229,16 @@ describe("a flood", () => {
 });
 
 describe("rotation", () => {
+  /** Filing by day goes on behind the logging: until nothing of it is half done. */
+  async function filedAway(): Promise<void> {
+    const folder = join(dir, "daemon");
+    for (let i = 0; i < 300; i++) {
+      const names = existsSync(folder) ? readdirSync(folder) : [];
+      if (names.length > 0 && !names.some((name) => name.startsWith("."))) return;
+      await Bun.sleep(10);
+    }
+  }
+
   const stamp = (day: string, n: number) => `${day}T10:00:${String(n).padStart(2, "0")}.000Z`;
 
   test("a log that began on an earlier day is filed by day, and reading back finds it", async () => {
@@ -247,7 +257,7 @@ describe("rotation", () => {
     );
     install({ rotate: true });
     log.info("cron", "today");
-    await Bun.sleep(100);
+    await filedAway();
     expect(ops()).toHaveLength(1);
     const filed = join(dir, "daemon");
     expect(readdirSync(filed).sort()).toEqual([`${before}.log`, `${yesterday}.log`]);
@@ -271,7 +281,7 @@ describe("rotation", () => {
       `${stamp(older, 1)} [log] [cron] ancient\n${stamp(old, 1)} [log] [cron] old\n${stamp(recent, 1)} [log] [cron] recent\n`,
     );
     install({ rotate: true, retentionDays: 30 });
-    await Bun.sleep(100);
+    await filedAway();
     expect(readdirSync(join(dir, "daemon"))).toEqual([`${recent}.log`]);
     expect(readdirSync(join(dir, "archive"))).toEqual([`daemon-${older}_to_${old}.log`]);
     const report = await runLogJanitor(dir, {

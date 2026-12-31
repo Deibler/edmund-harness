@@ -566,9 +566,13 @@ describe("what a Codex turn says ahead of its reply", () => {
   test("the turn pipeline sends them in order, and the reply after them", () => {
     const turn = readFileSync(join(import.meta.dir, "..", "src/channels/turn.ts"), "utf8");
     // Not on a call: there every message is already spoken as it arrives.
-    expect(turn).toContain("onNote: callVoice ? undefined : sendNote,");
-    const deliver = turn.slice(turn.indexOf("const sendDeliver = async ("));
+    expect(turn).toContain("onNote: callVoice ? undefined : delivery.sendNote,");
+    const delivery = readFileSync(
+      join(import.meta.dir, "..", "src/channels/turn/delivery.ts"),
+      "utf8",
+    );
+    const deliver = delivery.slice(delivery.indexOf("const sendDeliver = async ("));
     expect(deliver.slice(0, 400)).toContain("await notesOnTheWay;");
-    expect(turn).toContain("notesOnTheWay = notesOnTheWay.then(async () => {");
+    expect(delivery).toContain("notesOnTheWay = notesOnTheWay.then(async () => {");
   });
 });

@@ -227,18 +227,17 @@ describe("while blocked, and after", () => {
     // One already handed on when the block came goes back where it was.
     crons.claimFire(sams, Date.now());
     const never = {} as never;
-    await fireJob(
-      sams,
-      config(),
-      never,
-      never,
-      never,
-      never,
+    await fireJob(sams, {
+      config: config(),
+      state: never,
+      echoes: never,
+      alert: never,
+      locks: never,
       crons,
-      never,
-      () => ({ participants: [], lines: [] }),
-      { run: () => Promise.reject(new Error("a turn ran")) },
-    );
+      ghostPrefs: never,
+      recentThread: () => ({ participants: [], lines: [] }),
+      run: () => Promise.reject(new Error("a turn ran")),
+    });
     expect(crons.nextDue()?.id).toBe(robins.id);
     unblock();
     expect(crons.nextDue()?.id).toBe(sams.id);
@@ -748,7 +747,9 @@ describe("nothing goes round it", () => {
     expect(looks).toBeGreaterThan(0);
     for (const later of ["replayCutOffFires({", "scheduler.start();", "await runCatchUp({"])
       expect([later, main.indexOf(later) > looks]).toEqual([later, true]);
-    const deliver = main.slice(main.indexOf("const deliverToSession ="));
+    const inbound = readFileSync(join(REPO, "src/boot/wire-inbound.ts"), "utf8");
+    const deliver = inbound.slice(inbound.indexOf("const deliverToSession ="));
+    expect(deliver).toContain("leftUnanswered(");
     expect(deliver.indexOf("leftUnanswered(")).toBeLessThan(deliver.indexOf("showToRunningTurn("));
     expect(existsSync(join(REPO, "src/boot/blocked-watch.ts"))).toBe(true);
   });

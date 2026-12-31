@@ -292,7 +292,16 @@ const SENDERS: Record<string, { sends: number; signed: number; because?: string 
     signed: 0,
     because: "the first words of a new chat, below the website and nearly always a group",
   },
-  "integrations/printer/tools.ts": { sends: 2, signed: 0, because: "its own words about a print" },
+  "integrations/printer/tools/approval.ts": {
+    sends: 1,
+    signed: 0,
+    because: "its own words about a print",
+  },
+  "integrations/printer/tools/approvers.ts": {
+    sends: 1,
+    signed: 0,
+    because: "its own words about who approves",
+  },
   "dashboard/server/routes/messages.ts": {
     sends: 1,
     signed: 0,

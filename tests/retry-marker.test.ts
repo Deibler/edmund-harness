@@ -108,7 +108,7 @@ describe("cancelInboundRetries", () => {
   });
 
   test("never cancels a lost-reply resend cron — a lost outbound stays owed even after an unrelated successful send", () => {
-    // scheduleLostReplyResend (channels/turn.ts) queues `[Undelivered reply]`
+    // scheduleLostReplyResend (channels/turn/resend.ts) queues `[Undelivered reply]`
     // events after a permanent send error. If this event ever matched
     // isInboundRetryEvent, the first successful send for the session would
     // cancel it and the lost reply would silently never be re-sent (the exact

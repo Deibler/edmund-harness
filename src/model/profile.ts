@@ -1,4 +1,5 @@
-import type { Config, ModelEffort } from "../config/config.ts";
+import type { Config } from "../config/config.ts";
+import type { ModelEffort } from "../config/schema/models.ts";
 import * as intSettings from "../integrations/settings.ts";
 import type { SessionKey } from "../sessions/key.ts";
 import { callLoadout } from "./call-loadout.ts";

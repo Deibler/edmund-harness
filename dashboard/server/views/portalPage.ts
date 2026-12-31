@@ -357,12 +357,12 @@ const TAB_DEFS: Array<{ id: string; name: string; desc: string; dmOnly?: boolean
   },
 ];
 
-/** Whether this page shows a tab. The bar, the drawer and Home's cards all use it. */
 /** The ids of the tabs this page shows, in order. */
 export function shownTabIds(d: PortalPageData): string[] {
   return TAB_DEFS.filter((t) => tabShown(t, d)).map((t) => t.id);
 }
 
+/** Whether this page shows a tab. The bar, the drawer and Home's cards all use it. */
 function tabShown(t: (typeof TAB_DEFS)[number], d: PortalPageData): boolean {
   if (t.dmOnly && d.isGroup) return false;
   if (t.id === "credits") return d.credits !== null;

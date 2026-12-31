@@ -19,7 +19,8 @@
  * is paid either way, so a faster model for the call costs nothing more.
  */
 
-import type { Config, ModelEffort } from "../config/config.ts";
+import type { Config } from "../config/config.ts";
+import type { ModelEffort } from "../config/schema/models.ts";
 import { isVoiceLive } from "../sessions/call-binding.ts";
 import type { SessionKey } from "../sessions/key.ts";
 
