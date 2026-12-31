@@ -372,9 +372,8 @@ function formatCoverage(c: {
       : `msgs ${progressBar(msgPct)} ${msgPct.toFixed(0)}% · ${humanCount(c.indexedMsgs)} indexed · ${humanCount(c.pendingMsgs)} pending`;
 
   // artifacts/people: cap at 100%. Indexed > total happens when files were
-  // present at index time and later moved/deleted — the index still holds
-  // the embedding (intentional, so old recalls still work), but showing
-  // 144% is meaningless.
+  // deleted and the sweep that removes their rows has not come round to them
+  // yet; showing 144% is meaningless.
   const fmtCurrent = (kind: string, indexed: number, total: number): string => {
     if (total === 0) return `${kind} (none)`;
     if (indexed >= total) {

@@ -715,6 +715,28 @@ the key's index every ten minutes, 0.2 s when it was written and 3.4 s by
 then (13 s at most), with every recall waiting behind it. It counts the rows
 in memory now, in 20 ms.
 
+**A copy of a repository is not indexed** (since 2026-12-31): a worktree, a
+clone with a remote, a tool's cache (`isCopy`, `src/memory/artifact-walk.ts`).
+The index had grown from 734,000 rows to 1,364,000 in six days, and 734,000 of
+its file rows were in copies, most of them of this repository, or were of
+deleted files, which nothing had ever removed. A repository with no remote was
+started in the sandbox and is indexed; give it a remote and its rows go. The walk
+that finds new files also says which of the files held should not be: 2,000 rows
+a tick, a pass a day, where it has come to kept in the store. Three things that
+are easy to get wrong:
+
+- **A file that cannot be seen is not a deleted one.** Above a file on a disk
+  that is not plugged in there is a link that leads nowhere, and a row removed
+  for a deleted file cannot be made again (`isDeleted`).
+- **A picture made for somebody is a row with no `#n`** (`index-artifact.ts`), and
+  outlives its file. The sweep passes it over.
+- **A moved file keeps its old time**, which is behind the watermark, so the walk
+  hands it back by name and time (`moved`) and it is indexed at its new place
+  before its old rows go.
+
+The file does not shrink: SQLite uses the freed pages again. `VACUUM` needs the
+daemon stopped and as much free disk as the file.
+
 `[recall] search cache ready rows=… from=snapshot|index … ms=…` says how each
 boot's load went. The shape to look for next time: a query that was cheap
 when it was written, on a table that has since grown, with a comment still
