@@ -748,7 +748,9 @@ describe("nothing goes round it", () => {
     expect(looks).toBeGreaterThan(0);
     for (const later of ["replayCutOffFires({", "scheduler.start();", "await runCatchUp({"])
       expect([later, main.indexOf(later) > looks]).toEqual([later, true]);
-    const deliver = main.slice(main.indexOf("const deliverToSession ="));
+    const inbound = readFileSync(join(REPO, "src/boot/wire-inbound.ts"), "utf8");
+    const deliver = inbound.slice(inbound.indexOf("const deliverToSession ="));
+    expect(deliver).toContain("leftUnanswered(");
     expect(deliver.indexOf("leftUnanswered(")).toBeLessThan(deliver.indexOf("showToRunningTurn("));
     expect(existsSync(join(REPO, "src/boot/blocked-watch.ts"))).toBe(true);
   });

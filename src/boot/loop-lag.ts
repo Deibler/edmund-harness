@@ -1,3 +1,4 @@
+import { anyVoiceLive } from "../sessions/call-binding.ts";
 /**
  * Says so when the daemon's main thread stops for a while.
  *
@@ -21,6 +22,7 @@
  * said so.
  */
 import { every } from "../util/every.ts";
+import { onSyncSpawn } from "../util/log-instrument.ts";
 
 export type LoopLagOptions = {
   intervalMs?: number;
@@ -146,4 +148,26 @@ export class LoopLagMonitor {
     seen.ms += ms;
     this.spawns.set(name, seen);
   }
+}
+
+/**
+ * The daemon's own. Started before the rest of the boot, so that a boot step
+ * that holds the thread is reported like anything else that does: until
+ * 2026-11-26 it started after recall was wired, and the 37 s every start spent
+ * there never appeared in any log.
+ */
+export function startLoopLag(): LoopLagMonitor {
+  const monitor = new LoopLagMonitor({
+    onCall: anyVoiceLive,
+    report: ({ ms, onCall }) =>
+      console.warn(`[loop] main thread stopped ms=${ms}${onCall ? " during_call=true" : ""}`),
+    onWindow: (window) => {
+      const { text, warn } = describeWindow(window);
+      if (warn) console.warn(text);
+      else console.log(text);
+    },
+  });
+  onSyncSpawn((command, ms) => monitor.noteSyncSpawn(command, ms));
+  monitor.start();
+  return monitor;
 }

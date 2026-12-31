@@ -91,9 +91,9 @@ describe("a dated commitment gets a turn that drafts it", () => {
     expect(
       src.match(/scheduleDeadlines\(deps\.crons, sessionKey, parsed\.deadlines\)/g)?.length,
     ).toBe(2);
-    const main = readFileSync(join(import.meta.dir, "..", "src/main.ts"), "utf8");
-    expect(main).toMatch(/const maintenanceDeps: MaintenanceDeps = \{[^}]*\bcrons\b/);
-    expect(main).toContain("new PersonMaintainer(maintenanceDeps)");
+    const wiring = readFileSync(join(import.meta.dir, "..", "src/boot/wire-observers.ts"), "utf8");
+    expect(wiring).toMatch(/const maintenanceDeps: MaintenanceDeps = \{[^}]*\bcrons\b/);
+    expect(wiring).toContain("new PersonMaintainer(maintenanceDeps)");
   });
 });
 

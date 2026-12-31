@@ -523,13 +523,13 @@ describe("the turn it starts", () => {
   });
 
   test("owes nobody anything", () => {
-    const main = readFileSync(join(import.meta.dir, "../src/main.ts"), "utf8");
-    const from = main.indexOf("const chipIn = new ChipIn({");
-    const wiring = main.slice(from, main.indexOf("\n  });", from));
+    const inbound = readFileSync(join(import.meta.dir, "../src/boot/wire-inbound.ts"), "utf8");
+    const from = inbound.indexOf("const chipIn = new ChipIn({");
+    const wiring = inbound.slice(from, inbound.indexOf("\n  });", from));
     // A routing record or an ack is what recovery answers later.
     expect(wiring).toContain("pipeline.enqueue(key, msg)");
     expect(wiring).not.toMatch(/recordRouting|writeInboundAck|routeAccepted/);
-    expect(main).toContain(
+    expect(inbound).toContain(
       "if (!addressChecker.consider(msg, routeAccepted)) chipIn.consider(msg);",
     );
     const turn = readFileSync(join(import.meta.dir, "../src/channels/turn.ts"), "utf8");

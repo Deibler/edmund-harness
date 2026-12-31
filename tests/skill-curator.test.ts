@@ -698,9 +698,10 @@ describe("group membership comes from chat.db", () => {
   });
 
   test("the daemon hands the curator its chat.db", () => {
-    const main = readFileSync(join(import.meta.dir, "..", "src/main.ts"), "utf8");
-    const start = main.indexOf("new SkillCurator({");
-    expect(main.slice(start, main.indexOf("});", start))).toContain("chatDb,");
+    const wiring = readFileSync(join(import.meta.dir, "..", "src/boot/wire-observers.ts"), "utf8");
+    const start = wiring.indexOf("new SkillCurator({");
+    expect(start).toBeGreaterThan(0);
+    expect(wiring.slice(start, wiring.indexOf("});", start))).toContain("chatDb,");
   });
 
   test("the curator reads it, so one circle's window costs no model call", async () => {

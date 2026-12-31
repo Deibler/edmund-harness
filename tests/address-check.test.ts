@@ -791,7 +791,9 @@ describe("both inbound paths run the check", () => {
   test("the daemon hands the checker to catch-up and to the live watcher", () => {
     const main = readFileSync(join(import.meta.dir, "../src/main.ts"), "utf8");
     expect(main).toMatch(/runCatchUp\(\{[^}]*addressChecker,/);
-    expect(main).toContain("addressChecker.consider(msg, routeAccepted)");
+    const inbound = readFileSync(join(import.meta.dir, "../src/boot/wire-inbound.ts"), "utf8");
+    expect(main).toMatch(/wireInbound\(\{[^}]*addressChecker,/);
+    expect(inbound).toContain("addressChecker.consider(msg, routeAccepted)");
     const catchup = readFileSync(join(import.meta.dir, "../src/boot/catchup.ts"), "utf8");
     expect(catchup).toContain("await backlogGroups(messages, deps, addressChecker)");
   });
