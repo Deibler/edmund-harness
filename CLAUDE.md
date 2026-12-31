@@ -43,7 +43,7 @@ returns empty on rich-text bodies makes a delivered message look unsent; check
 
 ## Running the tests: in parallel, with `./` paths
 `bun run test` runs every test file in six worker processes (`--parallel`):
-about TIME s on the Mac mini (2026-12-31, 534 files, 6,850 tests; 58 s that
+about 30 s on the Mac mini (2026-12-31, 534 files, 6,850 tests; 58 s that
 morning, when 35 files waited for debounces and silences in real time). The
 wall time is bounded by the sum of the files' times over six, and by the
 slowest file. Tests that start Chrome are the slow ones: give them a file of
