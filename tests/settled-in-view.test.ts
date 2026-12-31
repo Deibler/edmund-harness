@@ -657,11 +657,12 @@ describe("where it is wired", () => {
   test("the daemon gives the watch its note and the turn its check", () => {
     const main = source("src/main.ts");
     const watch = main.slice(main.indexOf("startWatch({"));
-    expect(watch.slice(0, watch.indexOf("wireRecall("))).toMatch(
-      /\n\s+annotate: \(sessionKey, call, response\) => \{\s+const shown = settledBeside\.note\(/,
-    );
-    expect(main).toMatch(
-      /\n\s+settledNamed: \(sessionKey, text\) => \{\s+const shown = settledBeside\.forMessage\(/,
+    expect(watch.slice(0, watch.indexOf("wireRecall("))).toMatch(/\n\s+annotate: settled\.beside,/);
+    expect(main).toMatch(/\n\s+settledNamed: settled\.named,/);
+    const wired = source("src/boot/wire-settled.ts");
+    expect(wired).toMatch(/\n\s+beside: \([^)]*\)[^=]*=> \{\s+const shown = settledBeside\.note\(/);
+    expect(wired).toMatch(
+      /\n\s+named: \([^)]*\)[^=]*=> \{\s+const shown = settledBeside\.forMessage\(/,
     );
   });
 });
