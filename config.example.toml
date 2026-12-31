@@ -37,6 +37,10 @@ agent_model = "claude-sonnet-5"
 # background_model = "claude-haiku-4-5"
 #
 background_model = "claude-haiku-5-5"
+# Thinking effort for the small calls behind the scenes (the person maintainer,
+# the ghost, the judge, the curator, catch-up summaries). Unset: the CLI's own.
+# They never take `effort`: a note pass that did ran three times as long.
+# background_effort = "low"
 # Every model setting in this file is run by the CLI its name belongs to: a
 # `gpt-*` (or `o3`, `codex-*`) name by Codex, anything else by Claude Code.
 # They mix freely: a Claude main model with Codex sub-agents, a Codex main
@@ -210,6 +214,12 @@ enabled = false
 # url = "https://api.openskycam.org/v1/mcp"
 # headers = { Authorization = "Bearer svk_your_agent_key" }
 # tiers = ["operator"]
+# One that runs on this Mac:
+# [mcp_servers.example]
+# type = "stdio"
+# command = "/opt/homebrew/bin/node"
+# args = ["/path/to/server.mjs"]
+# env = { EXAMPLE_KEY = "your-key" }
 
 # Personal connections: someone texts the assistant the address of an MCP
 # server ("connect my Hevy: https://mcp.example.com/mcp"), gets a link, signs
@@ -235,6 +245,7 @@ allow_private_hosts = false
 # [connections.clients."mcp.example.com"]
 # client_id = "your-client-id"
 # client_secret = "your-client-secret"
+# scope = "read"                 # only if the service asks for one
 
 # A service whose sign-in lets in no app but its own can still be connected
 # when it issues API keys: the person texts their key, it is checked with the
@@ -261,9 +272,9 @@ allow_private_hosts = false
 
 # Integrations (plugins) live in integrations/<name>/ as standalone packages.
 # The YAML store below says which of the installed ones this machine runs;
-# per-integration tuning stays in that integration's own section here.
-# Delete an integration's directory to remove it entirely — core does not
-# import them directly.
+# per-integration tuning stays in that integration's own section here, with its
+# schema in integrations/<name>/config.ts. Delete an integration's directory to
+# remove it entirely, and its section with it: core does not import them.
 [integrations]
 enabled = true
 dir = "./integrations"
@@ -312,6 +323,8 @@ config_file = "./integrations/integrations-config.yaml"
 # page_origin = ""              # empty uses [shelf] origin
 # approval_ttl_hours = 12
 # auto_progress = [25, 50, 75]
+# vision_model = ""             # looks at the plate before a print; empty uses [claude] agent_model
+# camera_fps = 1                # camera pictures a second while someone is watching
 # first_layer_check = true      # wake the print's conversation with a photo once the first layer is down
 # send_via = "auto"             # how starts reach the printer: "bambu_connect" (Bambu's desktop app,
 #                               # signed in once; the printer stays in cloud mode with Bambu Handy),
@@ -328,6 +341,7 @@ enabled = true
 # not published.
 # site_origin = "https://kitchen.example.com"
 # host_port = 4795                 # the host's local router, which the tunnel points at
+# price_max_age_days = 21          # an imported grocery price older than this is not quoted
 
 # Permanent links for what Edmund hands people ("shelve" tool). Served by the
 # kitchen host at <origin>/shelf/<token>/, so origin is the public URL of its
@@ -339,6 +353,8 @@ enabled = true
 # connects outbound to Constellation's authenticated Pi bridge.
 # [mirror]
 # enabled = false
+# model = "claude-sonnet-5[1m]"   # the mirror has its own model and effort, because someone is waiting
+# effort = "medium"
 # weather_place = ""       # "lat, lon" for the forecast; empty = no weather screen
 # weather_window = "left"  # side the sunlight comes in from
 # kitchen_account = ""     # whose dinner the mirror shows; empty = the only household
@@ -358,6 +374,7 @@ enabled = true
 # compact_at_tokens = 80000  # summarise the mirror's conversation above this size
 # default_ttl_seconds = 300
 # session_key = "mirror:pi-4"
+# news_feeds = [{ name = "Local", url = "https://example.com/feed.xml" }]   # empty = the national ones
 # vocabulary = []           # words the local recognizer should expect, e.g.
 #                           # ["Bramblewick", "sunroom"]. First names from
 #                           # [owner] and [[contacts]] are added by themselves.
@@ -395,10 +412,6 @@ enabled = true
 #
 # Enabling is a deliberate act: with enabled=false nothing starts, no port
 # binds, and no money can be spent.
-# # Let execute_trade run the risk check on numbers the MODEL supplies when no
-# # code-level broker is configured. Off: the model controls every input to a
-# # check meant to constrain it, so the tool refuses until you say otherwise.
-# allow_model_supplied_risk_inputs = false
 [sms]
 enabled = false
 # Our number, E.164. Used to author group replies and recognize our own echoes.
@@ -432,6 +445,8 @@ carrier_handles_keywords = true
 # outside the guest-tier machinery, so this is the door, closed by default.
 allowlist = []
 allow_unknown_senders = false
+# Our own answer to HELP, when the carrier does not give one.
+# help_text = "This is an automated assistant line. Reply STOP to unsubscribe. Msg & data rates may apply."
 # Lines of transcript shown on a cold start: [behavior] history_messages.
 
 # Topics: what each direct conversation has been about (the ferry, the shed
@@ -464,6 +479,7 @@ allow_unknown_senders = false
 # idle_days = 14                    # a browser not used for this long is signed out
 # max_days = 90                     # and after this long whatever its use
 # max_upload_mb = 50
+# max_message_chars = 16000         # the longest message it takes
 # announce_sign_in = true           # text the person when a browser signs in
 # words_model = "claude-haiku-5-5"  # puts his notes and task names in plain words; "" is off
 
@@ -567,6 +583,9 @@ opener = "Hello?"
 # An empty list, or 0, turns them off.
 thinking_sounds = ["Hmm.", "Let's see.", "Um,"]
 thinking_sound_after_ms = 2000
+# Keep the last 30 clips the turn detector scored, to tune turn-taking. They are
+# recordings of callers: leave off unless diagnosing.
+# keep_turn_clips = false
 # Seconds of quiet on both sides before Edmund is told, so he can check they
 # are still there or end the call. 0 never tells him.
 quiet_check_seconds = 12
@@ -603,6 +622,9 @@ port = 4747
 #                     # (cloudflared, ngrok, tailscale funnel). Used by tools that
 #                     # build links for the user's phone, e.g. the portal.
 #                     # Leave empty to fall back to http://<LAN-IP>:<port> (same-Wi-Fi only).
+# public_port = 4749  # what a tunnel may point at: only the pages a private link opens
+# session_days = 30   # how long a sign-in lasts
+# pin_hash = ""       # written by `bun run dashboard:set-pin <pin>`; empty refuses every sign-in
 # texts_app = ""      # The Texts app: the SMS line as a messaging app, in a window
 #                     # of its own (the dashboard's /texts page). Build it with
 #                     # native/texts-app/build.sh, which prints its path; put the
@@ -644,7 +666,7 @@ duckduckgo = false                     # DuckDuckGo in this Mac's own hidden bro
 
 # OpenRouter powers the optional image, video, and audio generation tools.
 # Conversation turns run directly through the CLI selected by [claude].model.
-# Needs OPENROUTER_API_KEY in the environment when these tools are used.
+# Needs [keys].openrouter.
 [openrouter]
 default_image_model = "google/gemini-3.1-flash-image-preview"
 default_video_model = "google/veo-3.1"
@@ -652,6 +674,10 @@ default_audio_model = "openai/gpt-audio-mini"
 max_image_price_usd = 0.5     # refuse a generation above this
 max_video_price_per_second_usd = 0.5
 max_audio_price_usd = 0.5
+# default_edit_model = "black-forest-labs/flux.2-pro"   # when there are reference pictures
+# default_audio_voice = "alloy"
+# video_poll_interval_s = 20    # how often a running video job is asked
+# video_max_wait_s = 600        # and when it is given up
 
 # Per-person generation credits. Each DM gets its own provisioned OpenRouter
 # key whose spending limit is what that person has paid in; when it runs
@@ -793,11 +819,6 @@ open_dm_allowlist = false
 # With [allowlist].groups empty, answer in any group that mentions the bot?
 open_group_allowlist = false
 
-# Group chats the assistant participates in (by chat GUID).
-# In groups, the assistant only responds when @-mentioned or name-prefixed.
-# Leave empty to disable group support.
-groups = []
-
 # The security watch. Every tool call a worker makes passes a set of
 # tripwires: a credential going somewhere it has never been, fetched code run
 # unread, a text to someone outside the chat just after reading a web page.
@@ -817,6 +838,10 @@ max_share_days = 30     # a share or tunnel expires within this
 # If empty, DMs from anyone are accepted (not recommended).
 [allowlist]
 dm = ["+15557654321", "friend@icloud.com"]
+# Group chats the assistant participates in (by chat GUID). There it answers
+# when it is @-mentioned or named. Empty: none, unless [security]
+# open_group_allowlist is on.
+groups = []
 # People for whom everything is off, whatever else would let them in. Nothing
 # they write is answered, in a DM, a group, a text or a call; nothing is sent
 # to them; their jobs wait; their portal, pages, links and website are closed.
@@ -858,6 +883,9 @@ elevenlabs = ""
 # cent on 2026-12-25, and needs LLM Context switched on for the key. When the
 # allowance is spent, searches go to the engines under [web_search].
 brave = ""
+# OpenRouter: image, video and audio generation, and the small models that sort
+# topics, suggest skills and read who a group message is for.
+openrouter = ""
 # For [credits] (per-person generation wallets). All three are required
 # before enabling it; each fails closed on its own when empty.
 openrouter_provisioning = ""   # OpenRouter MANAGEMENT key (they renamed provisioning → management; same page: openrouter.ai/settings/provisioning-keys). Mints/edits keys, cannot run models
@@ -872,13 +900,11 @@ stripe_webhook_secret = ""     # whsec_… from the webhook endpoint's settings
 # problem; a casual change brings it back.
 # ════════════════════════════════════════════════════════════════════════════
 
+# When a conversation's context is summarised to make room. It waits for a
+# quiet moment. Higher costs more: see docs/costs.md before raising it.
 [claude.auto_compact]
 enabled = true
-
-# ─── Integration sections ────────────────────────────────────────────────────
-# These belong to packages under integrations/. Core keeps them opaque — the
-# schema lives in integrations/<name>/config.ts. Delete the package directory
-# and you can delete its section too.
+# threshold_tokens = 800000     # context of the largest single call that trips it
 
 # Resident claude worker pool. Keeps `claude` subprocesses warm per session
 # instead of spawning fresh on every turn. Eliminates the cold-start tax
@@ -937,6 +963,27 @@ reply_threading = true
 history_messages = 20
 history_always = false
 participant_roster = true
+# The typing bubble: shown as soon as a message is accepted, and again when a
+# turn has run this long with no sign of life.
+# auto_typing = true
+# liveness_typing_seconds = 15
+# A voice message is transcribed before the model sees it.
+# transcribe_inbound_audio = true
+# A conversation idle for this long starts afresh. 0 = never.
+# session_idle_hours = 72
+# What a group turn is shown of the thread. Silence of thread_break_minutes
+# ends a conversation; a shorter gap over topic_shift_minutes is marked.
+# thread_break_minutes = 30
+# topic_shift_minutes = 5
+# history_max_per_segment = 30
+# history_candidate_window = 80   # messages read before the thread is cut
+# auto_catchup_threshold = 25     # unread group messages before he is told to catch up; 0 = never
+# separate_group_prompts = true   # persona/VENUE_GROUP.md and VENUE_DM.md; false = one built-in text
+# Messages are recorded before they count as seen, and answered in one turn a
+# chat after the daemon was down.
+# durable_pending_ack = true
+# catchup_on_boot = true
+# catchup_concurrency = 3
 
 # Semantic recall. Embeds message history locally (Transformers.js WASM by
 # default — no API key, no network) and injects the most relevant past context
@@ -955,19 +1002,21 @@ auto_recall_min_score = 0.2   # cosine floor — below this, don't inject
 auto_recall_mmr_lambda = 0.7  # relevance vs diversity in the selected set
 auto_recall_dedup_threshold = 0.95
 auto_recall_recency_half_life_days = 14
+# auto_recall_recency_boost = 1         # 0 = likeness alone; 1 = the newest counts up to twice
+# auto_recall_outside_context_boost = 1.5   # for what a compaction took out of the model's view
+# auto_recall_sender_limit = 6          # groups: hits from whoever is writing; 0 = none
+# auto_recall_deep_split_days = 30      # older than this is shown apart, as deep memory
+# auto_recall_deep_limit = 10
+# auto_recall_window_hours = 24         # left out when nothing says what the model can still see
+# suggest_skills = false                # measured and not good enough; use [skill_suggest]
+# Indexing.
+# min_chars = 8                         # shorter messages are not indexed
+# max_chars = 4000                      # longer ones are cut
+# batch_size = 128                      # texts in one call to the provider
+# chunk_size = 2000                     # rows read in one pass
+# adaptive_retick_threshold = 64        # go again at once after a pass this full; 0 = wait
+# ollama_endpoint = "http://127.0.0.1:11434"   # with provider = "ollama"
 
-# Outbound send-path channel — how outgoing iMessages are actually put on the wire.
-#   "auto"        — bridge if available, else `imsg send` (legacy), else AppleScript.
-#                   Safe default; works on stock macOS AND on machines where you've
-#                   set up the IMCore bridge (SIP disabled + `imsg launch`).
-#   "bridge"      — IMCore bridge only. Use ONLY if you've intentionally disabled
-#                   SIP. Pinning this surfaces a clear error when the bridge is
-#                   down instead of silently falling back.
-#   "legacy"      — `imsg send` (chat.db + AppleScript). The right default if you
-#                   prefer not to disable SIP. No expressive effects / native
-#                   replies, but reliable for plain text + attachments.
-#   "applescript" — pure AppleScript send. No `imsg` CLI needed. Attachments don't
-#                   actually upload on modern macOS — text only.
 # How the bridge into Messages is kept alive. There is a single transport — the
 # injected IMCore bridge — so there is no path to choose. Retries are bounded
 # inside the send and made safe by an idempotency key, so a repeat of a send that
@@ -1004,28 +1053,40 @@ auto_recall_recency_half_life_days = 14
 # fallback_notice_after_minutes = 10
 # fallback_notice_text = "hit a snag getting back to you — still on it"
 
+# Memory. Over the soft limit the daemon lets go of caches and idle workers;
+# over the hard one for several samples in a row it starts itself again.
+# [resources]
+# memory_soft_mb = 4096
+# memory_hard_mb = 7168
+# sample_seconds = 15
+# sustained_samples = 3
+# restart_on_hard_limit = true
+
+# Logs: how long they are kept and how large they may grow.
+# [logs]
+# retention_days = 30
+# compress_after_days = 2         # a day's file is compressed after this
+# max_total_mb = 2048
+# capture_max_mb = 20             # what launchd and the tunnels write is emptied past this
+# resource_sample_seconds = 60    # memory, CPU and disk are noted this often; 0 = off
+
 # Paths.
 [paths]
 chat_db = "~/Library/Messages/chat.db"
 data_dir = "./data"
+# logs_dir = "./logs"
 
-# Claude-only auto-compaction. Codex owns its thread compaction internally.
-# Claude Code session JSONL grows without bound; this trims it in place.
-# Codex-only overrides, used when `model` is a gpt/o-series/codex name.
-# Each falls back to the matching [claude] value when unset, so this block is
-# inert on a Claude model.
-#
-# Both CLIs used to read [claude], and those numbers are only right for Claude:
-# `effort` tuned for Opus ran a reasoning model at "medium", and
-# context_window_tokens reached Codex as model_context_window, overstating the
-# window (gpt-5.6-sol is 272k, not 400k — see `codex debug models`).
+# Codex-only overrides, used when a model's name is a gpt/o-series/codex one.
+# `effort` and `threshold_tokens` fall back to [claude] when unset. Both CLIs
+# used to read [claude], and those numbers are only right for Claude: `effort`
+# tuned for Opus ran a reasoning model at "medium".
 [codex]
 # Reasoning effort. The single biggest quality lever on a reasoning model.
 effort = "xhigh"
-# context_window_tokens: leave UNSET. Nothing is passed and Codex uses its own
-# per-model metadata, which is correct for every model it knows and stays
-# correct as they change. Set it only to override a model deliberately.
-#
+# Leave this unset. Nothing is passed and Codex uses its own per-model
+# metadata, which is correct for every model it knows and stays correct as they
+# change. Set it only to override a model deliberately.
+# context_window_tokens = 272000
 # Re-anchor threshold. Codex `exec` cannot reach the interactive /compact, so
 # at this point the thread id is dropped and the next turn cold-starts from
 # recent history. Keep it comfortably under the model's real window.
@@ -1036,6 +1097,17 @@ threshold_tokens = 200000
 # ledger books each run's tokens and the meter; the operator is texted once
 # as the meter passes each of these. An empty list turns the text off.
 allowance_alert_percent = [75, 90]
+
+# Reply quality: a weekly sample of what was sent, scored by a small model, and
+# a fixed set of questions asked again when the persona changes. The operator is
+# told when a score falls.
+# [evals]
+# enabled = true
+# judge_model = "claude-haiku-4-5-20251001"
+# weekly_samples = 8
+# probe_on_persona_change = true
+# probe_model = ""                # who answers the fixed set; empty = the chat model
+# regression_threshold = 2        # points an average may fall before anybody is told
 
 # The skill curator — a daily background pass that looks across ALL
 # conversations for a job that keeps recurring in unrelated rooms, and writes
@@ -1142,11 +1214,6 @@ cooldown_days = 14
 reoffer_cooldown_days = 2
 max_offers = 3
 
-# RadarOmega desktop MCP integration.
-# 1. Unzip radaromega-mcp.zip to ./vendor/radaromega-mcp.
-# 2. Launch RadarOmega with CDP enabled:
-#    ./vendor/radaromega-mcp/launch.sh 9222
-# 3. Set enabled=true so Edmund gets mcp__radaromega__* tools.
 # Model-authored data triggers: the model arms watch conditions (URL or
 # in-app JS probes + predicates); the daemon evaluates them for free and
 # invokes the model only when one fires.

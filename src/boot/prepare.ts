@@ -1,8 +1,9 @@
 import { resolve } from "node:path";
-import type { Config } from "../config/config.ts";
+import { type Config, unreadConfigKeys } from "../config/config.ts";
 import { initRegistryFromConfig } from "../integrations/registry.ts";
 import { prepareDataFolder, strayDatabasesNote } from "../util/data-migrate.ts";
 import { installLogSink } from "../util/log-sink.ts";
+import { log } from "../util/log.ts";
 import { hardenHarnessPermissions } from "./harden-permissions.ts";
 
 /**
@@ -40,6 +41,8 @@ export function prepareProcess(config: Config): void {
   });
   console.log(`[edmund-harness] logging to ${logPath}`);
   if (strayDatabases.length > 0) console.warn(strayDatabasesNote(strayDatabases));
+  const unread = unreadConfigKeys();
+  if (unread.length > 0) log.warn("boot", "config.toml sets keys nothing reads", { keys: unread });
 }
 
 /** What this process hands on to the ones it starts, and to the modules that read it from the environment. */

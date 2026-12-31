@@ -15,13 +15,10 @@ import { buildCookie, clearCookie, requestIsSecure } from "../dashboard/server/a
 import { originGuard, securityHeaders } from "../dashboard/server/middleware/csrf.ts";
 import { errorHandler } from "../dashboard/server/middleware/error.ts";
 import { clientKey } from "../dashboard/server/services/clientKey.ts";
-import {
-  deepMergeWithSecrets,
-  isSecretKey,
-  maskSecrets,
-} from "../dashboard/server/services/configIO.ts";
+import { deepMergeWithSecrets } from "../dashboard/server/services/configIO.ts";
 import { LoginThrottle } from "../dashboard/server/services/loginThrottle.ts";
 import { resolveWithin } from "../dashboard/server/services/mediaIndex.ts";
+import { isSecretKey, maskSecrets } from "../src/config/secrets.ts";
 
 describe("secret masking is structural", () => {
   test("every credential-shaped key at any depth is masked, identifiers are not", () => {

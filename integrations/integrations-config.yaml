@@ -1,84 +1,29 @@
-# edmund-harness — integrations store
+# Which of the installed integrations this machine runs.
 #
-# This file is the OPERATOR's view of the plugin set: which of the installed
-# integrations this machine runs, and any per-deployment tightening. Each
-# package's own `manifest.yaml` is the author's declaration (what it is, what
-# tools it provides, what access its author considers correct); this file is
-# what YOU say about this box.
+# What each one is, its tools and who may use them is in its own
+# integrations/<name>/manifest.yaml, which ships with the package. This file is
+# what the operator says about this machine: on or off, or a tighter rule than
+# the manifest's. Its settings (addresses, keys) are in config.toml.
 #
-# The split matters: a manifest ships with the package and changes when its
-# capabilities change. This file changes when you turn something on or off —
-# no code edit, no touching a tracked package file.
-#
-# Everything here is optional. Delete this file and every manifest is used as
-# written. Delete an integration's DIRECTORY and it stops existing entirely:
-# no import, no tools, no runtime, no config keys. That is the intended way to
-# ship a slimmer harness.
-#
-# Pointed at by config.toml → [integrations].config_file.
+# All of it is optional. Without this file every manifest is used as written;
+# without an integration's folder it does not exist here at all.
+# config.toml names this file in [integrations] config_file.
 
+# `enabled: false` here turns off whatever is not turned on below.
 defaults: {}
-  # Set `enabled: false` here for an opt-in posture: nothing runs unless it is
-  # explicitly turned on in the map below. Left unset, each manifest's own
-  # `enabled` value decides.
 
 integrations:
-  # ─────────────────────────────────────────────────────────────────────────
-  # mirror — the smart mirror channel (voice in, speech + glass out).
-  # A conversational medium, not a tool surface: it receives the host's
-  # channel capabilities (pipeline, interrupt, lifecycle, deliverer).
-  # ─────────────────────────────────────────────────────────────────────────
-  mirror:
+  mirror: # the smart mirror: voice in, speech and pictures out
     enabled: true
-
-  # ─────────────────────────────────────────────────────────────────────────
-  # radaromega — live weather radar via the RadarOmega desktop app over CDP.
-  # Tools come from the vendored stdio MCP server; this package owns the
-  # freshness watchdog that keeps the app's model engine from wedging.
-  # ─────────────────────────────────────────────────────────────────────────
-  radaromega:
+  radaromega: # live weather radar, through the desktop app
     enabled: true
-
-  # ─────────────────────────────────────────────────────────────────────────
-  # cloudflare-browser — headless rendering (screenshot, PDF, markdown,
-  # scrape) executed at Cloudflare's edge rather than on this Mac.
-  # ─────────────────────────────────────────────────────────────────────────
-  cloudflare-browser:
+  cloudflare-browser: # pages rendered at Cloudflare
     enabled: true
-
-  # ─────────────────────────────────────────────────────────────────────────
-  # kitchen — per-household food ledgers with typed tools. Available in every
-  # session because food questions arrive everywhere; the isolation that
-  # matters is which ACCOUNT a call resolves to, enforced per call from the
-  # calling session's membership.
-  # ─────────────────────────────────────────────────────────────────────────
-  kitchen:
+  kitchen: # food, shopping and recipes for each household
     enabled: true
-
-  # ─────────────────────────────────────────────────────────────────────────
-  # printer — a Bambu Lab printer on the LAN. Every conversation can read it,
-  # slice and preview, and ask for a print; a print starts only after the
-  # approver's yes, read from Messages by the daemon's runtime, which is the
-  # only code that sends a print, cancel or resume. No pause exists.
-  # ─────────────────────────────────────────────────────────────────────────
-  printer:
+  printer: # the 3D printer
     enabled: true
-
-  # ─────────────────────────────────────────────────────────────────────────
-  # pixelbar — the 32 x 8 LED bar on the desk. Tool-only: Edmund shows what he
-  # is doing on it. The bar enforces its own limits (the knob is the only
-  # brightness control, one change every 350 ms, content expires, holding both
-  # of its keys locks agents out). Address and key: [pixelbar] in config.toml.
-  # ─────────────────────────────────────────────────────────────────────────
-  pixelbar:
+  pixelbar: # the LED bar on the desk
     enabled: true
-
-  # ─────────────────────────────────────────────────────────────────────────
-  # grok-cli — Grok Build (`grok`, signed in on this Mac) as agents Edmund
-  # directs and messages, quick asks, and an agent engine for schedules and
-  # triggers. Images and video on the Grok subscription. To remove it: delete
-  # integrations/grok-cli and skills/grok; schedules that named it fall back
-  # to waking the conversation.
-  # ─────────────────────────────────────────────────────────────────────────
-  grok-cli:
+  grok-cli: # Grok agents, quick asks, pictures and video
     enabled: true

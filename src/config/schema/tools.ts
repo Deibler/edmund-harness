@@ -313,8 +313,6 @@ export const tools = {
        *  server env as INSTANT_SHARE_ADMIN_PASSWORD. Blank = admin login
        *  disabled. Keep the real value in the gitignored config.toml only. */
       admin_password: z.string().default(""),
-      /** Default tunnel lifetime (minutes) for share.sh. */
-      expire_minutes: z.number().int().positive().default(120),
     })
     .prefault({}),
 };

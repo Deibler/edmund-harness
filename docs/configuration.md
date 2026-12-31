@@ -39,6 +39,13 @@ Comments written inside a section are not kept by a dashboard save; notes in
 the block at the top of the file are. A test fails if a new schema section is
 not given a place, or if the example's order drifts.
 
+`config.example.toml` shows every key there is, each under its section, with
+its default where it is commented out; `tests/config-keys.test.ts` holds it to
+the schema. The tables here explain the ones worth explaining. A key in your
+`config.toml` that nothing reads (a misspelling, or the wrong section) does not
+stop a start: the daemon names it in the log, `config.toml sets keys nothing
+reads`.
+
 ## Who talks and who answers
 
 ### `[self]`
@@ -232,8 +239,8 @@ Applies to both providers despite the name.
 
 ### `[codex]`
 
-Codex only overrides. Each falls back to `[claude]` except
-`context_window_tokens`, which is deliberately not inherited.
+Codex only overrides. `effort` and `threshold_tokens` fall back to `[claude]`.
+Leave `context_window_tokens` unset and Codex uses its own figure for the model.
 
 | Key | Meaning |
 |---|---|
