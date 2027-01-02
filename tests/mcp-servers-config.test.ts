@@ -205,3 +205,24 @@ describe("what Codex hands a tool server", () => {
     expect(translated.outside?.env_vars).toBeUndefined();
   });
 });
+
+describe("the browser server", () => {
+  test("is started without its usage statistics, which are a process of their own", () => {
+    const path = process.env.PATH;
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "chrome-devtools-mcp"), "");
+    process.env.PATH = `${bin}:${path}`;
+    try {
+      const paths = ensureMcpConfig(config({}));
+      for (const p of [paths.withBrowser, paths.contactWithBrowser]) {
+        const browser = servers(p)["chrome-devtools"]!;
+        expect(browser.command).toBe(join(bin, "chrome-devtools-mcp"));
+        expect(browser.args).toContain("--no-usage-statistics");
+      }
+      expect(servers(paths.default)["chrome-devtools"]).toBeUndefined();
+    } finally {
+      process.env.PATH = path;
+    }
+  });
+});

@@ -51,6 +51,10 @@ export class WorkerPool {
   private statsTimer: ReturnType<typeof setInterval>;
   private opts: PoolOptions;
   private stopped = false;
+  /** Sessions with a turn in `run`. One that is still getting its worker has no
+   *  entry to say so, and a start ahead of it would be a second process that
+   *  nothing holds on to. */
+  private running = new Set<string>();
   /** Rolling per-window counters reset by the stats logger. Lets the
    *  operator see "MISS rate is high" at a glance instead of grep-piping
    *  the daemon log. */
@@ -155,10 +159,12 @@ export class WorkerPool {
   /** The rebindKey of this session's current warm worker (dead workers
    *  excluded), or null. Lets the runner make upgrade-only binding
    *  decisions — e.g. keep using an already-browser-bound worker for a
-   *  non-browser turn instead of paying a recycle + cold prefix. */
+   *  non-browser turn instead of paying a recycle + cold prefix.
+   *  One started ahead has had no turn and is not warm: the turn it waits for
+   *  has to come to the same choices as the start did, or it is thrown away. */
   currentRebindKey(sessionKey: string): string | null {
     const e = this.entries.get(sessionKey);
-    if (!e || e.worker.isDead) return null;
+    if (!e || e.worker.isDead || e.ahead !== undefined) return null;
     return e.rebindKey;
   }
 
@@ -190,7 +196,7 @@ export class WorkerPool {
    * is busy; keeps one that fits and puts off its idle eviction.
    */
   prepare(args: { sessionKey: string; rebindKey: string; spawn: WorkerSpawnArgs }): void {
-    if (this.stopped) return;
+    if (this.stopped || this.running.has(args.sessionKey)) return;
     const fresh = args.spawn.argv.includes("--session-id");
     const key = startKey(args.spawn.argv);
     const held = this.entries.get(args.sessionKey);
@@ -239,6 +245,20 @@ export class WorkerPool {
         durationMs: 0,
       };
     }
+    this.running.add(args.sessionKey);
+    try {
+      return await this.runOn(args);
+    } finally {
+      this.running.delete(args.sessionKey);
+    }
+  }
+
+  private async runOn(args: {
+    sessionKey: string;
+    rebindKey: string;
+    spawn: WorkerSpawnArgs;
+    payload: WorkerTurn;
+  }): Promise<WorkerResult> {
     let entry = this.entries.get(args.sessionKey);
 
     // Recycle on bind-key mismatch (loadout changed, sandbox changed, etc.)
@@ -333,7 +353,11 @@ export class WorkerPool {
     }
     log.info(
       "claude-pool",
-      spawned ? "MISS (cold spawn)" : `HIT (warm reuse, idle ${humanMs(idleMs)})`,
+      spawned
+        ? "MISS (cold spawn)"
+        : entry.ahead !== undefined
+          ? `HIT (started ahead, ${humanMs(idleMs)} before its turn)`
+          : `HIT (warm reuse, idle ${humanMs(idleMs)})`,
       fields,
     );
 

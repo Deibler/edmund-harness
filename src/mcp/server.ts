@@ -51,7 +51,7 @@ import { voiceTools } from "./tools/voice.ts";
 import { webTools } from "./tools/web.ts";
 import { onWebsite, websiteTools } from "./tools/website.ts";
 import { workRecordTools } from "./tools/work-record.ts";
-import { zodToJsonSchema } from "./zod-to-json.ts";
+import { publishedTools } from "./up-front.ts";
 
 async function main() {
   // MUST run before anything else can write: stdout is the JSON-RPC transport.
@@ -124,11 +124,7 @@ async function main() {
   );
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: tools.map((t) => ({
-      name: t.name,
-      description: t.description,
-      inputSchema: zodToJsonSchema(t.inputSchema, t.name),
-    })),
+    tools: publishedTools(tools, ctx.sessionKey),
   }));
 
   const annotate = skillAnnotator({

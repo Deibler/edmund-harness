@@ -85,9 +85,10 @@ const NOISE: Array<[RegExp, RegExp]> = [
   [/^recall$/, /^(?!the embedder |recall could not run)/],
   [/^mirror$/, /^(screen disconnected|connected to|liveness timeout)/],
   [/^liveness$/, /./],
-  // The governor trimming, or holding a restart until a turn ends, is it
-  // doing its job. A restart it actually asks for stays visible.
-  [/^resources$/, /soft memory limit|hard limit restart deferred/],
+  // The governor trimming, holding a restart until a turn ends, or leaving
+  // helpers their memory, is it doing its job. A restart it actually asks for
+  // stays visible.
+  [/^resources$/, /soft memory limit|hard limit restart deferred|^over the hard limit at/],
   [/^trigger$/, /^rate limited by /],
   [/^integrations$/, /^loaded \d+/],
   [/^ghost-observer$/, /./],
@@ -282,7 +283,11 @@ function tellLine(p: ParsedLine, state: StoryState, nowMs: number): Story | null
       kind: "model",
       who: who(),
       event: "working",
-      details: text.startsWith("HIT") ? "warm" : "cold start",
+      details: text.startsWith("HIT (started ahead")
+        ? "started ahead"
+        : text.startsWith("HIT")
+          ? "warm"
+          : "cold start",
       tone: "",
     };
   }

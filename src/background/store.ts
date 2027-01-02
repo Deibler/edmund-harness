@@ -150,6 +150,14 @@ export class BgJobStore {
       .run(pid, Date.now(), id);
   }
 
+  /** The runners at work. Each outlives a restart of the daemon. */
+  runningPids(): number[] {
+    const rows = this.db
+      .query("SELECT pid FROM bg_jobs WHERE status='running' AND pid IS NOT NULL")
+      .all() as { pid: number }[];
+    return rows.map((r) => r.pid);
+  }
+
   finish(
     id: string,
     status: "done" | "failed",

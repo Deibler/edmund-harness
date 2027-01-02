@@ -322,7 +322,7 @@ Which rich actions the model may use. On by default: `effects`,
 | Key | Default | Meaning |
 |---|---|---|
 | `memory_soft_mb` | `4096` | Above this, flush workers and trim embedding workers |
-| `memory_hard_mb` | `7168` | Above this, restart if allowed |
+| `memory_hard_mb` | `7168` | Above this, restart if allowed. Counts only what a restart gives back, so not helpers and background jobs |
 | `sample_seconds` | `15` | Sampling interval |
 | `sustained_samples` | `3` | Samples over a limit before acting |
 | `restart_on_hard_limit` | `true` | SIGTERM self at the hard limit |

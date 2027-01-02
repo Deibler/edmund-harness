@@ -1,5 +1,7 @@
 import { resolve } from "node:path";
+import type { AgentStore } from "../agents/store.ts";
 import type { OperatorAlert } from "../alerts/operator-alert.ts";
+import type { BgJobStore } from "../background/store.ts";
 import { evictIdleWorkerForMemory, getWorkerPoolStats } from "../claude/warm-pool.ts";
 import type { Config } from "../config/config.ts";
 import type { SessionLocks } from "../sessions/locks.ts";
@@ -25,8 +27,10 @@ export function startMonitors(d: {
   recall: { trim: () => void };
   watchRuntime: WatchRuntime;
   alert: OperatorAlert;
+  agentStore: Pick<AgentStore, "runningPids">;
+  bgJobStore: Pick<BgJobStore, "runningPids">;
 }): { stop: () => void } {
-  const { config, locks, recall, watchRuntime, alert } = d;
+  const { config, locks, recall, watchRuntime, alert, agentStore, bgJobStore } = d;
   const MIB = 1024 * 1024;
   const resourceGovernor = new ResourceGovernor(
     {
@@ -43,6 +47,7 @@ export function startMonitors(d: {
         (getWorkerPoolStats()?.workers ?? [])
           .map((worker) => worker.pid)
           .filter((pid): pid is number => pid !== null),
+      getOutlivingPids: () => [...agentStore.runningPids(), ...bgJobStore.runningPids()],
       // A live call counts: see boot/busy.ts.
       isBusy: () => daemonBusy(locks),
       evictIdleWorker: evictIdleWorkerForMemory,

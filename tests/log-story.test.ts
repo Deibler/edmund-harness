@@ -91,6 +91,15 @@ describe("the story view hides the heartbeat", () => {
 });
 
 describe("the story view says who and what", () => {
+  test("a turn says whether its process was warm, started ahead or cold", () => {
+    const how = (text: string) =>
+      run([`2026-10-25T20:24:59.900Z [log] [claude-pool] ${text} session=dm:+15555550101`]).out[0]
+        ?.details;
+    expect(how("HIT (warm reuse, idle 21.0s)")).toBe("warm");
+    expect(how("HIT (started ahead, 1.5s before its turn)")).toBe("started ahead");
+    expect(how("MISS (cold spawn)")).toBe("cold start");
+  });
+
   test("a DM is named by the person who wrote, and every later line uses the name", () => {
     const { out } = run([L.inbound, L.pool, L.bash, L.result, L.outbound]);
     expect(out.map((o) => o?.who)).toEqual(Array(5).fill("Sam Rivera"));
@@ -234,6 +243,11 @@ describe("the story view shows trouble, not the machinery handling it", () => {
       shown("[warn] [resources] hard limit restart deferred until active turns and calls finish"),
     ).toBeNull();
     expect(shown("[warn] [resources] soft memory limit: trimmed 1 embedding worker(s)")).toBeNull();
+    expect(
+      shown(
+        "[warn] [resources] over the hard limit at 9230 MiB, 8100 of it in background work that a restart would not free",
+      ),
+    ).toBeNull();
     const restart = shown(
       "[error] [resources] graceful restart requested: managed memory remained at 7722 MiB for 3 samples",
     );

@@ -94,6 +94,7 @@ sequenceDiagram
     W->>W: decode, accept, compute session key
     W->>P: durable ack, then enqueue (or park if a turn is running)
     P->>P: debounce inside the session lock
+    P-->>C: start the process meanwhile, if none is warm
     P->>T: handleBatch
     T->>T: enrich media, fetch links, recall, build history
     T->>R: envelope

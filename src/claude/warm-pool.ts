@@ -6,6 +6,7 @@
 import { injectIntoCodexTurn } from "../codex/mid-turn.ts";
 import type { Config } from "../config/config.ts";
 import type { SessionKey } from "../sessions/key.ts";
+import { outlivingTurn } from "../util/log-context.ts";
 import { log } from "../util/log.ts";
 import type { InjectResult } from "./mid-turn.ts";
 import { WorkerPool } from "./pool.ts";
@@ -20,11 +21,16 @@ let workerPool: WorkerPool | null = null;
 export function getPool(config: Config): WorkerPool | null {
   if (!config.claude.pool.enabled) return null;
   if (!workerPool) {
-    workerPool = new WorkerPool({
-      maxWorkers: config.claude.pool.max_workers,
-      idleEvictMs: config.claude.pool.idle_evict_ms,
-      perTurnIdleMs: config.claude.timeout_seconds * 1000,
-    });
+    // Made in the first turn that needs it, and its timers run until the end.
+    workerPool = outlivingTurn(
+      null,
+      () =>
+        new WorkerPool({
+          maxWorkers: config.claude.pool.max_workers,
+          idleEvictMs: config.claude.pool.idle_evict_ms,
+          perTurnIdleMs: config.claude.timeout_seconds * 1000,
+        }),
+    );
     log.info("claude", "worker pool initialized", {
       max: config.claude.pool.max_workers,
       idleEvictMs: config.claude.pool.idle_evict_ms,
@@ -70,6 +76,12 @@ export function injectIntoRunningTurnAndConfirm(
  *  to defer JSONL rewrites while a live worker has the file open. */
 export function hasResidentWorker(sessionKey: SessionKey): boolean {
   return workerPool?.hasWorker(sessionKey) ?? false;
+}
+
+/** Is there a worker that holds this conversation? One started ahead of a turn
+ *  is resident and has had none. */
+export function isConversationWarm(sessionKey: SessionKey): boolean {
+  return workerPool?.currentRebindKey(sessionKey) != null;
 }
 
 /** Evict this session's warm worker (if any). Used by healers that
