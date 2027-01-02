@@ -2,6 +2,7 @@ import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { trackTurnWorker } from "../model/turn-workers.ts";
 import { pipeline as watchPipeline } from "../security/watch/bus.ts";
 import { recordBrowse } from "../util/browse-log.ts";
+import { outlivingTurn } from "../util/log-context.ts";
 import { DEBUG, humanCost, humanCount, humanMs, log, snippet } from "../util/log.ts";
 import { signalGroup } from "../util/pid.ts";
 import {
@@ -380,15 +381,20 @@ export class Worker {
       session: args.sessionKey,
       argv: args.argv,
     });
-    this.proc = spawn("claude", args.argv, {
+    this.proc = outlivingTurn(args.sessionKey, () => this.start(args));
+  }
+
+  /** Start the CLI and listen to it. */
+  private start(args: WorkerSpawnArgs) {
+    const proc = spawn("claude", args.argv, {
       stdio: ["pipe", "pipe", "pipe"],
       env: noteWorker(args.argv, args.env, args.cwd),
       cwd: args.cwd,
       detached: true,
     });
-    trackTurnWorker(this.proc, args.sessionKey);
+    trackTurnWorker(proc, args.sessionKey);
 
-    this.proc.stdout.on("data", (chunk: Buffer) => {
+    proc.stdout.on("data", (chunk: Buffer) => {
       this.pending?.armIdle();
       try {
         this.pending?.onHeartbeat?.();
@@ -415,19 +421,20 @@ export class Worker {
       }
     });
 
-    this.proc.stderr.on("data", (chunk: Buffer) => {
+    proc.stderr.on("data", (chunk: Buffer) => {
       const raw = chunk.toString("utf8");
       this.stderrTail = (this.stderrTail + raw).slice(-Worker.STDERR_TAIL_MAX);
       const s = raw.trim();
       if (s) log.warn("claude-worker", `stderr: ${s.slice(0, 200)}`, { session: args.sessionKey });
     });
 
-    this.proc.on("error", (err) => {
+    proc.on("error", (err) => {
       this.die(`spawn error: ${err.message}`);
     });
-    this.proc.on("exit", (code, signal) => {
+    proc.on("exit", (code, signal) => {
       this.die(`exited code=${code} signal=${signal}`);
     });
+    return proc;
   }
 
   /** The CLI process id, for the pool's stats and the memory governor. */

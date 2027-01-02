@@ -23,6 +23,18 @@ export function withLogContext<T>(context: LogContext, fn: () => T): T {
   return storage.run({ ...storage.getStore(), ...context }, fn);
 }
 
+/**
+ * Run `fn`, which starts something that outlives the turn it is started in: a
+ * worker, a timer. Its handlers keep the context they were made in for as long
+ * as it lives, so a worker kept warm put the turn that started it on the tool
+ * calls of every later one (55% of them, 2026-12-31 to 2027-01-02). What is
+ * started here belongs to a conversation, or to none, and its records find the
+ * turn that is running when they are written.
+ */
+export function outlivingTurn<T>(session: string | null, fn: () => T): T {
+  return storage.run(session ? { session } : {}, fn);
+}
+
 /** The context for a whole process: an MCP server serves one conversation. */
 export function setProcessLogContext(context: LogContext): void {
   processContext = { ...context };
