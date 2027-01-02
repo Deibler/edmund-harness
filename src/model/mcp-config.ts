@@ -240,7 +240,9 @@ export function ensureMcpConfig(config: Config): McpConfigPaths {
   if (chromeDevtoolsBin) {
     browserServers["chrome-devtools"] = {
       command: chromeDevtoolsBin,
-      args: ["--channel", "stable"],
+      // Without the last one it keeps a second process running only to send
+      // usage statistics to Google: 175 MB beside every browser worker.
+      args: ["--channel", "stable", "--no-usage-statistics"],
     };
   } else {
     log.warn(
