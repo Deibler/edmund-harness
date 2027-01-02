@@ -135,7 +135,7 @@ export function subjectBudgetBytes(isGroup: boolean, config: Config): number {
 export function prepareSubject(
   input: PromptInput,
   config: Config,
-  state: { warm: boolean; personaChanged: boolean },
+  state: { warm: boolean; personaChanged: boolean; preview?: boolean },
 ): SubjectForTurn | null {
   if (input.guest) return null;
   const isGroup = isGroupSession(input.sessionKey);
@@ -157,5 +157,6 @@ export function prepareSubject(
     readHint: isGroup ? GROUP_READ_HINT : PERSON_READ_HINT,
     warm: state.warm,
     personaChanged: state.personaChanged,
+    preview: state.preview,
   });
 }

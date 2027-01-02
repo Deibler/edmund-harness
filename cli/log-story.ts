@@ -283,7 +283,11 @@ function tellLine(p: ParsedLine, state: StoryState, nowMs: number): Story | null
       kind: "model",
       who: who(),
       event: "working",
-      details: text.startsWith("HIT") ? "warm" : "cold start",
+      details: text.startsWith("HIT (started ahead")
+        ? "started ahead"
+        : text.startsWith("HIT")
+          ? "warm"
+          : "cold start",
       tone: "",
     };
   }

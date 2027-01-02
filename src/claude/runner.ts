@@ -442,10 +442,12 @@ export async function runClaude(
     : prepareSubject(input, config, {
         warm: getPool(config)?.currentRebindKey(input.sessionKey) != null,
         personaChanged,
+        // The notes in it are shown once, and to a turn.
+        preview: input.prepareOnly,
       });
   if (subject?.notesBlock)
     input = { ...input, envelope: `${aside(subject.notesBlock)}\n\n${input.envelope}` };
-  if (subject) {
+  if (subject && !input.prepareOnly) {
     log.info("claude", "prompt", {
       session: input.sessionKey,
       hash: subject.hash.slice(0, 8),

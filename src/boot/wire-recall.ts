@@ -5,7 +5,7 @@ import {
   type ThreadDeps,
   recentThreadWindow,
 } from "../channels/history.ts";
-import { hasResidentWorker } from "../claude/warm-pool.ts";
+import { isConversationWarm } from "../claude/warm-pool.ts";
 import type { Config } from "../config/config.ts";
 import type { ChatDb } from "../imessage/db.ts";
 import { unavailableIntegrationSkills } from "../integrations/host.ts";
@@ -214,7 +214,7 @@ export function wireRecall(args: {
           excludeRefs: refs,
           profile: sessionKey
             ? recallableProfile(sessionKey, config, {
-                warm: hasResidentWorker(sessionKey),
+                warm: isConversationWarm(sessionKey),
                 resumedSinceMs:
                   !coldStart && session?.claudeSessionId ? lastCompactAtMs : undefined,
                 personaChanged:

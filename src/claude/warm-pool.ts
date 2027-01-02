@@ -78,6 +78,12 @@ export function hasResidentWorker(sessionKey: SessionKey): boolean {
   return workerPool?.hasWorker(sessionKey) ?? false;
 }
 
+/** Is there a worker that holds this conversation? One started ahead of a turn
+ *  is resident and has had none. */
+export function isConversationWarm(sessionKey: SessionKey): boolean {
+  return workerPool?.currentRebindKey(sessionKey) != null;
+}
+
 /** Evict this session's warm worker (if any). Used by healers that
  *  rewrite the persisted session JSONL — the resident process holds the
  *  broken transcript in memory, so without an eviction the repair never

@@ -42,6 +42,7 @@ import { startCallRuntime } from "./calls/runtime.ts";
 import type { Deps } from "./channels/deps.ts";
 import { wakeThread } from "./channels/history.ts";
 import { type BatchHandler, SessionPipeline } from "./channels/pipeline.ts";
+import { prepareHeldTurn } from "./channels/prepare.ts";
 import { clearAbandonedTurnSends } from "./channels/turn-sends.ts";
 import { handleBatch } from "./channels/turn.ts";
 import { queryTextAhead } from "./channels/turn/inbound-text.ts";
@@ -115,8 +116,8 @@ async function main() {
   clearAbandonedTurnSends(config.paths.data_dir);
 
   const agentStore = new AgentStore(config.paths.data_dir);
-
   const bgJobStore = new BgJobStore(config.paths.data_dir);
+
   exportEnvironment(config);
   const chatDb = new ChatDb(config.paths.chat_db);
   // Own the bridge into Messages, and serve it to the rest of the harness.
@@ -324,10 +325,11 @@ async function main() {
       () => grokRelay,
     ),
     // The person may still be typing; the search their message will need
-    // starts now, in the recall process.
+    // starts now, in the recall process, and so does the model's process.
     // Not on a call: a call's turns do not recall (`wantsAutoRecall`).
     onHeld: (key, held) => {
       if (!voiceBindingFor(key)) recall.prepare(queryTextAhead(held, config.identity.names));
+      void prepareHeldTurn(key, held, core);
     },
     locks,
   });
