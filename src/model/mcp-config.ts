@@ -47,8 +47,8 @@ const COMPUTER_USE_PATH = resolve(
  * 2.1.220: the 36 RadarOmega tools alone cost ~20k tokens eager vs ~0
  * deferred; the full 125-tool loadout is ~40k+. The system prompt's tool
  * catalog (system-prompt.ts) is what teaches the model the tool NAMES +
- * usage; schemas auto-load on first call, so deferral costs no extra
- * round-trips.
+ * usage. Looking a schema up is a request of its own, so the few tools most
+ * turns want are exempt and load with the prompt (src/mcp/up-front.ts).
  *
  * This used to ride on the CLI default and silently stopped doing so. The
  * deferral budget is 10% of the CONTEXT WINDOW, so moving the persona to
