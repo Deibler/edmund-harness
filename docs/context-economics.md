@@ -203,6 +203,12 @@ being handed a cheaper plain one. That is deliberate. The alternative churns
 workers, and a churned worker costs a cold prefix read, which is more than the
 capability was costing to carry.
 
+A conversation with no warm worker gets one while its text is still being held.
+The pause that waits for a second message is about as long as a process takes to
+load, so the load is mostly over by the time the turn has its prompt. Nothing is
+sent to the model before the turn, so a start that is not used costs a process
+and no tokens.
+
 ## The ledger records, it never estimates
 
 Every model invocation in the system writes one row to `data/db/spend.db`:

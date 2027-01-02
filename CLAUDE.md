@@ -387,6 +387,14 @@ changes that. The fetch wrapper returns a promise that rejects exactly as the
 original does; a version that swallowed the rejection would keep a process
 alive that used to exit.
 
+A record takes its turn from the async context it is written in, and that
+context is the one a process or a timer was *created* in. So a warm worker put
+the turn that started it on everything it logged afterwards: 4,777 of 12,846
+daemon records named a turn that had ended over 5 s before (2026-12-31 to
+2027-01-02), and `edmund logs trace` showed another turn's tools. Anything that
+outlives its turn is started in `outlivingTurn` (`src/util/log-context.ts`),
+which leaves the turn to be looked up by the session.
+
 Never record a header or a body, and never a request's query string: paths
 go through `safePath` and command lines through `describeCommand`. The one
 place a query is kept is `browse`, where it is often the page; it goes
@@ -1095,6 +1103,42 @@ after a compaction), as it did with a fresh prompt (12 of 12); with nothing
 said it gave the old answer. A new way of taking a line out of a file has to
 say in the archive what became of it, or it costs a refresh.
 
+## A worker is started while a text is still being held
+84 of 234 turns with a person started cold (2026-12-31 to 2027-01-02) and were
+about 3.5 s slower, some of it a process loading that the 1.5 s pause could have
+hidden. Since 2027-01-02 `prepareHeldTurn` (`src/channels/prepare.ts`) starts it
+at each held text, as the mirror does at its name. It makes no model call, and
+it is worth nothing unless the turn then comes to the same argv. Four things
+that are easy to get wrong:
+
+- **Work out nothing for a start that the turn works out differently.** The
+  prompt, the browser, the host access and the thread are in the key a worker is
+  kept under; one that differs costs a second start. So both go through
+  `runModel`'s own code, and a new input to the prompt is given to both.
+- **A start must leave nothing behind.** The notes added to a person's file are
+  shown once, in the next envelope, and until this day a start for the mirror
+  marked them as shown with no envelope to show them in. A start reads with
+  `preview`.
+- **A worker that has had no turn is not warm.** It holds no conversation. Ask
+  `isConversationWarm` for that, and `hasResidentWorker` only for whether a
+  process has the transcript open.
+- **A turn that is getting its worker has no entry in the pool**, and a start in
+  that gap is a second process that nothing holds on to (`running` in `pool.ts`).
+
+`[claude-pool] HIT (started ahead, …)` is a turn that was helped; a `rebind`
+just before a `MISS` is one thrown away. With the real CLI a one-word answer came
+2.3 s after the text instead of 3.0 s (medians of three each, pause included).
+
+## A memory restart is for memory a restart gives back
+The governor counted everything below the daemon, and helpers and background
+jobs are below it and outlive it. From 2026-12-30 to 2027-01-01 it restarted the
+daemon 8 times at 7 to 11 GB while the daemon itself held 233 to 615 MB; the
+rest was mostly what helpers were running. The hard limit now leaves out what is
+under a helper's runner or a background job (`outlivingBytes`,
+`src/boot/resource-governor.ts`) and says so in the log instead. Idle workers
+are still let go by the total, since the machine is just as full. Something new
+that is meant to outlive the daemon goes in `getOutlivingPids`.
+
 ## A note that was saved is not a note in view
 Measured 2026-12-14, after one conversation was told the same ruled-out
 lead three times in five days. Every verdict had been written down within
@@ -1471,12 +1515,17 @@ conversation started with on 2026-12-29, 32,000 were ours. The CLI's list of plu
 and bundled skills was 6,900, and built-in tools a chat has no use for were 5,400,
 in every conversation and every sub-agent. A bare request went from 21,138 tokens to
 8,190 by naming those tools in `disallowedBuiltinTools`, which takes the definitions
-out of the request (CLI 2.1.358). Three things that are easy to get wrong:
+out of the request (CLI 2.1.358). Four things that are easy to get wrong:
 
 - **The `Skill` tool brings its list with it.** Put it back and the 6,900 come
   back, and so does a copy of each skill opened through it after every compaction.
   A plugin's skills are in our own index instead (`src/skills/plugins.ts`), one line
   for the skill it is entered through, and open with `read_skill`.
+- **Eight of our own tools are not looked up** (`src/mcp/up-front.ts`, since
+  2027-01-02). The rest are deferred, and 87 of 245 turns with a person spent a
+  model call looking one up before their first text. They cost about 3,200
+  tokens in every conversation, so the list has a budget, and a helper gets none.
+  The mark is `_meta["anthropic/alwaysLoad"]` on the tool.
 - **A new CLI can add a tool.** The transcript's `api-request-shape` line has what a
   request really held; the prompt's own size test cannot see it.
 - **Our skill index stays.** It is about 1,500 tokens. On 45 real messages whose
