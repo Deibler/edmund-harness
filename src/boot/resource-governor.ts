@@ -69,6 +69,8 @@ export type ResourceStatus = {
     rssBytes: number;
     /** Footprint where readable, else RSS: the number the limits apply to. */
     footprintBytes: number;
+    /** The part of it that would still be there after a restart. */
+    outlivingBytes: number;
     processCount: number;
     byKindBytes: Record<string, number>;
     largest: { pid: number; rssBytes: number; footprintBytes: number; command: string } | null;
@@ -88,6 +90,8 @@ export type ResourceGovernorOptions = {
 export type ResourceGovernorDeps = {
   collectProcesses: () => Promise<ProcessRow[]>;
   getWorkerPids: () => number[];
+  /** Runners that go on through a restart: helpers and background jobs. */
+  getOutlivingPids: () => number[];
   isBusy: () => boolean;
   /** Evict the least recently used idle worker; its session key, or null
    *  when none qualifies. Never a busy one. */
@@ -142,11 +146,20 @@ export function managedProcesses<T extends { pid: number; ppid: number; pgid: nu
 ): T[] {
   const roots = new Set([daemonPid, ...workerPids]);
   const groups = new Set<number>();
-  const parents = new Map(rows.map((row) => [row.pid, row.ppid]));
   for (const row of rows) {
     if (roots.has(row.pid)) groups.add(row.pgid);
   }
-  const isDescendant = (pid: number): boolean => {
+  const isUnder = underAnyOf(rows, roots);
+  return rows.filter((row) => groups.has(row.pgid) || isUnder(row.pid));
+}
+
+/** Whether a process is one of these or was started, however far down, by one. */
+function underAnyOf(
+  rows: readonly { pid: number; ppid: number }[],
+  roots: ReadonlySet<number>,
+): (pid: number) => boolean {
+  const parents = new Map(rows.map((row) => [row.pid, row.ppid]));
+  return (pid) => {
     let current = pid;
     for (let guard = 0; current > 1 && guard < 100; guard++) {
       if (roots.has(current)) return true;
@@ -156,7 +169,6 @@ export function managedProcesses<T extends { pid: number; ppid: number; pgid: nu
     }
     return false;
   };
-  return rows.filter((row) => roots.has(row.pid) || groups.has(row.pgid) || isDescendant(row.pid));
 }
 
 /** Sum what `managedProcesses` selects. */
@@ -164,8 +176,13 @@ export function summarizeManagedProcesses(
   rows: ProcessRow[],
   daemonPid: number,
   workerPids: number[],
+  outlivingPids: number[] = [],
 ): ResourceStatus["managed"] {
   const managed = managedProcesses(rows, daemonPid, workerPids);
+  // A pid on record can be another process by now, but never one of our own.
+  const ours = new Set([daemonPid, ...workerPids]);
+  const outlives = underAnyOf(rows, new Set(outlivingPids.filter((pid) => !ours.has(pid))));
+  let outlivingBytes = 0;
   const byKindBytes: Record<string, number> = {};
   let rssBytes = 0;
   let footprintBytes = 0;
@@ -174,6 +191,7 @@ export function summarizeManagedProcesses(
     const bytes = memoryOf(row);
     rssBytes += row.rssBytes;
     footprintBytes += bytes;
+    if (outlives(row.pid)) outlivingBytes += bytes;
     const kind = processKind(row.command);
     byKindBytes[kind] = (byKindBytes[kind] ?? 0) + bytes;
     if (!largest || bytes > largest.footprintBytes) {
@@ -185,7 +203,14 @@ export function summarizeManagedProcesses(
       };
     }
   }
-  return { rssBytes, footprintBytes, processCount: managed.length, byKindBytes, largest };
+  return {
+    rssBytes,
+    footprintBytes,
+    outlivingBytes,
+    processCount: managed.length,
+    byKindBytes,
+    largest,
+  };
 }
 
 export function collectProcessTable(
@@ -232,6 +257,7 @@ export class ResourceGovernor {
   private inFlight = false;
   private consecutiveHardSamples = 0;
   private lastReliefMs = 0;
+  private lastOutlivingNoteMs = 0;
 
   constructor(
     private readonly options: ResourceGovernorOptions,
@@ -254,23 +280,42 @@ export class ResourceGovernor {
     this.timer = null;
   }
 
+  /** Not known is the same as none: then all of it counts toward a restart. */
+  private outlivingPids(): number[] {
+    try {
+      return this.deps.getOutlivingPids();
+    } catch (error) {
+      this.deps.log("warn", `[resources] background work could not be read: ${String(error)}`);
+      return [];
+    }
+  }
+
   async tick(): Promise<ResourceStatus | null> {
     if (this.inFlight) return null;
     this.inFlight = true;
     try {
       const rows = await this.deps.collectProcesses();
       const mem = this.deps.collectMemory();
-      const managed = summarizeManagedProcesses(rows, process.pid, this.deps.getWorkerPids());
+      const managed = summarizeManagedProcesses(
+        rows,
+        process.pid,
+        this.deps.getWorkerPids(),
+        this.outlivingPids(),
+      );
       // ps and process.memoryUsage() take their snapshots at slightly different
       // moments. Never under-report the daemon if ps caught it between samples.
       const daemonBytes = mem.footprint ?? mem.rss;
       managed.rssBytes = Math.max(managed.rssBytes, mem.rss);
       managed.footprintBytes = Math.max(managed.footprintBytes, daemonBytes);
       const overSoft = managed.footprintBytes >= this.options.softLimitBytes;
-      const overHard =
-        managed.footprintBytes >= this.options.hardLimitBytes ||
-        daemonBytes >= this.options.hardLimitBytes;
-      this.consecutiveHardSamples = overHard ? this.consecutiveHardSamples + 1 : 0;
+      const overHard = managed.footprintBytes >= this.options.hardLimitBytes;
+      // A restart is for memory that a restart gives back. Helpers go on
+      // through one: from 2026-12-30 to 2027-01-01 eight restarts were for the
+      // memory of helpers' renders and browsers, with the daemon itself at 233
+      // to 615 MB, and each let every warm conversation go for nothing.
+      const freeable = Math.max(managed.footprintBytes - managed.outlivingBytes, daemonBytes);
+      const worthRestart = freeable >= this.options.hardLimitBytes;
+      this.consecutiveHardSamples = worthRestart ? this.consecutiveHardSamples + 1 : 0;
 
       const busy = this.deps.isBusy();
       let action: string | null = null;
@@ -300,7 +345,7 @@ export class ResourceGovernor {
 
       let restartReason: string | null = null;
       if (
-        overHard &&
+        worthRestart &&
         this.consecutiveHardSamples >= this.options.sustainedSamples &&
         this.options.restartOnHardLimit
       ) {
@@ -311,10 +356,19 @@ export class ResourceGovernor {
           this.deps.log("warn", `[resources] ${action}`);
         } else {
           restartReason =
-            `managed memory remained at ${Math.round(managed.footprintBytes / MIB)} MiB ` +
+            `managed memory remained at ${Math.round(freeable / MIB)} MiB ` +
             `for ${this.consecutiveHardSamples} samples`;
           action = `graceful restart requested: ${restartReason}`;
         }
+      } else if (overHard && !worthRestart) {
+        const held =
+          `over the hard limit at ${Math.round(managed.footprintBytes / MIB)} MiB, ` +
+          `${Math.round(managed.outlivingBytes / MIB)} of it in background work that a restart would not free`;
+        if (now - this.lastOutlivingNoteMs >= cooldown) {
+          this.lastOutlivingNoteMs = now;
+          this.deps.log("warn", `[resources] ${held}`);
+        }
+        action ??= held;
       }
 
       const status: ResourceStatus = {

@@ -229,6 +229,14 @@ export class AgentStore {
     return (rows as RawRow[]).map(rowToAgent);
   }
 
+  /** The runners at work. Each outlives a restart of the daemon. */
+  runningPids(): number[] {
+    const rows = this.db
+      .query("SELECT pid FROM agents WHERE status='running' AND pid IS NOT NULL")
+      .all() as { pid: number }[];
+    return rows.map((r) => r.pid);
+  }
+
   /** Started and not settled, on one engine. One that waits is not started. */
   countRunning(engine: string): number {
     const row = this.db

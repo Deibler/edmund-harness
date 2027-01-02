@@ -1054,7 +1054,8 @@ auto_recall_recency_half_life_days = 14
 # fallback_notice_text = "hit a snag getting back to you — still on it"
 
 # Memory. Over the soft limit the daemon lets go of caches and idle workers;
-# over the hard one for several samples in a row it starts itself again.
+# over the hard one for several samples in a row it starts itself again. Helpers
+# and background jobs go on through a restart, so theirs does not count to that.
 # [resources]
 # memory_soft_mb = 4096
 # memory_hard_mb = 7168

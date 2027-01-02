@@ -1,6 +1,12 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { AgentStore } from "../src/agents/store.ts";
+import { BgJobStore } from "../src/background/store.ts";
 import { daemonBusy } from "../src/boot/busy.ts";
 import {
+  type ProcessRow,
   ResourceGovernor,
   type ResourceGovernorDeps,
   type ResourceStatus,
@@ -39,6 +45,10 @@ function harness(args?: {
   footprintMiB?: number;
   /** Sessions the pool would evict, least recently used first. */
   idle?: string[];
+  /** Processes beside the daemon. */
+  others?: ProcessRow[];
+  workers?: number[];
+  outliving?: () => number[];
 }) {
   let now = 1_000_000_000;
   let evictions = 0;
@@ -46,6 +56,7 @@ function harness(args?: {
   let trims = 0;
   let restarts = 0;
   let lastStatus: ResourceStatus | null = null;
+  const lines: string[] = [];
   const rss = (args?.rssMiB ?? 5) * MIB;
   const footprint = args?.footprintMiB === undefined ? null : args.footprintMiB * MIB;
   const deps: ResourceGovernorDeps = {
@@ -58,8 +69,10 @@ function harness(args?: {
         footprintBytes: footprint,
         command: "bun",
       },
+      ...(args?.others ?? []),
     ],
-    getWorkerPids: () => [],
+    getWorkerPids: () => args?.workers ?? [],
+    getOutlivingPids: args?.outliving ?? (() => []),
     isBusy: args?.isBusy ?? (() => args?.busy ?? false),
     evictIdleWorker: async () => {
       evictions++;
@@ -77,7 +90,9 @@ function harness(args?: {
       lastStatus = status;
     },
     now: () => now,
-    log: () => {},
+    log: (_level, line) => {
+      lines.push(line);
+    },
   };
   const governor = new ResourceGovernor(
     {
@@ -97,6 +112,7 @@ function harness(args?: {
     },
     counts: () => ({ evictions, trims, restarts }),
     status: () => lastStatus,
+    lines,
   };
 }
 
@@ -203,6 +219,138 @@ describe("resource governor actions", () => {
         ),
     ).toThrow("soft limit must be below hard limit");
     h.governor.stop();
+  });
+});
+
+// 2026-12-30 to 2027-01-01: eight restarts for memory that was helpers'
+// browsers, renders and builds, which each of them left where it was.
+describe("a restart is for memory that a restart gives back", () => {
+  const row = (pid: number, ppid: number, mib: number, command = "bun", pgid = pid) => ({
+    pid,
+    ppid,
+    pgid,
+    rssBytes: mib * MIB,
+    footprintBytes: mib * MIB,
+    command,
+  });
+  const WORKER = 900_001;
+  const TOOL_SERVER = 900_002;
+  const RUNNER = 900_010;
+  const QUEUED_RUNNER = 900_020;
+  /** One helper started from a conversation, one by the daemon from the line. */
+  const helpers = [
+    row(WORKER, process.pid, 1, "claude"),
+    row(TOOL_SERVER, WORKER, 1, "bun", WORKER),
+    row(RUNNER, TOOL_SERVER, 1),
+    row(RUNNER + 1, RUNNER, 2, "codex"),
+    row(RUNNER + 2, RUNNER + 1, 3, "Google Chrome"),
+    row(QUEUED_RUNNER, process.pid, 1),
+    row(QUEUED_RUNNER + 1, QUEUED_RUNNER, 2, "Blender"),
+  ];
+  async function samples(h: ReturnType<typeof harness>, n: number) {
+    for (let i = 0; i < n; i++) {
+      await h.governor.tick();
+      h.advance();
+    }
+  }
+
+  test("what helpers hold lets idle workers go and restarts nothing", async () => {
+    const h = harness({
+      rssMiB: 1,
+      others: helpers,
+      workers: [WORKER],
+      outliving: () => [RUNNER, QUEUED_RUNNER],
+      idle: ["dm:a"],
+    });
+    await samples(h, 8);
+    expect(h.counts()).toMatchObject({ evictions: 8, restarts: 0 });
+    expect(h.status()).toMatchObject({
+      pressure: "hard",
+      consecutiveHardSamples: 0,
+      managed: { footprintBytes: 12 * MIB, outlivingBytes: 9 * MIB },
+    });
+    expect(h.status()?.action).toContain("12 MiB, 9 of it in background work");
+    // Said once per cooldown (6 samples here), not at every sample.
+    expect(h.lines.filter((l) => l.includes("background work"))).toHaveLength(2);
+  });
+
+  test("the same memory with nobody outliving it is worth one", async () => {
+    const h = harness({ rssMiB: 1, others: helpers, workers: [WORKER] });
+    await samples(h, 3);
+    expect(h.counts().restarts).toBe(1);
+  });
+
+  test("a daemon that has grown is restarted whatever its helpers hold", async () => {
+    const h = harness({
+      rssMiB: 9,
+      others: helpers,
+      workers: [WORKER],
+      outliving: () => [RUNNER, QUEUED_RUNNER],
+    });
+    await samples(h, 3);
+    expect(h.counts().restarts).toBe(1);
+    expect(h.lines.at(-1)).toContain("remained at 11 MiB");
+  });
+
+  test("a pid on record that is the daemon or a worker by now excuses nothing", async () => {
+    const h = harness({
+      rssMiB: 9,
+      others: helpers,
+      workers: [WORKER],
+      outliving: () => [process.pid, WORKER],
+    });
+    await samples(h, 3);
+    expect(h.status()?.managed.outlivingBytes).toBe(0);
+    expect(h.counts().restarts).toBe(1);
+  });
+
+  test("when background work cannot be read, all of it counts", async () => {
+    const h = harness({
+      rssMiB: 1,
+      others: helpers,
+      outliving: () => {
+        throw new Error("database is locked");
+      },
+    });
+    await samples(h, 3);
+    expect(h.counts().restarts).toBe(1);
+    expect(h.lines[0]).toContain("database is locked");
+  });
+
+  test("the runners on record are the ones at work", () => {
+    const dir = mkdtempSync(join(tmpdir(), "outliving-"));
+    const agents = new AgentStore(dir);
+    const jobs = new BgJobStore(dir);
+    try {
+      for (const id of ["agent_a", "agent_b", "agent_c"]) {
+        agents.create(
+          { parentSessionKey: "imessage:dm:+15550100001", task: "t" },
+          { id, sandboxPath: dir, resultPath: join(dir, "r"), logPath: join(dir, "l") },
+        );
+      }
+      agents.claimRunning("agent_a", 41);
+      agents.claimRunning("agent_b", 42);
+      agents.finishIfActive("agent_b", "done", 0);
+      expect(agents.runningPids()).toEqual([41]);
+
+      for (const id of ["job_a", "job_b", "job_c"]) {
+        jobs.create({
+          id,
+          sessionKey: "imessage:dm:+15550100001",
+          sandboxPath: dir,
+          toolName: "t",
+          argsJson: "{}",
+        });
+      }
+      jobs.setRunning("job_a", 51);
+      jobs.setRunning("job_b", 52);
+      jobs.finish("job_b", "done", null, null, null);
+      expect(jobs.runningPids()).toEqual([51]);
+    } finally {
+      agents.close();
+      jobs.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

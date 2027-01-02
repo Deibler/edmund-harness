@@ -243,6 +243,11 @@ describe("the story view shows trouble, not the machinery handling it", () => {
   test("recall's progress is hidden, recall being broken is not", () => {
     expect(shown("[log] [recall] +1 msg  msgs ▓▓▓▓▓▓▓▓▓▓ caught up · 61k indexed")).toBeNull();
     expect(shown("[warn] [recall] coverage document counts were slow ms=882")).toBeNull();
+    expect(
+      shown(
+        "[warn] [resources] over the hard limit at 9230 MiB, 8100 of it in background work that a restart would not free",
+      ),
+    ).toBeNull();
     expect(shown("[warn] [recall] embed batch failed; will retry next tick batch=2")).toBeNull();
     const failing = shown(
       '[error] [recall] the embedder keeps failing; replies are going out without recall model=m failures=3 minutes=5 err="Cannot find module"',

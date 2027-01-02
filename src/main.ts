@@ -116,6 +116,7 @@ async function main() {
 
   const agentStore = new AgentStore(config.paths.data_dir);
 
+  const bgJobStore = new BgJobStore(config.paths.data_dir);
   exportEnvironment(config);
   const chatDb = new ChatDb(config.paths.chat_db);
   // Own the bridge into Messages, and serve it to the rest of the harness.
@@ -254,7 +255,7 @@ async function main() {
   const recall = wireRecall({ ...core, onOutage: onRecallOutage });
 
   const dashboardFiles = startDashboardFiles({ ...core, personMaintainer });
-  const monitors = startMonitors({ ...core, recall, watchRuntime });
+  const monitors = startMonitors({ ...core, recall, watchRuntime, bgJobStore });
   const logTidy = startLogTidy(config);
 
   // What each conversation has been about: shown to Edmund when an old one
@@ -404,7 +405,6 @@ async function main() {
   const refresh = wireRefresh({ ...core, poke });
   const reapers = startReapers(config);
 
-  const bgJobStore = new BgJobStore(config.paths.data_dir);
   retireOldJobNotes(bgJobStore, crons);
 
   // The missed-name check for groups. One instance serves both inbound paths
